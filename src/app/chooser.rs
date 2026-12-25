@@ -11,6 +11,8 @@ enum Choice {
     Worktree(PathBuf),
     Branch(String),
     Switch(String),
+    // Search the text for this, on the older side if set.
+    Text(String, bool),
 }
 
 fn query_id(d: Dialog) -> Id {
@@ -32,18 +34,14 @@ impl App {
         } else {
             after
         };
-        if state.origin != Origin::Search {
+        if state.named() {
             let about = match state.origin {
                 Origin::Words => &format!("{source} · Whole words"),
                 _ if self.picker.searching && state.uses.is_none() => "Looking up symbol…",
                 _ => "Language server",
             };
             ui.label(label(about, DIM));
-            let text = button(ui, "Search as text", false).clicked();
-            if text {
-                state.list.query = state.word().to_owned();
-            }
-            return text;
+            return button(ui, "Search as text", false).clicked();
         }
         if state.disk || snapshot {
             ui.label(label(source, DIM));
@@ -120,15 +118,13 @@ impl App {
             Dialog::Commands => "Action or keyboard shortcut",
             Dialog::Trees => "Branch, commit subject or worktree path",
             Dialog::Symbols => "Symbol name, kind or container",
-            _ if self.session.search.origin == Origin::References => {
-                "Narrow by function, path or code"
-            }
+            Dialog::Uses => "Narrow by function, path or code",
             _ if self.session.search.disk => {
                 "Search this folder, including ignored and hidden files"
             }
             _ => "Search for text",
         };
-        let options = d == Dialog::Content && self.session.search.origin == Origin::Search;
+        let options = d == Dialog::Content;
         let mut reset = std::mem::take(&mut self.picker.focus);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
@@ -150,6 +146,7 @@ impl App {
                 reset = true;
                 self.list_mut().chosen = 0;
                 match d {
+                    Dialog::Uses if self.session.search.uses.is_some() => self.filter_uses(),
                     Dialog::Content
                         if changed
                             || ui.input(|i| {
@@ -160,10 +157,7 @@ impl App {
                     {
                         self.search_after(Duration::ZERO)
                     }
-                    Dialog::Content if self.session.search.origin == Origin::References => {
-                        self.filter_uses()
-                    }
-                    Dialog::Paths | Dialog::Content => self.search(),
+                    Dialog::Paths | Dialog::Content | Dialog::Uses => self.search(),
                     Dialog::Symbols => {
                         self.picker.outline.filter(&self.picker.list.query);
                         self.choose_symbol_here();
@@ -179,14 +173,16 @@ impl App {
         let search = &self.session.search;
         let change = hit.result_change(self.session.s.as_deref());
         // The change can reach a file and still have missed this use of it.
-        if d == Dialog::Content && search.uses.as_ref().is_some_and(|u| u.touched(row)) {
+        if d == Dialog::Uses && search.uses.as_ref().is_some_and(|u| u.touched(row)) {
             let added = change.is_some_and(|c| c.kind == 'A');
             return sidebar::change_name(if added { 'A' } else { 'M' }).to_owned();
         }
         if hit.lines == 0 {
             // A place in a file that differs from the version being read.
             let disk = match d {
-                Dialog::Content => search.disk,
+                Dialog::Uses => search.disk,
+                // The title says where all of them are.
+                Dialog::Content => hit.disk,
                 _ => self.session.current.as_ref().is_some_and(|h| h.disk),
             };
             let apart = hit.disk && !disk;
@@ -277,11 +273,9 @@ impl App {
             Dialog::Commands => "Commands and shortcuts",
             Dialog::Trees => "Worktrees and local branches",
             Dialog::Paths => "Go to file",
-            Dialog::Content => match self.session.search.origin {
-                Origin::References => "Uses of",
-                Origin::Words => "Word matches",
-                _ => "Search in files",
-            },
+            Dialog::Content => "Search in files",
+            Dialog::Uses if self.session.search.origin == Origin::Words => "Word matches",
+            Dialog::Uses => "Uses of",
             Dialog::Definition(Origin::Words) => "Possible definitions of",
             Dialog::Definition(_) => "Definitions of",
             Dialog::Symbols => "Go to symbol",
@@ -297,8 +291,8 @@ impl App {
         let palette = d == Dialog::Commands;
         let definitions = matches!(d, Dialog::Definition(_));
         let symbols = d == Dialog::Symbols;
-        let uses = d == Dialog::Content && self.session.search.origin == Origin::References;
-        let named = d == Dialog::Content && self.session.search.origin != Origin::Search;
+        let uses = d == Dialog::Uses;
+        let searches = uses || d == Dialog::Content;
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -307,8 +301,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(27.);
                 ui.label(RichText::new(title).size(17.).strong());
-                if named || definitions {
-                    let (name, taken) = if named {
+                if uses || definitions {
+                    let (name, taken) = if uses {
                         (&self.session.search.symbol, 330.)
                     } else {
                         (&self.picker.list.query, 230.)
@@ -321,13 +315,13 @@ impl App {
                 if self.picker.searching {
                     paint_spinner(ui, pending);
                 }
-                if d == Dialog::Content {
+                if searches {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         changed = self.search_place(ui);
                     });
                 }
                 if d == Dialog::Paths {
-                    let source = if self.session.disk_list() {
+                    let source = if self.session.on_disk() {
                         "On disk"
                     } else if self.session.filter.all {
                         self.session.side_labels()[1]
@@ -360,7 +354,7 @@ impl App {
                     }
                 }
             });
-            let filtered = d == Dialog::Content && self.session.search_filtered();
+            let filtered = self.session.search_filtered() && d == Dialog::Content;
             if filtered {
                 let filter = &self.session.filter.query;
                 let name = fit(ui, filter, width - 58.);
@@ -376,6 +370,10 @@ impl App {
                 }
             }
             ui.add_space(6.);
+            if uses && std::mem::take(&mut changed) {
+                let search = &self.session.search;
+                pick = Some(Choice::Text(search.word().to_owned(), search.base));
+            }
             let reset = !definitions && self.picker_input(ui, d, changed);
             if uses {
                 self.uses_filter(ui);
@@ -420,7 +418,7 @@ impl App {
             // The search keeps its rows in the session, next to other state
             // this list needs.
             let hits = match d {
-                Dialog::Content => &self.session.search.list.hits,
+                Dialog::Content | Dialog::Uses => &self.session.search.list.hits,
                 _ => &self.picker.list.hits,
             };
             let commands = if palette {
@@ -428,7 +426,13 @@ impl App {
             } else {
                 vec![]
             };
-            let count = if palette {
+            let finished = self.picker.unmatched || !self.picker.searching;
+            let unmatched = !blank && hits.is_empty() && finished && self.picker.error.is_empty();
+            // What Go to file can't find may still be somewhere in the text.
+            let as_text = d == Dialog::Paths && unmatched;
+            let count = if as_text {
+                1
+            } else if palette {
                 commands.len()
             } else if symbols {
                 self.picker.outline.len()
@@ -449,7 +453,9 @@ impl App {
                 _ => count,
             };
             // The files are final while their list waits for definitions.
-            let waiting = d != Dialog::Paths || count == 0 || self.picker.list.new_query;
+            let waiting = hits.is_empty()
+                || self.list().new_query
+                || d != Dialog::Paths && !self.picker.growing;
             let enter = picker_enter(ui, query_id(d));
             // Pressed before there was anything to see, it means the best of all.
             let early = self.picker.growing && self.picker.keys.enter && !enter;
@@ -469,7 +475,7 @@ impl App {
                     false => "No uses found",
                 };
                 Some(label(none, DIM))
-            } else if count == 0 && !blank && (self.picker.unmatched || !self.picker.searching) {
+            } else if count == 0 && !blank && finished {
                 Some(label(
                     if filtered {
                         "No matches in these paths"
@@ -541,6 +547,23 @@ impl App {
                         continue;
                     }
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                    if as_text {
+                        let query = self.picker.list.query.trim();
+                        if picked {
+                            pick = Some(Choice::Text(query.to_owned(), false));
+                        }
+                        let icon = rect.left_center() + vec2(19., 0.);
+                        self.icons.paint(&painter, Icon::Search, icon, 16., ink.dim);
+                        let text = format!("Search in files for {}", one_line(query));
+                        painter.text(
+                            rect.left_center() + vec2(36., 0.),
+                            Align2::LEFT_CENTER,
+                            fit(ui, &text, rect.width() - 48.),
+                            FontId::proportional(13.),
+                            ink.fg,
+                        );
+                        continue;
+                    }
                     let (top, bottom) = if symbols {
                         let sym = self.picker.outline.get(i);
                         if picked {
@@ -638,7 +661,7 @@ impl App {
                         }
                         let detail = if h.within.is_empty() {
                             name
-                        } else if named || definitions {
+                        } else if uses || definitions {
                             format!("{}    ·    {name}", h.within)
                         } else {
                             // It arrives after the rows.
@@ -653,7 +676,7 @@ impl App {
                         ink.fg
                     };
                     let pos = rect.left_top() + vec2(10., 14.);
-                    if (definitions || d == Dialog::Content)
+                    if (definitions || searches)
                         && hits[i].mark.as_ref().is_some_and(|m| !m.is_empty())
                     {
                         let line = Rect::from_min_size(rect.min, vec2(rect.width(), 28.));
@@ -662,7 +685,7 @@ impl App {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, color);
                     }
                     let mut width = rect.width() - 20.;
-                    if definitions || d == Dialog::Content {
+                    if definitions || searches {
                         let bounds = painter.text(
                             rect.right_top() + vec2(-10., 34.),
                             Align2::RIGHT_CENTER,
@@ -689,7 +712,9 @@ impl App {
                 ui.add_space(7.);
                 ui.add(Label::new(message).wrap());
             } else if count > 0 {
-                let counter = if d == Dialog::Content {
+                let counter = if as_text {
+                    "No matches".into()
+                } else if searches {
                     self.session.search.counter(chosen)
                 } else {
                     let limited = (d == Dialog::Paths && files >= search::paths::LIMIT)
@@ -726,6 +751,7 @@ impl App {
                         Dialog::Trees => "Enter   View read-only      Shift+Enter   Switch…",
                         Dialog::Commands if !commands[chosen].available => "Not available here",
                         Dialog::Commands => "Enter   Run",
+                        _ if as_text => "Enter   Search",
                         _ => "Enter   Open",
                     };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -752,6 +778,7 @@ impl App {
                 self.close();
                 self.run(ctx, action);
             }
+            Some(Choice::Text(text, base)) => self.search_text(text, base),
             Some(Choice::Switch(name)) => {
                 self.start_checkout(crate::checkout::Goal::Branch(name), None);
             }

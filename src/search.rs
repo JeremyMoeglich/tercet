@@ -15,10 +15,13 @@ use nucleo_matcher::{
 };
 use paths::{DiskPaths, Project};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     fs::FileType,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,10 +288,40 @@ pub enum Origin {
     Words,
 }
 
+// Shows what a slow search has found so far, less often the longer it takes.
+struct Progress<F> {
+    show: F,
+    last: Instant,
+    pause: Duration,
+    // How much was found by then. The first time, even nothing is news. The
+    // rows on screen are from an earlier query.
+    shown: Option<usize>,
+}
+
+impl<F: FnMut(Vec<Hit>)> Progress<F> {
+    fn new(show: F) -> Self {
+        Self {
+            show,
+            last: Instant::now(),
+            pause: Duration::from_millis(200),
+            shown: None,
+        }
+    }
+
+    fn update(&mut self, found: usize, hits: impl FnOnce() -> Vec<Hit>) {
+        if self.shown != Some(found) && self.last.elapsed() > self.pause {
+            (self.show)(hits());
+            self.last = Instant::now();
+            self.pause = (self.pause * 2).min(Duration::from_secs(1));
+            self.shown = Some(found);
+        }
+    }
+}
+
 pub const LIMIT: usize = 300;
 pub const FILE_LIMIT: usize = 3000;
 
-// Both readers emit hits in file order. Keep individual lines while
+// Both readers emit the hits of a file together. Keep individual lines while
 // they fit. On overflow, retain one example per file and its line count.
 // Disk workers can return either form, so merging uses the same rule.
 struct Matches {
@@ -312,7 +345,7 @@ impl Matches {
 
     fn file_full(&self, path: &str) -> bool {
         if self.kind == Kind::Fuzzy {
-            // The candidates are still in path order until scoring.
+            // The candidates are still grouped by file until scoring.
             self.rows
                 .iter()
                 .rev()
@@ -546,6 +579,15 @@ impl Options {
         }))
     }
 
+    // What every match contains, as far as that is known.
+    fn text(&self, query: &str) -> String {
+        match self.kind {
+            Kind::Literal | Kind::Declaration(_) => query.to_owned(),
+            Kind::Regex => required(query),
+            Kind::Fuzzy => String::new(),
+        }
+    }
+
     fn matcher(&self, expression: &str) -> Result<regex::bytes::Regex> {
         let mut pattern = match self.kind {
             Kind::Literal => regex::escape(expression),
@@ -567,16 +609,17 @@ pub fn content(
     base: bool,
     options: &Options,
     disk: &DiskPaths,
+    partial: impl FnMut(Vec<Hit>),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     match source {
-        Files::Comparison(s) => grep(s, query, base, options, cancel),
-        Files::Folder(root) => disk_grep(root, query, options, disk, cancel),
+        Files::Comparison(s) => grep(s, query, base, options, partial, cancel),
+        Files::Folder(root) => disk_grep(root, query, options, disk, partial, cancel),
     }
 }
 
 /// Where a name such as `lower` or `Session::lower()` is declared, for a
-/// reader who has seen no more than that. Code comes before its tests.
+/// reader who has seen no more than that.
 pub fn definitions(
     source: &Files,
     query: &str,
@@ -597,9 +640,7 @@ pub fn definitions(
         case: true,
         ..Options::default()
     };
-    let mut hits = content(source, name, false, &options, disk, cancel)?;
-    hits.sort_by_cached_key(|h| Purpose::of(&h.path));
-    Ok(hits)
+    content(source, name, false, &options, disk, |_| {}, cancel)
 }
 
 /// The function or type around each hit, if the syntax of its file tells.
@@ -673,25 +714,27 @@ pub fn grep(
     query: &str,
     base: bool,
     options: &Options,
+    partial: impl FnMut(Vec<Hit>),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
+    let Some(revision) = s.revision(base) else {
+        let root = s.folder(base).unwrap_or(&s.root);
+        let area = options.area;
+        let compared = Compared { s, base, area };
+        let project = Project::default();
+        return disk_matches(
+            root,
+            query,
+            options,
+            project,
+            Some(&compared),
+            partial,
+            cancel,
+        );
+    };
     let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
-    if let Some(root) = s.folder(base).filter(|_| !s.in_git()) {
-        let re = options.matcher(&expr)?;
-        let area = options.area;
-        let compared = Compared { s, base, area };
-        let hits = disk_matches(
-            root,
-            re,
-            options,
-            Project::default(),
-            Some(&compared),
-            cancel,
-        )?;
-        return Ok(finish(hits, query, options, None));
-    }
     // Git finds the lines that contain a text. What a regular expression, a
     // word or a capital é means there depends on its build and the locale,
     // so the matcher of every other search decides those.
@@ -711,7 +754,7 @@ pub fn grep(
         .transpose()?;
     let filter = PathFilter::new(&options.paths);
     let grep = git::Grep {
-        revision: s.revision(base),
+        revision,
         // Every line contains the empty text.
         expression: if any { "" } else { &text },
         literal: any || options.kind != Kind::Fuzzy,
@@ -773,13 +816,24 @@ pub fn grep(
         current.insert((path, edits)).1.contains(line, &cancel)
     };
     let kind = options.kind;
-    let mut hits = Matches::new(kind);
+    let highlight = verify.is_none().then_some(expr.as_str());
+    let finish = |hits| finish(hits, query, options, highlight);
+    let progress = RefCell::new(Progress::new(partial));
+    let found = Mutex::new(Matches::new(kind));
+    // Asked again and again while Git is searching.
+    let waiting = || {
+        let hits = found.lock().unwrap();
+        let rows = || finish(hits.rows.clone());
+        progress.borrow_mut().update(hits.rows.len(), rows);
+        cancel()
+    };
     let mut bytes = Vec::new();
     grep.run(
         &s.root,
         paths.keys().copied(),
-        &cancel,
+        waiting,
         |path, line, byte, mut r| {
+            let mut hits = found.lock().unwrap();
             if hits.file_full(path) || !accept(path, line)? {
                 r.skip_until(b'\n')?;
                 return Ok(hits.full());
@@ -815,20 +869,23 @@ pub fn grep(
             Ok(hits.full())
         },
     )?;
-    let highlight = verify.is_none().then_some(expr);
-    Ok(finish(hits.rows, query, options, highlight))
+    Ok(finish(found.into_inner().unwrap().rows))
 }
 
 fn finish(
     mut results: Vec<Hit>,
     query: &str,
     options: &Options,
-    git_pattern: Option<String>,
+    git_pattern: Option<&str>,
 ) -> Vec<Hit> {
     if results.is_empty() {
         return results;
     }
-    if options.kind == Kind::Fuzzy {
+    if options.kind != Kind::Fuzzy {
+        // Like a sorted list of files, whichever way the folder was read.
+        let place = |hit: &Hit| (hit.ignored, Purpose::of(&hit.path), hit.path.clone());
+        results.sort_by_cached_key(place);
+    } else {
         let case = if options.case {
             CaseMatching::Respect
         } else {
@@ -893,7 +950,7 @@ fn finish(
     results
 }
 
-// Lines of one side of a comparison that Git can't search.
+// One side of a comparison whose files are on disk.
 struct Compared<'a> {
     s: &'a Snapshot,
     base: bool,
@@ -902,15 +959,23 @@ struct Compared<'a> {
 
 impl Compared<'_> {
     // The names on this side, with the name of each file in the comparison.
-    fn files(&self) -> std::collections::BTreeMap<&str, &str> {
-        let kept = self.s.files.iter().filter(|_| self.area == Area::All);
-        kept.chain(self.s.changes.keys())
-            .filter(|path| {
-                let change = self.s.changes.get(*path);
-                change.is_none_or(|c| c.kind != if self.base { 'A' } else { 'D' })
-            })
-            .map(|path| (self.s.path_on_side(path, self.base), path.as_str()))
-            .collect()
+    // They are read in the order of the results, so that rows only get added.
+    fn files(&self) -> Vec<(&str, &str)> {
+        let (s, base, all) = (self.s, self.base, self.area == Area::All);
+        // The snapshot lists the newer side.
+        let kept = s.files.iter().filter(|_| all);
+        let mut files: Vec<_> = kept
+            .filter(|path| !base || !s.changes.contains_key(*path))
+            .map(|path| (path.as_str(), path.as_str()))
+            .collect();
+        let changes = s.changes.iter().filter(|(_, c)| {
+            (base || !all)
+                && c.kind != if base { 'A' } else { 'D' }
+                && (all || c.conflict.is_none() || !s.indexed())
+        });
+        files.extend(changes.map(|(path, _)| (s.path_on_side(path, base), path.as_str())));
+        files.sort_by_cached_key(|&(name, _)| (Purpose::of(name), name));
+        files
     }
 
     fn edits(&self, name: &str, cancel: &dyn Fn() -> bool) -> Result<Option<ChangedLines>> {
@@ -929,6 +994,8 @@ impl Compared<'_> {
 
 struct DiskSearch<'a> {
     re: regex::bytes::Regex,
+    // Found in every file that has a match, but not only in those.
+    text: regex::bytes::Regex,
     project: Project<'a>,
     kind: Kind,
     compared: Option<&'a Compared<'a>>,
@@ -936,11 +1003,38 @@ struct DiskSearch<'a> {
 }
 
 impl DiskSearch<'_> {
-    fn file(&self, path: &str, file: &Path, line: &mut Vec<u8>, hits: &mut Matches) -> Result<()> {
-        let mut reader = BufReader::new(std::fs::File::open(file)?);
-        if reader.fill_buf()?.contains(&0) {
+    fn file(
+        &self,
+        path: &str,
+        file: &Path,
+        [start, line]: &mut [Vec<u8>; 2],
+        hits: &mut Matches,
+    ) -> Result<()> {
+        // A listed path can be a repository or gone by now. In Git, a link
+        // isn't the file it leads to.
+        if let Some(Compared { s, .. }) = self.compared {
+            let meta = if s.in_git() {
+                file.symlink_metadata()
+            } else {
+                file.metadata()
+            };
+            if !meta.is_ok_and(|m| m.is_file()) {
+                return Ok(());
+            }
+        }
+        let mut file = std::fs::File::open(file)?;
+        start.clear();
+        (&mut file).take(1 << 13).read_to_end(start)?;
+        if start.contains(&0) {
             return Ok(());
         }
+        // Most files are done without a look at their lines.
+        const REST: usize = 1 << 20;
+        let count = (&mut file).take(REST as u64).read_to_end(start)?;
+        if count < REST && !self.text.is_match(start) {
+            return Ok(());
+        }
+        let mut reader = BufReader::new(start.chain(file));
         // Diff the two versions once a line matches.
         let mut edits = None;
         for n in 0.. {
@@ -987,14 +1081,14 @@ impl DiskSearch<'_> {
     }
 
     fn scan(&self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
-        let mut line = Vec::new();
+        let mut buffers = Default::default();
         let mut hits = Matches::new(self.kind);
         let mut error = None;
         for (path, file) in files {
             if hits.full() || (self.cancel)() {
                 break;
             }
-            if let Err(e) = self.file(path, file, &mut line, &mut hits) {
+            if let Err(e) = self.file(path, file, &mut buffers, &mut hits) {
                 error.get_or_insert_with(|| format!("{path} · {e}"));
             }
         }
@@ -1011,29 +1105,38 @@ pub fn disk_grep(
     query: &str,
     options: &Options,
     disk: &DiskPaths,
+    partial: impl FnMut(Vec<Hit>),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    let Some(expr) = options.expression(query)? else {
-        return Ok(vec![]);
-    };
-    let re = options.matcher(&expr)?;
     let project = disk.project(root, &cancel);
-    let hits = disk_matches(root, re, options, project, None, cancel)?;
-    Ok(finish(hits, query, options, None))
+    disk_matches(root, query, options, project, None, partial, cancel)
 }
 
 fn disk_matches(
     root: &Path,
-    re: regex::bytes::Regex,
+    query: &str,
     options: &Options,
     project: Project,
     compared: Option<&Compared>,
+    partial: impl FnMut(Vec<Hit>),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     };
+    let Some(expr) = options.expression(query)? else {
+        return Ok(vec![]);
+    };
+    let re = options.matcher(&expr)?;
+    let text = Options {
+        kind: Kind::Literal,
+        word: false,
+        ..options.clone()
+    }
+    .matcher(&options.text(query))?;
+    let finish = |hits| finish(hits, query, options, None);
+    let mut progress = Progress::new(partial);
     let mut hits = Matches::new(options.kind);
     let mut error = None;
     let filter = PathFilter::new(&options.paths);
@@ -1042,12 +1145,13 @@ fn disk_matches(
     let stop = AtomicBool::new(false);
     let stopped = || cancel() || stop.load(Ordering::Relaxed);
     let warning = std::thread::scope(|scope| {
-        const READERS: usize = 4;
-        let mut readers = [(); READERS].map(|_| {
+        let count = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
+        let reader = |_| {
             let (send, input) = mpsc::channel::<Vec<(String, PathBuf)>>();
             let (reply, output) = mpsc::channel();
             let reader = DiskSearch {
                 re: re.clone(),
+                text: text.clone(),
                 kind: options.kind,
                 project,
                 compared,
@@ -1061,7 +1165,8 @@ fn disk_matches(
                 }
             });
             (send, output, false)
-        });
+        };
+        let mut readers: Vec<_> = (0..count).map(reader).collect();
         let mut batch = Vec::new();
         let mut n = 0;
         // Each reader can start on the next batch before we collect its
@@ -1084,6 +1189,7 @@ fn disk_matches(
                         return Walk::Stop;
                     }
                 }
+                progress.update(hits.rows.len(), || finish(hits.rows.clone()));
             }
             readers.rotate_left(1);
             Walk::Skip
@@ -1113,10 +1219,7 @@ fn disk_matches(
             for (name, path) in compared.files() {
                 let file = root.join(files::relative(name));
                 let old = Some(compared.s.path_on_side(path, true));
-                if filter.matches(path, old)
-                    && file.is_file()
-                    && matches!(submit(name, file), Walk::Stop)
-                {
+                if filter.matches(path, old) && matches!(submit(name, file), Walk::Stop) {
                     break;
                 }
             }
@@ -1138,7 +1241,7 @@ fn disk_matches(
         if !batch.is_empty() && !stopped() {
             advance(batch);
         }
-        for _ in 0..READERS {
+        for _ in 0..count {
             if stopped() {
                 break;
             }
@@ -1151,5 +1254,5 @@ fn disk_matches(
     {
         anyhow::bail!("{e}");
     }
-    Ok(hits.rows)
+    Ok(finish(hits.rows))
 }

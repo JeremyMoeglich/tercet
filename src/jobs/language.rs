@@ -124,6 +124,7 @@ fn navigate(
         pos.base,
         &options,
         &Default::default(),
+        |_| {},
         cancel,
     );
     if let Ok(hits) = &mut hits

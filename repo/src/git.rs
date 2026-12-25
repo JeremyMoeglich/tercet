@@ -965,15 +965,12 @@ fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
 
 /// The tracked and untracked files of a folder inside a worktree, in order.
 /// An ignored file is missing and a nested repository is one entry.
-pub fn listed(root: &Path, cancel: impl Fn() -> bool) -> Result<Vec<String>> {
+pub fn listed(root: &Path, untracked: bool, cancel: impl Fn() -> bool) -> Result<Vec<String>> {
     let mut command = git(root);
-    command.args([
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-    ]);
+    command.args(["ls-files", "-z", "--cached"]);
+    if untracked {
+        command.args(["--others", "--exclude-standard"]);
+    }
     let mut files = paths(run(&mut command, cancel)?)?;
     files.sort();
     files.dedup();

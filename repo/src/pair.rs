@@ -522,7 +522,7 @@ impl List<'_> {
             let dir = self.root.join(relative(&prefix));
             self.dirs.insert(dir.clone());
             if dir.join(".git").exists()
-                && let Ok(names) = git::listed(&dir, cancel)
+                && let Ok(names) = git::listed(&dir, true, cancel)
             {
                 self.repositories.insert(dir);
                 for name in names {

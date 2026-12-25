@@ -95,6 +95,12 @@ impl App {
         } else if tree_changed && let Some(old) = &r.s {
             Arc::make_mut(&mut r.repeats).keep(old, &s);
         }
+        if self.session.s.is_none() {
+            // The folder stood in for it until now.
+            self.picker.growing = true;
+            let r = &mut self.session;
+            r.search.disk &= r.filter.all || r.search.named();
+        }
         self.session.s = Some(s.clone());
         if self.session.snapshot_only() && !self.session.filter.all {
             self.show_all(true);

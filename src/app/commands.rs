@@ -399,7 +399,9 @@ impl App {
                 !r.filter.all && self.preferences.order != order && !r.tree.files.is_empty()
             }
             Fold(_) => r.tree.has_folders(),
-            Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
+            Filter => r.disk_list() || r.s.is_some(),
+            // They open while the first list of files is still being read.
+            StepResult(_) | Open(Paths | Content) => r.files(r.on_disk()).is_some() || self.busy,
             Open(Symbols) => {
                 self.loading.is_none()
                     && (self.available(Whitespace) || matches!(r.doc, Some(Document::Markdown(_))))
@@ -467,6 +469,7 @@ impl App {
             Symbol(Target::Definition) if self.loading.is_none() && r.links().is_some() => {
                 !self.available(ExploreJson)
             }
+            Symbol(Target::References) if r.resumes_uses() => true,
             Symbol(target) => {
                 self.loading.is_none()
                     && (target == Target::References || !self.available(ExploreJson))
@@ -524,7 +527,7 @@ impl App {
             CommitDetails => r.single_commit().is_some(),
             OnServer => r.location.remote().is_some(),
             Open(Checkout) => r.location.preview() && r.tracking.clone.is_some(),
-            MainWorktree | Open(Log | Definition(_)) => false,
+            MainWorktree | Open(Log | Uses | Definition(_)) => false,
         }
     }
 
@@ -602,6 +605,7 @@ impl App {
                 return format!("Mark {count} {files} {done}").into();
             }
             Unreviewed if r.filter.unreviewed => "Show reviewed files",
+            Symbol(Target::References) if r.resumes_uses() => "Return to the list of uses",
             ExploreJson if r.formatted_return() => "Show field in formatted JSON",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
             ExploreJson if matches!(&r.doc, Some(Document::Error { .. })) => "Show JSON source",
@@ -899,6 +903,7 @@ impl App {
                     self.message(text);
                 }
             }
+            Symbol(Target::References) if self.session.resumes_uses() => self.dialog(Uses),
             Symbol(target) => {
                 let symbol = self.session.symbol();
                 if target == Target::Definition
@@ -1028,8 +1033,8 @@ impl App {
         }
         if pressed(keys::COMMANDS) || pressed(keys::PALETTE) {
             self.run(ctx, Open(Commands));
-        } else if (self.dialog == Some(Paths) && self.session.disk_list()
-            || self.dialog == Some(Content) && self.session.search.origin == Origin::Search)
+        } else if (self.dialog == Some(Paths) && self.session.on_disk()
+            || self.dialog == Some(Content))
             && pressed(keys::REFRESH)
         {
             self.picker.listing = Default::default();

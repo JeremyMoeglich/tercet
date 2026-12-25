@@ -182,6 +182,12 @@ impl App {
                 if self.session.location.preview() {
                     self.session.tracking.defer();
                 }
+                // Say why there is nothing to search.
+                if self.session.s.is_none()
+                    && matches!(self.dialog, Some(Dialog::Paths | Dialog::Content))
+                {
+                    self.refresh_picker(Duration::ZERO);
+                }
             }
             Event::Neighbor(text) => self.neighbor(text),
             Event::Progress(name, Some(status)) => {
@@ -220,10 +226,10 @@ impl App {
                 }
             }
             Event::Results(hits, origin) => {
-                self.search_results(ctx, origin, hits);
+                self.search_results(ctx, origin, hits, false);
                 self.picker.growing = false;
             }
-            Event::Around(names) => self.session.search.name(names),
+            Event::Around(places) => self.session.search.place(places),
             Event::Partial(hits) => self.partial_results(ctx, hits),
             Event::Definitions(hits) => self.definitions_found(ctx, hits),
             Event::Uses(uses) => self.show_uses(uses),

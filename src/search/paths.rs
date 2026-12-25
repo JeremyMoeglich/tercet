@@ -1,6 +1,6 @@
 //! Rank the files that match a name in Go to file. Disk results stay
 //! independent of the comparison, even when it can supply change labels.
-use super::{Hit, fuzzy};
+use super::{Hit, Progress, fuzzy};
 use crate::{
     files::{self, Files, Walk},
     git::{self, Snapshot},
@@ -41,32 +41,6 @@ impl Project<'_> {
     }
 }
 
-// Shows the best paths so far while a large folder is still being read, less
-// often the longer it takes.
-struct Progress<F> {
-    show: F,
-    last: Instant,
-    pause: Duration,
-}
-
-impl<F: FnMut(Vec<Hit>)> Progress<F> {
-    fn new(show: F) -> Self {
-        Self {
-            show,
-            last: Instant::now(),
-            pause: Duration::from_millis(200),
-        }
-    }
-
-    fn update(&mut self, hits: impl FnOnce() -> Vec<Hit>) {
-        if self.last.elapsed() > self.pause {
-            (self.show)(hits());
-            self.last = Instant::now();
-            self.pause = (self.pause * 2).min(Duration::from_secs(1));
-        }
-    }
-}
-
 // Keep at most the best 200 paths, even when every file in a large
 // dependency tree matches. Empty queries stop at the first page.
 fn rank_paths(
@@ -95,7 +69,7 @@ fn rank_paths(
         let mut results = Vec::new();
         visit(&mut |path, _| {
             results.push(hit(path.to_owned()));
-            progress.update(|| results.clone());
+            progress.update(results.len(), || results.clone());
             results.len() < LIMIT
         });
         return results;
@@ -139,13 +113,11 @@ fn rank_paths(
         Some((false, own, exact, recent, changed, fuzzy))
     };
     let mut best = BinaryHeap::<(_, usize, String)>::new();
+    let mut accepted = 0;
     let list = |best: BinaryHeap<(_, usize, String)>| -> Vec<Hit> {
         let best = best.into_sorted_vec().into_iter();
         best.map(|(_, _, path)| hit(path)).collect()
     };
-    // The first time, even nothing is news. The rows on screen are from an
-    // earlier query.
-    let mut fresh = true;
     visit(&mut |path, change| {
         let old = change.and_then(|c| c.old.as_deref()).filter(|p| *p != path);
         let score = rank(path, path, change.is_some());
@@ -156,19 +128,14 @@ fn rank_paths(
                     .peek()
                     .is_some_and(|(r, n, p)| (rank, path.len(), path) < (*r, *n, p.as_str()))
             {
-                fresh = true;
+                accepted += 1;
                 best.push((rank, path.len(), path.to_owned()));
                 if best.len() > LIMIT {
                     best.pop();
                 }
             }
         }
-        if fresh {
-            progress.update(|| {
-                fresh = false;
-                list(best.clone())
-            });
-        }
+        progress.update(accepted, || list(best.clone()));
         true
     });
     list(best)
@@ -337,10 +304,13 @@ impl DiskPaths {
         }
         let known = &self.listing.project;
         if known.get().is_none() {
-            // The results matter more than their order if Git stalls.
+            // In a huge repository it takes seconds to find what isn't
+            // tracked, but the results matter more than their order.
             let start = Instant::now();
-            let late = || cancel() || start.elapsed() > Duration::from_secs(3);
-            let files = git::listed(root, late).unwrap_or_default();
+            let late = || cancel() || start.elapsed() > Duration::from_millis(500);
+            let files = git::listed(root, true, late);
+            let files = files.or_else(|_| git::listed(root, false, &cancel));
+            let files = files.unwrap_or_default();
             if cancel() {
                 return Project(&[]);
             }

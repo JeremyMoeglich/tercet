@@ -96,7 +96,7 @@ pub enum Event {
     File(Loaded),
     Neighbor(Arc<Text>),
     Results(Result<Vec<Hit>, String>, Origin),
-    // The best files so far. More of the folder is still being read.
+    // What a search has found so far.
     Partial(Vec<Hit>),
     // Always follows the files found for a query, even if it isn't a name.
     Definitions(Result<Vec<Hit>, String>),
@@ -240,9 +240,9 @@ impl Jobs {
                     continue;
                 }
                 let readable = |hits: anyhow::Result<_>| hits.map_err(|e| format!("{e:#}"));
+                let partial = |hits| emit(Some(&id), Event::Partial(hits));
                 let hits = match q {
                     Query::Paths(q, changes, recent, disk) => {
-                        let partial = |hits| emit(Some(&id), Event::Partial(hits));
                         let hits =
                             search::paths::lookup(&s, &q, changes, &recent, &disk, partial, cancel);
                         emit(Some(&id), Event::Results(readable(hits), Origin::Search));
@@ -251,7 +251,7 @@ impl Jobs {
                         continue;
                     }
                     Query::Content(p, options, base, disk, _) => {
-                        search::content(&s, &p, base, &options, &disk, cancel)
+                        search::content(&s, &p, base, &options, &disk, partial, cancel)
                     }
                 };
                 // The places are worth no wait.

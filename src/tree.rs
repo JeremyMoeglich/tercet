@@ -45,16 +45,12 @@ pub struct PathFilter {
 
 impl PathFilter {
     pub fn new(query: &str) -> Self {
-        let term = |s: &str| match s.strip_prefix('!') {
-            Some(rest) if !rest.is_empty() => (false, rest.to_lowercase()),
-            _ => (true, s.to_lowercase()),
-        };
         Self {
             prefix: query.strip_prefix("./").map(String::from),
             terms: query
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .filter(|s| !s.is_empty())
-                .map(term)
+                .map(crate::words::term)
                 .collect(),
         }
     }

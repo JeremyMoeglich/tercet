@@ -2,7 +2,8 @@ use crate::{
     document::Text,
     files,
     git::{self, Compare},
-    lsp, search,
+    lsp,
+    search::{self, Hit, Options, paths::DiskPaths},
     tree::Filter,
     view::{Leads, TextInput},
 };
@@ -15,6 +16,14 @@ const NAMES: Leads = Leads {
     moves: None,
     names: true,
 };
+
+fn grep(s: &git::Snapshot, query: &str, base: bool, options: &Options) -> Result<Vec<Hit>> {
+    search::grep(s, query, base, options, |_| {}, || false)
+}
+
+fn disk_grep(root: &Path, query: &str, options: &Options, disk: &DiskPaths) -> Result<Vec<Hit>> {
+    search::disk_grep(root, query, options, disk, |_| {}, || false)
+}
 
 #[test]
 fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()> {
@@ -64,11 +73,11 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
             area: Area::ChangedLines,
             ..Default::default()
         };
-        let hits = search::grep(&s, "indexed", base, &options, || false)?;
+        let hits = grep(&s, "indexed", base, &options)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "both");
         assert_eq!(hits[0].line, Some(1));
-        assert!(search::grep(&s, other, base, &options, || false)?.is_empty());
+        assert!(grep(&s, other, base, &options)?.is_empty());
         let mut bytes = vec![];
         git::patch::write(&s, "both", None, &mut bytes, || false)?;
         let patch = String::from_utf8(bytes)?;
@@ -120,8 +129,8 @@ fn definition_fallback_skips_calls_before_the_limit_and_selects_the_identifier()
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
     let options = &search::Options::definition(crate::language::Language("Python"));
     for mut hits in [
-        search::disk_grep(root, "f", options, &Default::default(), || false)?,
-        search::grep(&s, "f", false, options, || false)?,
+        disk_grep(root, "f", options, &Default::default())?,
+        grep(&s, "f", false, options)?,
     ] {
         assert_eq!(hits.len(), 1);
         let h = &mut hits[0];
@@ -192,11 +201,11 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     assert_eq!(s.changes.len(), 1);
     assert!(!s.files.iter().any(|p| p == "src/new.rs"));
     let definitions = search::Options::definition(crate::language::Language("Rust"));
-    let hits = search::grep(&s, "alpha", false, &definitions, || false)?;
+    let hits = grep(&s, "alpha", false, &definitions)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/lib.rs");
     assert_eq!(hits[0].line, Some(0));
-    let old = search::grep(&s, "beta", true, &definitions, || false)?;
+    let old = grep(&s, "beta", true, &definitions)?;
     assert!(old[0].base);
     assert_eq!(current_branch(root), "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
@@ -208,7 +217,7 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
 }
 #[test]
 fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
-    use search::{Kind, Options, grep};
+    use search::{Kind, Options};
     let t = sample();
     let prefix = format!("éled catα {}\t", "Å😺".repeat(2200));
     let text = format!("{prefix}cat 123\ncatfish CAT λcat caté\n");
@@ -218,18 +227,12 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
         area: search::Area::ChangedFiles,
         ..Default::default()
     };
-    assert!(grep(&s, "unchanged", false, &options, || false)?.is_empty());
-    assert_eq!(
-        grep(&s, "move me", false, &options, || false)?[0].path,
-        RENAMED
-    );
-    assert_eq!(
-        grep(&s, "move me", true, &options, || false)?[0].path,
-        "former.txt"
-    );
+    assert!(grep(&s, "unchanged", false, &options)?.is_empty());
+    assert_eq!(grep(&s, "move me", false, &options)?[0].path, RENAMED);
+    assert_eq!(grep(&s, "move me", true, &options)?[0].path, "former.txt");
     options.case = true;
     options.word = true;
-    let mut hits = grep(&s, "cat", false, &options, || false)?;
+    let mut hits = grep(&s, "cat", false, &options)?;
     assert_eq!(hits.len(), 1);
     let hit = &mut hits[0];
     assert_eq!(hit.column, prefix.encode_utf16().count());
@@ -257,8 +260,8 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     view.land(&t, jump, Some("stale"));
     assert!(view.selection.is_none());
     options.kind = Kind::Regex;
-    assert_eq!(grep(&s, "cat [0-9]+", false, &options, || false)?.len(), 1);
-    assert!(grep(&s, "[", false, &options, || false).is_err());
+    assert_eq!(grep(&s, "cat [0-9]+", false, &options)?.len(), 1);
+    assert!(grep(&s, "[", false, &options).is_err());
     Ok(())
 }
 
@@ -295,7 +298,7 @@ fn changed_lines_filter_before_capping_and_follow_each_revision() -> Result<()> 
                 area: search::Area::ChangedLines,
                 ..Default::default()
             };
-            let mut list = search::grep(&s, "item", base, &options, || false)?
+            let mut list = grep(&s, "item", base, &options)?
                 .into_iter()
                 .map(|hit| (hit.path, hit.line.unwrap()))
                 .collect::<Vec<_>>();
@@ -369,7 +372,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
             assert!(rows[0].open);
         }
     }
-    let fuzzy = search::grep(
+    let fuzzy = grep(
         &s,
         "sagD",
         false,
@@ -377,7 +380,6 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
             kind: search::Kind::Fuzzy,
             ..Default::default()
         },
-        || false,
     )?;
     assert!(fuzzy.iter().any(|hit| hit.path == "src/new.rs"));
     Ok(())
@@ -1644,13 +1646,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     )?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
-    let hits = search::disk_grep(
-        root,
-        "DISKONLY",
-        &Default::default(),
-        &Default::default(),
-        || false,
-    )?;
+    let hits = disk_grep(root, "DISKONLY", &Default::default(), &Default::default())?;
     assert_eq!(hits.len(), 1);
     assert!(hits[0].disk);
     assert_eq!(
@@ -1664,7 +1660,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
 }
 
 #[test]
-fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
+fn overflowing_search_keeps_later_files_and_puts_code_first() -> Result<()> {
     let dir = init();
     let root = dir.path();
     let options = Default::default();
@@ -1672,7 +1668,7 @@ fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
     for n in (0..30).rev() {
         fs::write(root.join(format!("{n:02}")), "line_match\n".repeat(10))?;
     }
-    let hits = search::disk_grep(root, query, &options, &Default::default(), || false)?;
+    let hits = disk_grep(root, query, &options, &Default::default())?;
     assert_eq!(hits.len(), search::LIMIT);
     for (i, hit) in hits.iter().enumerate() {
         assert_eq!(hit.path, format!("{:02}", i / 10));
@@ -1684,18 +1680,17 @@ fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
     commit(root);
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
     for hits in [
-        search::disk_grep(root, query, &options, &Default::default(), || false)?,
-        search::grep(&s, query, false, &options, || false)?,
+        disk_grep(root, query, &options, &Default::default())?,
+        grep(&s, query, false, &options)?,
     ] {
         assert_eq!(hits.len(), 32);
+        assert_eq!((hits[0].path.as_str(), hits[0].line), ("z.rs", Some(1)));
         assert!(
-            hits[..30]
+            hits[1..31]
                 .iter()
                 .all(|h| h.lines == 10 && h.line == Some(0))
         );
-        assert_eq!(hits[30].lines, search::LIMIT + 1);
-        assert_eq!(hits[31].path, "z.rs");
-        assert_eq!(hits[31].line, Some(1));
+        assert_eq!(hits[31].lines, search::LIMIT + 1);
     }
     Ok(())
 }
@@ -1749,8 +1744,8 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     let snapshot = Files::Comparison(s.snapshot.clone());
     for (name, data) in names {
         let options = Default::default();
-        let disk = search::disk_grep(root, data, &options, &Default::default(), || false)?;
-        let git = search::grep(&s, data, false, &options, || false)?;
+        let disk = disk_grep(root, data, &options, &Default::default())?;
+        let git = grep(&s, data, false, &options)?;
         assert_eq!(disk.len(), 1);
         assert_eq!(git.len(), 1);
         let path = &disk[0].path;
@@ -1994,8 +1989,8 @@ fn a_search_means_the_same_in_git_and_on_disk() -> Result<()> {
             kind,
             ..Default::default()
         };
-        let git = search::grep(&s, query, false, &options, || false)?;
-        let mut disk = search::disk_grep(root, query, &options, &Default::default(), || false)?;
+        let git = grep(&s, query, false, &options)?;
+        let mut disk = disk_grep(root, query, &options, &Default::default())?;
         disk.retain(|h| h.path == "a.txt");
         let found: Vec<_> = git.iter().map(|h| h.line.unwrap()).collect();
         assert_eq!(found, lines, "{query}");
@@ -2024,6 +2019,9 @@ fn the_sidebar_filter_and_the_project_order_searches() -> Result<()> {
         fs::write(root.join(path), "fn main() {}\nmove me\n")?;
     }
     let s = git::index(root, &Compare::branch())?;
+    let own = grep(&s, "fn main", false, &Options::default())?;
+    let own: Vec<_> = own.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(own, ["src/lib.rs", "tests/lib.rs"]);
     let known = DiskPaths {
         comparison: Some(s.snapshot.clone()),
         ..Default::default()
@@ -2035,7 +2033,7 @@ fn the_sidebar_filter_and_the_project_order_searches() -> Result<()> {
                 paths: paths.into(),
                 ..Default::default()
             };
-            let hits = search::disk_grep(root, "fn main", &options, &disk, || false)?;
+            let hits = disk_grep(root, "fn main", &options, &disk)?;
             Ok(hits.into_iter().map(|h| (h.path, h.ignored)).collect())
         };
         let own = ["src/lib.rs", "tests/lib.rs"].map(|p| (p.to_owned(), false));
@@ -2068,7 +2066,7 @@ fn the_sidebar_filter_and_the_project_order_searches() -> Result<()> {
                 ..Default::default()
             };
             for base in [false, true] {
-                let hits = search::grep(&s, "move me", base, &options, || false)?;
+                let hits = grep(&s, "move me", base, &options)?;
                 assert_eq!(hits.len(), count, "{paths} {base}");
             }
         }
@@ -2111,7 +2109,7 @@ fn two_folders_can_be_searched_and_patched_like_revisions() -> Result<()> {
             area,
             ..Options::default()
         };
-        let hits = search::grep(&s, "item", base, &options, || false)?;
+        let hits = grep(&s, "item", base, &options)?;
         assert!(hits.iter().all(|hit| hit.base == base && !hit.disk));
         Ok(hits
             .into_iter()
@@ -2120,12 +2118,12 @@ fn two_folders_can_be_searched_and_patched_like_revisions() -> Result<()> {
     };
     assert_eq!(
         find(true, Area::All)?,
-        ["gone:1", "same:1", "src/a b.rs:1", "src/a b.rs:2"]
+        ["src/a b.rs:1", "src/a b.rs:2", "gone:1", "same:1"]
     );
-    assert_eq!(find(true, Area::ChangedLines)?, ["gone:1", "src/a b.rs:2"]);
+    assert_eq!(find(true, Area::ChangedLines)?, ["src/a b.rs:2", "gone:1"]);
     assert_eq!(
         find(false, Area::ChangedFiles)?,
-        ["added:1", "src/a b.rs:1", "src/a b.rs:2"]
+        ["src/a b.rs:1", "src/a b.rs:2", "added:1"]
     );
 
     // The patch names files as they are in either folder.
@@ -2241,7 +2239,15 @@ fn text_results_know_the_function_around_them() -> Result<()> {
     let s = git::index(root, &git::Local::All.comparison())?.snapshot;
     let names = |files: Files, base| -> Result<Vec<String>> {
         let disk = Default::default();
-        let mut hits = search::content(&files, "find", base, &Default::default(), &disk, || false)?;
+        let mut hits = search::content(
+            &files,
+            "find",
+            base,
+            &Default::default(),
+            &disk,
+            |_| {},
+            || false,
+        )?;
         // A fuzzy search puts the best matches first, whatever their file.
         hits.reverse();
         Ok(search::around(&files, &hits, || false))

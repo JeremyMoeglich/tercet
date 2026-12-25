@@ -104,7 +104,7 @@ An author who wrote nearly every commit in a list is left out of its rows. The s
 
 ### Find what uses a name
 
-**Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Uses in tests come last. Type to narrow the list by function, path or code. **F4** steps through what is left.
+**Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Uses in tests come last. Type to narrow the list by function, path or code, such as `!test` to leave the tests out. **F4** steps through what is left.
 
 - On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code. On a method of a trait, interface or base class, **Implemented** leads to each version of it.
 - On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field or an enum variant from the menu to see only that one. A trait has no values of its own and starts with where it is **Implemented**. Types that extend another are listed there too.
@@ -113,7 +113,7 @@ An author who wrote nearly every commit in a list is left out of its rows. The s
 
 In a comparison, a use that the change reached is marked **Modified** or **Added** on the right. Any line of the call, literal or implementation counts. The uses without a mark are the ones it left alone.
 
-The list stays while you or an agent edit the files, so you can fix a use, press F4 and go on. Uses move with their code and drop out once the name is gone from there, even if you renamed the definition first. **Ctrl+Shift+F** brings the list back. Press Shift+F12 on the name again to include uses added since.
+The list stays while you or an agent edit the files, so you can fix a use, press F4 and go on. Uses move with their code and drop out once the name is gone from there, even if you renamed the definition first. On a use you came to from the list, or where there is no name, **Shift+F12** brings the list back. Click a name first to ask again.
 
 A field belongs to the type its value has where the field is used. Two fields that share a name stay apart. In TypeScript a value can be passed as another type that it satisfies, and what happens to it there is listed under that other type. For a field read through a union, the list covers that field in each type of the union. An object that never gets the type’s name, directly or from what it is passed to, isn't listed as constructed.
 
@@ -132,15 +132,15 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 | Ctrl+Shift+F / F4 / Shift+F4 | Search across files / next result / previous result |
 | Ctrl+Shift+C | Copy the path and line, with any selected code, or a JSON pointer in the explorer |
 
-Lists of commands, branches, commits, uses, reviews and recent places find words in any order. Tab moves from a query to the controls around it, and an arrow key returns to the results.
+Lists of commands, branches, commits, uses, reviews and recent places find words in any order and leave out what follows a `!`. Tab moves from a query to the controls around it, and an arrow key returns to the results.
 
-In **All files**, typing a query searches the directory, starting with the folders at the top. In a large one the best files so far are listed while the spinner turns. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Among files with the name you type, those you had open come first.
+Both searches list what they have found while the spinner turns. In **All files**, or until the changes have been read, they look in the folder on disk. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Of files with the name you type, those you had open come first.
 
 Paste a place into Ctrl+P the way an agent, a compiler or a web page printed it. It takes every form that [works as a link](#read-a-change), with or without quotes, plus the paths in a patch (`b/src/cart.rs`) and the address of a file on GitHub or GitLab. The line around a path may come along, as in `src/cart.ts(12,5): error TS2322`. If the path doesn't exist from the top of the project, Tercet looks for files whose path resembles it. A file that Git ignores opens as well, and so does an absolute path outside the project, read-only.
 
-Type a whole name such as `addItem`, `addItem()` or `Cart::add` to go to its definition. Definitions are listed below the files. They are found in the text of the project's own code, tests last, so several can share a name. Fields and local values are left out.
+Type a whole name such as `addItem`, `addItem()` or `Cart::add` to go to its definition. Definitions follow the files. They are found in the text of the project's own code, so several can share a name. If nothing has the name, as with fields and local values, Enter searches the text for it.
 
-Text search covers what the sidebar filter lists, so `src/ !test` in the filter leaves the tests out. The filter appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets the filter to that folder. In a comparison, search can use either version and stay within changed files, added lines or removed lines.
+Text search lists code first, then tests, then data and prose. It covers what the sidebar filter lists, so `src/ !test` in the filter leaves the tests out. The filter appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets the filter to that folder. In a comparison, search can use either version and stay within changed files, added lines or removed lines.
 
 Find works the same in text, tables, the JSON explorer and Markdown previews. It starts from where you are, with the text you selected or else your last query. Its bar opens below the page, so what you are reading stays in place. Esc closes it, and F3 goes on from the last match. When the file changes, the matches follow without moving you.
 

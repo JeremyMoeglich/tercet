@@ -1,4 +1,4 @@
-//! Streaming search of a revision, index, or worktree. Keep command flags,
+//! Streaming search of a revision or the index. Keep command flags,
 //! path limits, record framing and Git's no-match exit code together.
 use super::{INDEX, found, git, stream};
 use crate::files::{git_paths, native};
@@ -9,7 +9,7 @@ use std::{
 };
 
 pub struct Grep<'a> {
-    pub revision: Option<&'a str>,
+    pub revision: &'a str,
     pub expression: &'a str,
     /// Otherwise a POSIX extended regular expression, which has no \d.
     pub literal: bool,
@@ -41,17 +41,10 @@ impl Grep<'_> {
             "--no-color",
             "--no-textconv",
         ]);
-        let commit = match self.revision {
-            None => {
-                c.args(["--untracked", "--exclude-standard"]);
-                None
-            }
-            Some(INDEX) => {
-                c.arg("--cached");
-                None
-            }
-            other => other,
-        };
+        let commit = (self.revision != INDEX).then_some(self.revision);
+        if commit.is_none() {
+            c.arg("--cached");
+        }
         if !self.case_sensitive {
             c.arg("-i");
         }

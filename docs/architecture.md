@@ -151,8 +151,11 @@ and runs again.
 [Links](../src/links.rs) is the only place that reads a path with a position
 from text, for links on screen, Go to file and the command line. Teach a new
 spelling there. [Paths](../src/search/paths.rs) ranks files for a name that
-isn't an exact path. It reads a folder on disk from the top down, answers with
-what it has so far, and goes on from there for the next query.
+isn't an exact path. It reads a folder on disk from the top down and goes on
+from there for the next query. [Text](../src/search.rs) on disk is read
+directly, and only revisions and the index are searched by Git. Both answer
+with what they have so far. Until the first scan is done, the folder stands in
+for a comparison with the working tree.
 
 ## Comparing the changed files with each other
 
@@ -180,9 +183,9 @@ picker needs, so closing one is a single assignment. Only the reader's own
 choices call `close`. Opening a file or changing its mode calls `interrupt`,
 which leaves pickers and messages alone. [Messages](../src/app/status.rs) go
 away with time, Esc or the next command. Rows stay on screen until the reply
-that replaces them. The [content search](../src/app/results.rs) is the only
-list kept after its picker closes. The session owns it, and the dialog and F4
-work on that one copy.
+that replaces them. The [text search and the uses of a name](../src/app/results.rs)
+are the only lists kept after their picker closes. The session owns both, and
+the dialog and F4 work on the one shown last.
 
 Keep blocking I/O off the UI thread. A view that waits for one result holds
 it as [Work](../src/work.rs), which is done in the current frame, in a small

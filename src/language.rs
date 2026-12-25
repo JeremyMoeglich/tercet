@@ -1,7 +1,7 @@
 //! Text interpretation is independent of the file's byte encoding and viewer.
 use crate::theme;
 use eframe::egui::Color32;
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 use two_face::re_exports::syntect::{
     highlighting::{HighlightState, Highlighter as Stylist, RangedHighlightIterator, Theme},
     parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet},
@@ -13,6 +13,15 @@ static STYLES: LazyLock<Stylist<'static>> = LazyLock::new(|| {
 });
 
 pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+// By extension or whole name in lower case. Lists of files ask for every one
+// of them. The later definition wins, as in the set itself.
+static NAMES: LazyLock<HashMap<String, &'static SyntaxReference>> = LazyLock::new(|| {
+    let names = |s: &'static SyntaxReference| {
+        (s.file_extensions.iter()).map(move |name| (name.to_ascii_lowercase(), s))
+    };
+    SYNTAX.syntaxes().iter().flat_map(names).collect()
+});
 
 // Use the same grammar, theme and multiline lexer state for file contents
 // and code blocks returned by a language server.
@@ -251,7 +260,8 @@ impl Language {
         if matches!(name, "composer.lock" | "flake.lock" | "deno.lock") {
             return Self::JSON;
         }
-        match ext.to_ascii_lowercase().as_str() {
+        let lower = name.to_ascii_lowercase();
+        match lower.rsplit('.').next().unwrap_or(&lower) {
             "h" => return Self("C++"),
             "c" if ext == "C" => return Self("C++"),
             "c" => return Self("C"),
@@ -262,14 +272,10 @@ impl Language {
             "svg" => return Self::XML,
             _ => {}
         }
-        let by_name = SYNTAX
-            .find_syntax_by_extension(name)
-            .or_else(|| {
-                name.match_indices('.')
-                    .take(4)
-                    .find_map(|(i, _)| SYNTAX.find_syntax_by_extension(&name[i + 1..]))
-            })
-            .or_else(|| SYNTAX.find_syntax_by_extension(ext));
+        let ends = lower.match_indices('.').map(|(i, _)| &lower[i + 1..]);
+        let by_name = std::iter::once(&*lower)
+            .chain(ends)
+            .find_map(|end| NAMES.get(end).copied());
         if by_name.is_none() && name.starts_with(".env.") {
             return Self("DotENV");
         }

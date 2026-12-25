@@ -42,7 +42,10 @@ pub(super) struct Session {
     // Preserve the review order while the sidebar shows disk or a snapshot.
     pub change_order: crate::work::Work<Box<Tree>>,
     pub disk_warning: Option<String>,
+    // F4 goes through this one. The uses of a name take the place of a text
+    // search until the reader asks for that again, and the other way around.
     pub search: results::Search,
+    pub other_search: results::Search,
     pub filter: tree::Filter,
     pub marks: crate::marks::Marks,
     pub reveal: bool,
@@ -155,6 +158,7 @@ impl Session {
             change_order: Default::default(),
             disk_warning: None,
             search: Default::default(),
+            other_search: Default::default(),
             filter: tree::Filter {
                 all,
                 ..Default::default()
@@ -225,6 +229,11 @@ impl Session {
 
     pub fn disk_list(&self) -> bool {
         self.filter.all && !self.snapshot()
+    }
+
+    // The folder stands in for a comparison that isn't there yet.
+    pub fn on_disk(&self) -> bool {
+        !self.snapshot() && (self.filter.all || self.s.is_none())
     }
 
     pub fn leave_text(&mut self) {

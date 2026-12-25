@@ -96,6 +96,8 @@ enum Dialog {
     Viewer,
     Paths,
     Content,
+    // Of a name, from a language server or the text.
+    Uses,
     Definition(Origin),
     Revisions(Pick),
     Trees,
@@ -327,7 +329,7 @@ struct Picker {
     // Open the list around the chosen row.
     center: bool,
     searching: bool,
-    // The files listed are the best ones so far.
+    // The results listed are the best ones so far.
     growing: bool,
     // The last query had no results. Keep saying so while the next one runs.
     unmatched: bool,
@@ -632,6 +634,7 @@ impl App {
             }
             Dialog::Paths => self.search(),
             Dialog::Content => self.restore_search(),
+            Dialog::Uses => self.restore_uses(),
             _ => {}
         }
     }
