@@ -14,10 +14,28 @@ pub const START: &str = "tercet --stdio ";
 const WINDOW: u32 = 24;
 const LARGEST: u32 = 16 << 20;
 
-pub struct Sender<W: Write>(zstd::Encoder<'static, W>);
+pub struct Sender<W: Write>(zstd::Encoder<'static, Counted<W>>);
+
+struct Counted<W> {
+    out: W,
+    sent: usize,
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.sent += n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
 
 impl<W: Write> Sender<W> {
     pub fn new(out: W) -> Result<Self> {
+        let out = Counted { out, sent: 0 };
         let mut stream = zstd::Encoder::new(out, zstd::DEFAULT_COMPRESSION_LEVEL)?;
         stream.window_log(WINDOW)?;
         // Otherwise it only looks through the last two megabytes.
@@ -26,7 +44,8 @@ impl<W: Write> Sender<W> {
     }
 
     /// The contents of files go beside the message, as they are.
-    pub fn send(&mut self, message: &impl Serialize, body: &[u8]) -> Result<()> {
+    pub fn send(&mut self, message: &impl Serialize, body: &[u8]) -> Result<usize> {
+        let before = self.0.get_ref().sent;
         let head = serde_json::to_vec(message)?;
         for part in [&head[..], body] {
             let len = u32::try_from(part.len()).ok().filter(|n| *n <= LARGEST);
@@ -35,7 +54,8 @@ impl<W: Write> Sender<W> {
         }
         self.0.write_all(&head)?;
         self.0.write_all(body)?;
-        Ok(self.0.flush()?)
+        self.0.flush()?;
+        Ok(self.0.get_ref().sent - before)
     }
 }
 
@@ -93,13 +113,11 @@ fn a_file_that_is_sent_again_costs_next_to_nothing() -> Result<()> {
     let mut out = Sender::new(vec![])?;
     let mut sizes = vec![];
     for body in [&first, &file(200_000), &again] {
-        let before = out.0.get_ref().len();
-        out.send(&"file", body)?;
-        sizes.push(out.0.get_ref().len() - before);
+        sizes.push(out.send(&"file", body)?);
     }
     assert!(sizes[0] > 25_000 && sizes[2] < 200, "{sizes:?}");
     // Each message arrives as soon as it is sent, whatever becomes of the rest.
-    let sent = out.0.get_ref();
+    let sent = &out.0.get_ref().out;
     let cut = sent.len() - 10;
     let mut input = Receiver::new(&sent[..cut])?;
     let mut next = || input.receive::<String>();

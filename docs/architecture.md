@@ -92,6 +92,10 @@ call, so that nothing is searched, compared or saved in a second way.
 - **Only what the reader gets to see is sent.** A list answers with its first
   rows and stays open for the others. Tests limit what a search and a refresh
   may cost.
+- **Anything that grows with the project goes out in parts.** `Caller::stream`
+  holds the next ones back until the other end has taken those before, so that
+  other answers get through. Paths only say what is different from the one
+  before, and the IDs of objects stay there.
 - **Nothing large is sent before the reader asks.** The server refuses it as
   well, whatever the window wants. Something new that reads files, or reads them
   ahead, goes through the [same limit](../src/ssh/files.rs).

@@ -160,6 +160,81 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
 }
 
 #[test]
+fn a_long_list_shows_its_start_and_a_large_version_its_folders() -> Result<()> {
+    let (dir, state) = (init(), tempfile::tempdir()?);
+    let there = crate::open::canonical(dir.path())?;
+    for n in 0..5 {
+        fs::create_dir(there.join(format!("part-{n}")))?;
+        for i in 0..500 {
+            fs::write(there.join(format!("part-{n}/{i:03}.txt")), "a line\n")?;
+        }
+    }
+    thread::sleep(Duration::from_millis(100));
+    let host = computer(state.path())?;
+    let connection = ready(&host).unwrap();
+    let root = connection.here_path(&there);
+    let following = Following::new(root.clone(), Local::All.comparison());
+    let (start, _) = following.snapshot();
+    assert_eq!((start.changes.len(), start.total()), (1000, 2500));
+    // Those that are here can be read already.
+    let first = Source::version(&start, false, "part-0/000.txt", || false)?;
+    assert_eq!(contents(first)?, b"a line\n");
+    let (s, changes) = following.snapshot();
+    assert_eq!((s.changes.len(), s.coming), (2500, 0));
+    // The rest of the same scan changes nothing about them.
+    assert!(!changes.affects(&start, &s, "part-0/000.txt"));
+    let counted = following.until(|event| match event {
+        Event::Compared(found) => found.ok(),
+        _ => None,
+    });
+    assert_eq!(counted.stats.len(), 2500);
+    following.until(|event| matches!(event, Event::Done(None)).then_some(()));
+    let size = received(&connection);
+    assert!(size < 40_000, "{size}");
+
+    // All of them at once, and one that no longer is.
+    let all: Vec<_> = s.changes.keys().cloned().collect();
+    mark(&s, all, true, None, NEVER)?;
+    let reviewed = |event| match event {
+        Event::Reviewed(active, _) => (!active.is_empty()).then_some(active.len()),
+        _ => None,
+    };
+    assert_eq!(following.until(reviewed), 2500);
+    received(&connection);
+    mark(&s, vec!["part-1/001.txt".into()], false, None, NEVER)?;
+    assert_eq!(following.until(reviewed), 2499);
+    let size = received(&connection);
+    assert!(size < 200, "{size}");
+    assert!(following.end().is_err());
+
+    commit(&there);
+    let following = Following::new(root, Compare::snapshot("HEAD".into()));
+    let (s, _) = following.snapshot();
+    assert!(s.unlisted && s.files.is_empty());
+    following.until(|event| matches!(event, Event::Done(None)).then_some(()));
+    received(&connection);
+    let files = Files::Comparison(s);
+    let mut folds = crate::tree::Expansion::default();
+    let look = |query: &str, folds: &_| -> Result<Vec<String>> {
+        let (found, watch) = tree(&files, query, folds, NEVER)?;
+        assert!(watch.is_none() && found.warning.is_none());
+        Ok(found.items.into_iter().map(|item| item.path).collect())
+    };
+    let folders: Vec<_> = (0..5).map(|n| format!("part-{n}")).collect();
+    assert_eq!(look("", &folds)?, folders);
+    assert!(received(&connection) < 200);
+    folds.toggle("part-1".into());
+    let open = look("", &folds)?;
+    assert_eq!((open.len(), &*open[1]), (504, "part-1/000.txt"));
+    assert_eq!(look("042", &folds)?.len(), 5);
+    // The first letters of a filter match too much to be worth it.
+    let (found, _) = tree(&files, "t", &folds, NEVER)?;
+    assert!(found.items.len() == 1000 && found.warning.is_some());
+    assert!(following.end().is_err());
+    Ok(())
+}
+
+#[test]
 fn a_large_file_waits_for_the_reader() -> Result<()> {
     let (dir, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let there = crate::open::canonical(dir.path())?;
@@ -272,7 +347,8 @@ fn questions_are_answered_with_paths_over_there() -> Result<()> {
 
     // A list of what is on that disk, which says when it changes.
     let folds = crate::tree::Expansion::default();
-    let (found, mut watch) = tree(&root, "", &folds, NEVER)?;
+    let (found, watch) = tree(&files, "", &folds, NEVER)?;
+    let mut watch = watch.unwrap();
     assert!(
         found
             .items

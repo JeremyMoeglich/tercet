@@ -13,18 +13,31 @@ pub const SYMLINK: u16 = 0o120000;
 pub const GITLINK: u16 = 0o160000;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Change {
     pub kind: char,
+    #[serde(skip_serializing_if = "usual")]
     pub old: Option<String>,
+    #[serde(skip_serializing_if = "usual")]
     pub modes: [u16; 2],
+    #[serde(skip_serializing_if = "usual")]
     pub similarity: Option<u8>,
     // Full IDs of the Git objects in diff order. A missing side or a
-    // working file has no object. Keep both IDs in one allocation.
+    // working file has no object. Keep both IDs in one allocation. On another
+    // computer this only tells the versions of a file apart.
+    #[serde(skip_serializing_if = "usual")]
     pub blobs: Box<str>,
+    #[serde(skip_serializing_if = "usual")]
     pub conflict: Option<Conflict>,
+    #[serde(skip_serializing_if = "usual")]
     pub deferred: bool,
     // A repository that was never added to this one.
+    #[serde(skip_serializing_if = "usual")]
     pub nested: bool,
+}
+
+fn usual<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Change {
@@ -119,6 +132,8 @@ pub struct Snapshot {
     // These have an index version different from both HEAD and disk.
     pub partial: std::collections::BTreeSet<String>,
     pub changes: BTreeMap<String, Change>,
+    /// How many more changes are on their way from another computer.
+    pub coming: usize,
     pub files: Vec<String>,
     pub bulk: bool,
     // Only identical files were paired as renames.
@@ -132,6 +147,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// How many files are changed, whether or not they have arrived here.
+    pub fn total(&self) -> usize {
+        self.changes.len() + self.coming
+    }
+
     /// None if this side is read from disk.
     pub fn revision(&self, base: bool) -> Option<&str> {
         match &self.left {

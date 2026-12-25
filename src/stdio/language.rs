@@ -2,7 +2,7 @@
 //! question after the other.
 use super::{
     Answer, Caller, Output, hits,
-    messages::{About, Say},
+    messages::{About, Reply, Say},
 };
 use crate::{
     document::Text,
@@ -43,7 +43,7 @@ impl Language {
             *last = Instant::now();
             let server = server.to_owned();
             let say = Say::Progress { server, status };
-            super::send(&mut out.lock().unwrap(), 0, true, say, &[]);
+            super::send(&mut out.lock().unwrap(), Reply::new(0, true, say), &[]);
         };
         let worker = thread::spawn(move || {
             let mut session = Session::new(Arc::new(report));

@@ -472,7 +472,7 @@ pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
         counts.minus += c.minus;
         known += 1;
     }
-    let mut text = line_summary(s.changes.len(), known, counts);
+    let mut text = line_summary(s.total(), known, counts);
     if s.bulk {
         text.push_str("\nUntracked files were excluded from rename detection.");
     }

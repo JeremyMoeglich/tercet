@@ -2,24 +2,27 @@
 //! different from the one before.
 use super::{
     Answer, Caller, Open,
-    messages::{Compared, LISTED, NAMED, Say, Scan},
+    messages::{Compared, LISTED, Listed, Marked, NAMED, Names, ROWS, Say, Scan, parts},
 };
 use crate::{
     app::Places,
     claim::{Claim, Registry, Request, Watcher},
-    git::Snapshot,
+    files::Files,
+    git::{Change, Snapshot},
     history::Since,
     jobs::{Event, Preview, Scanner},
     location::Location,
     marks::Marks,
     overlap::Findings,
     repeats::Repeats,
-    tree::{Expansion, Filter},
+    tree::{Expansion, Filter, Found},
     watch::{Changes, MAX_DIRS, Observer},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    iter,
+    mem::take,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
@@ -39,6 +42,8 @@ pub struct Follow {
     call: Caller,
     scanner: Mutex<Option<Scanner>>,
     state: Mutex<State>,
+    // Marks are told as what is different from the last time, so in order.
+    telling: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -66,24 +71,50 @@ struct Kept {
 
 impl Kept {
     /// What to say about them, if that is news.
-    fn news(&mut self, s: &Snapshot) -> Option<Say> {
+    fn news(&mut self, s: &Snapshot) -> Vec<Say> {
         if let Err(e) = self.marks.save() {
-            return Some(Say::Failed(format!("Could not save review marks · {e}")));
+            let e = format!("Could not save review marks · {e}");
+            return vec![Say::Failed(e)];
         }
         // They would be gone for a moment.
         if self.marks.checking() {
-            return None;
+            return vec![];
         }
         let revised = s.changes.keys().filter(|p| self.marks.changed(p));
         let revised: BTreeSet<_> = revised.cloned().collect();
         let active: BTreeSet<_> = self.marks.active.iter().cloned().collect();
         let now = [active, revised];
         if self.said.as_ref() == Some(&now) {
-            return None;
+            return vec![];
         }
-        let [active, revised] = self.said.insert(now).clone();
-        Some(Say::Marks { active, revised })
+        let before = self.said.take().unwrap_or_default();
+        let [active, revised] = [0, 1].map(|i| {
+            let new = now[i].difference(&before[i]).map(|p| (p.clone(), true));
+            let gone = before[i].difference(&now[i]).map(|p| (p.clone(), false));
+            new.chain(gone).collect::<BTreeMap<_, _>>()
+        });
+        self.said = Some(now);
+        let marks = beside(active, revised);
+        let marks = marks.map(|(active, revised, more)| Marked {
+            active,
+            revised,
+            more,
+        });
+        marks.map(Say::Marks).collect()
     }
+}
+
+/// Parts of two lists that belong together, with whether more follow.
+fn beside<A, B>(
+    a: BTreeMap<String, A>,
+    b: BTreeMap<String, B>,
+) -> impl Iterator<Item = (BTreeMap<String, A>, BTreeMap<String, B>, bool)> {
+    let count = a.len().max(b.len()).div_ceil(ROWS).max(1);
+    let (mut a, mut b) = (parts(a), parts(b));
+    (1..=count).map(move |n| {
+        let (a, b) = (a.next(), b.next());
+        (a.unwrap_or_default(), b.unwrap_or_default(), n < count)
+    })
 }
 
 pub fn start(call: &Caller, location: Location, marks: bool) -> Result<Answer> {
@@ -93,6 +124,7 @@ pub fn start(call: &Caller, location: Location, marks: bool) -> Result<Answer> {
         call: call.clone(),
         scanner: Default::default(),
         state: Default::default(),
+        telling: Default::default(),
     });
     call.keep(Open::Follow(follow.clone()));
     if marks && let Err(e) = follow.own() {
@@ -232,10 +264,15 @@ impl Follow {
         let same = old.as_ref().is_some_and(|old| old.right == s.right);
         let written = if same { changes.clone() } else { Changes::All };
         self.call.server.language.changed(s.root.clone(), written);
-        let scan = describe(number, old.as_deref(), &s, &changes, since);
+        let mut scan = describe(number, old.as_deref(), &s, &changes, since);
         let arrived = scan.since.arrived.clone();
-        self.call.say(Say::Scan(Box::new(scan)));
+        let mut changed = parts(take(&mut scan.changes));
+        scan.changes = changed.next().unwrap_or_default();
+        scan.coming -= scan.changes.len();
+        let first = iter::once(Say::Scan(Box::new(scan)));
+        self.call.stream(first.chain(changed.map(Say::Changes)));
 
+        let told = self.telling.lock().unwrap();
         let mut state = self.state();
         let Some(kept) = &mut state.marks else { return };
         if let Err(e) = kept
@@ -258,7 +295,8 @@ impl Follow {
         let check = kept.marks.refresh(&s, &changes);
         let news = kept.news(&s);
         drop(state);
-        self.call.say_any(news);
+        self.call.stream(news);
+        drop(told);
         if let Some(check) = check {
             let follow = self.clone();
             thread::spawn(move || {
@@ -269,12 +307,13 @@ impl Follow {
     }
 
     fn checked(&self, s: &Snapshot, check: crate::marks::Check) {
+        let _told = self.telling.lock().unwrap();
         let mut state = self.state();
         let Some(kept) = &mut state.marks else { return };
         kept.marks.checked(check);
         let news = kept.news(s);
         drop(state);
-        self.call.say_any(news);
+        self.call.stream(news);
     }
 
     fn compared(&self, found: Result<Findings>) {
@@ -289,22 +328,31 @@ impl Follow {
                 left = left.checked_sub(overlap.lines())?;
                 Some((path.clone(), overlap.as_ref().clone()))
             });
-            let compared = Compared {
-                overlaps: overlaps.collect(),
-                stats: found.stats.iter().map(|(p, c)| (p.clone(), *c)).collect(),
-                remaining: found
-                    .remaining
-                    .iter()
-                    .map(|(p, n)| (p.clone(), *n))
-                    .collect(),
-                repeats: found.repeats.clone(),
-            };
+            let stats = found.stats.iter().map(|(p, c)| (p.clone(), *c));
+            let remaining = found.remaining.iter().map(|(p, n)| (p.clone(), *n));
+            let counts = beside(stats.collect(), remaining.collect());
+            let mut compared: Vec<_> = counts
+                .map(|(stats, remaining, more)| Compared {
+                    stats,
+                    remaining,
+                    more,
+                    ..Default::default()
+                })
+                .collect();
+            let end = compared.last_mut().expect("always one part");
+            end.overlaps = overlaps.collect();
+            end.repeats = found.repeats.clone();
             last.findings = Some(Arc::new(found));
             compared
         });
         drop(state);
-        let found = found.map_err(|e| format!("{e:#}"));
-        self.call.say(Say::Compared { scan, found });
+        let parts = match found {
+            Ok(compared) => compared.into_iter().map(Ok).collect(),
+            Err(e) => vec![Err(format!("{e:#}"))],
+        };
+        let parts = parts.into_iter();
+        self.call
+            .stream(parts.map(|found| Say::Compared { scan, found }));
     }
 
     /// Mark files as reviewed. One that has changed since the scan that the
@@ -317,6 +365,7 @@ impl Follow {
         read: Option<(String, u64)>,
         stopped: &(impl Fn() -> bool + Sync),
     ) -> Result<()> {
+        let told = self.telling.lock().unwrap();
         let mut state = self.state();
         let seen = state.scan(scan)?.clone();
         ensure!(seen.number == scan, "The files have changed since");
@@ -335,7 +384,8 @@ impl Follow {
         let check = kept.marks.set(&s, &paths, on, read, repeats);
         let news = kept.news(&s);
         drop(state);
-        self.call.say_any(news);
+        self.call.stream(news);
+        drop(told);
         if let Some(check) = check {
             self.checked(&s, check.run(&s, stopped));
         }
@@ -352,11 +402,19 @@ impl State {
     }
 }
 
-impl Caller {
-    fn say_any(&self, news: Option<Say>) {
-        if let Some(news) = news {
-            self.say(news);
-        }
+/// A change without the IDs of its files. They hardly compress, and only the
+/// commits of a repository are ever looked at elsewhere.
+pub fn brief(change: &Change) -> Change {
+    let blobs = if change.repository() {
+        change.blobs.clone()
+    } else {
+        Default::default()
+    };
+    Change {
+        kind: change.kind,
+        old: change.old.clone(),
+        blobs,
+        ..*change
     }
 }
 
@@ -370,7 +428,7 @@ fn describe(
     let before = |path: &str| old.and_then(|old| old.changes.get(path));
     let now = s.changes.iter();
     let now = now.filter(|(path, change)| before(path) != Some(change));
-    let now = now.map(|(path, change)| (path.clone(), Some(change.clone())));
+    let now = now.map(|(path, change)| (path.clone(), Some(brief(change))));
     let gone = old.into_iter().flat_map(|old| old.changes.keys());
     let gone = gone.filter(|path| !s.changes.contains_key(*path));
     let different: BTreeMap<_, _> = now.chain(gone.map(|path| (path.clone(), None))).collect();
@@ -388,7 +446,8 @@ fn describe(
         partial: s.partial.clone(),
         files: s.files.len(),
         names: (s.files.len() <= NAMED && old.is_none_or(|old| old.files != s.files))
-            .then(|| s.files.clone()),
+            .then(|| Names(s.files.clone())),
+        coming: different.len(),
         changes: different,
         statuses: s.statuses.clone(),
         deferred: s.deferred,
@@ -433,21 +492,52 @@ fn watch(call: &Caller, root: &Path, mut observer: Observer) -> Answer {
     Say::Done.into()
 }
 
-pub fn tree(call: &Caller, root: PathBuf, query: String, folds: Expansion) -> Result<Answer> {
+fn listed(found: Found) -> impl Iterator<Item = Say> {
+    let mut warning = found.warning;
+    let mut items = parts(found.items).peekable();
+    iter::from_fn(move || {
+        let part = items.next()?;
+        let more = items.peek().is_some();
+        let links = part.iter().enumerate();
+        let links = links.filter_map(|(i, item)| Some((i, item.link.clone()?)));
+        Some(Say::Tree(Listed {
+            links: links.collect(),
+            paths: (part.iter())
+                .map(|item| item.path.clone() + if item.folder { "/" } else { "" })
+                .collect(),
+            warning: warning.take_if(|_| !more),
+            more,
+        }))
+    })
+}
+
+pub fn tree(call: &Caller, files: Files, query: String, folds: Expansion) -> Result<Answer> {
     let start = SystemTime::now();
     let stopped = || call.stopped();
     let mut folders = HashSet::new();
+    let limit = if query.trim().is_empty() {
+        LISTED
+    } else {
+        ROWS
+    };
     let filter = Filter {
         query,
         ..Default::default()
     };
-    let found = filter.read(&root, &folds, LISTED, stopped, |folder| {
+    let root = match files {
+        Files::Folder(root) => root,
+        Files::Comparison(s) => {
+            call.stream(listed(filter.look(&s.files, &folds, limit)));
+            return Ok(Say::Done.into());
+        }
+    };
+    let found = filter.read(&root, &folds, limit, stopped, |folder| {
         if folders.len() < MAX_DIRS {
             folders.insert(folder.to_owned());
         }
     });
     let paths: Vec<_> = found.items.iter().map(|item| item.path.clone()).collect();
-    call.say(Say::Tree(found));
+    call.stream(listed(found));
     // A repository inside this one has rules of its own. Those files are only
     // not set apart here.
     let names = paths.iter().map(|path| crate::files::relative(path));
@@ -456,7 +546,8 @@ pub fn tree(call: &Caller, root: PathBuf, query: String, folds: Expansion) -> Re
             let path = crate::files::relative(path);
             ignored.contains(path.as_os_str().as_encoded_bytes())
         };
-        call.say(Say::Ignored(paths.into_iter().filter(known).collect()));
+        let ignored: Vec<_> = paths.into_iter().filter(known).collect();
+        call.stream(parts(ignored).map(Say::Ignored));
     }
     let mut observer = Observer::new()?;
     observer.follow(folders, start)?;

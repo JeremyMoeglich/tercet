@@ -212,7 +212,9 @@ This opens a window here for files that stay there, such as those an agent is wo
 
 Git, searches, language servers and review marks run over there, and only what you look at is sent. A place that is open in a window on that computer moves to you. Point at the place name to see how much has arrived so far.
 
-**Files over 1 MiB don't load by themselves.** You see how large they are and can download them, also in both versions. A download that you stop goes on where it was. Images in a document stop loading after 2 MiB. In a repository with more than 10,000 files, use **Go to file** instead of the list of a revision.
+**Files over 1 MiB don't load by themselves.** You see how large they are and can download them, also in both versions. A download that you stop goes on where it was. Images in a document stop loading after 2 MiB.
+
+**Long lists arrive in parts.** The first changes can be read while the others are still coming, and the list says how many there are. All files, also those of a revision, are listed folder by folder as you open them, up to 50,000 at once. A filter there lists its first 1,000 matches.
 
 If the connection is lost, you can go on reading what has already arrived. Tercet connects again by itself and then gets only what changed.
 

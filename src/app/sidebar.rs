@@ -183,7 +183,7 @@ impl App {
             let mut order = self.preferences.order;
             if s.statuses.len() > 1 || f.kind.is_some() {
                 let kinds = s.statuses.iter().map(|(&kind, &count)| (Some(kind), count));
-                for (kind, count) in std::iter::once((None, s.changes.len())).chain(kinds) {
+                for (kind, count) in std::iter::once((None, s.total())).chain(kinds) {
                     let name = kind.map_or("Any change", change_name);
                     let item = Button::new(name)
                         .shortcut_text(count.to_string())
@@ -252,7 +252,7 @@ impl App {
         if !self.session.list.tree().files.is_empty()
             && ui
                 .button(
-                    if self.session.disk_list() && !self.session.list.filter().active() {
+                    if self.session.lists_on_demand() && !self.session.list.filter().active() {
                         "Copy visible file paths"
                     } else {
                         "Copy listed paths"
@@ -476,7 +476,7 @@ impl App {
                 && (!r.marks.active.is_empty() || r.list.filter().unreviewed)
             {
                 let reviewed = r.marks.active.len();
-                let total = s.changes.len();
+                let total = s.total();
                 let Some(text) = count(vec![
                     format!("{reviewed} of {total} reviewed"),
                     format!("{reviewed}/{total}"),
@@ -497,7 +497,11 @@ impl App {
                     self.refilter(|f| f.unreviewed ^= true);
                 }
             } else if listed > 0 && (!r.list.all() || r.list.filter().active()) {
-                let long = if listed == 1 {
+                let arriving = (r.s.as_ref())
+                    .filter(|s| s.coming > 0 && !r.list.all() && !r.list.filter().active());
+                let long = if let Some(s) = arriving {
+                    format!("{listed} of {} files", s.total())
+                } else if listed == 1 {
                     "1 file".into()
                 } else {
                     format!("{listed} files")

@@ -38,7 +38,7 @@ impl Open {
     }
 }
 
-/// The same for a folder on another computer, which watches it there.
+/// The same for files on another computer, which watches their folders there.
 #[derive(Default)]
 struct There {
     list: Option<(Ticket, ssh::Watch, Vec<Arc<str>>)>,
@@ -75,14 +75,23 @@ impl There {
         }
     }
 
-    fn list(&mut self, id: Ticket, f: &Listing, root: &Path, emit: &Emit) {
+    // Whether the files that are listed aren't known here.
+    fn lists(f: &Listing) -> bool {
+        host::away(f.files.root())
+            && match &f.files {
+                Files::Folder(_) => true,
+                Files::Comparison(s) => f.filter.all && s.unlisted,
+            }
+    }
+
+    fn list(&mut self, id: Ticket, f: &Listing, emit: &Emit) {
         self.list = None;
         let found = caught(|| {
             let (query, folds) = (&f.filter.query, &f.expansion);
-            ssh::tree(root, query, folds, &|| id.stale())
+            ssh::tree(&f.files, query, folds, &|| id.stale())
         });
         let (tree, watch) = match found.flatten() {
-            Ok((found, watch)) => (f.filter.arrange(found), Some(watch)),
+            Ok((found, watch)) => (f.filter.arrange(found), watch),
             Err(e) => {
                 let mut tree = Tree::default();
                 tree.warning = Some(format!("{e:#}"));
@@ -172,10 +181,8 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     if cancel() {
                         continue;
                     }
-                    if let Files::Folder(root) = &f.files
-                        && host::away(root)
-                    {
-                        there.list(id, &f, root, &emit);
+                    if There::lists(&f) {
+                        there.list(id, &f, &emit);
                         continue;
                     }
                     there.list = None;

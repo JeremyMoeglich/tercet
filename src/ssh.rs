@@ -353,7 +353,8 @@ impl Connection {
         };
         let mut out = self.out.lock().unwrap();
         let sent = out.as_mut().map(|out| out.send(&call, &[]));
-        sent.transpose()?.with_context(|| lost(&self.host))
+        let sent = sent.transpose()?.map(|_| ());
+        sent.with_context(|| lost(&self.host))
     }
 
     fn ask(self: &Arc<Self>, ask: Ask) -> Result<Asked> {
@@ -416,6 +417,9 @@ impl Asked {
             }
         };
         self.open = reply.open;
+        if reply.awaited {
+            self.connection.write(self.id, &Ask::Go)?;
+        }
         match reply.say {
             Say::Failed(e) if !reply.open => Err(anyhow!("{e}")),
             Say::Cancelled => Err(anyhow!("Cancelled")),

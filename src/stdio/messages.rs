@@ -5,6 +5,7 @@
 //! number, and exactly one of them, the last, isn't open. A request that is
 //! cancelled gets its last answer right away. Paths in a place go by the names
 //! that `files::display` gives them, and lines and columns count from zero.
+use super::paths;
 use crate::{
     app::Places,
     checkout,
@@ -32,10 +33,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::PathBuf,
+    sync::Arc,
 };
 
 /// Raise this with any change to what is sent.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 // A connection can be slow or cost money. These hold whatever is asked for.
 /// How large a file may be to be sent without a `Download`.
@@ -44,10 +46,15 @@ pub const WHOLE: usize = 1 << 20;
 pub const PART: usize = 256 << 10;
 /// How many rows of a list go into one message.
 pub const ROWS: usize = 1000;
-/// Of how many files a scan names each one.
-pub const NAMED: usize = 10_000;
-/// How many files and folders a look at the disk lists.
-pub const LISTED: usize = 5000;
+/// How much of a list in several parts is under way at once. Whatever else is
+/// asked for waits behind it.
+pub const AHEAD: usize = if cfg!(test) { 16 << 10 } else { 64 << 10 };
+/// Of how many files a scan names each one. In a larger project, the folders
+/// of a version are looked into one by one.
+pub const NAMED: usize = if cfg!(test) { 2000 } else { 10_000 };
+/// How many files and folders are listed in the folders that are unfolded. A
+/// filter lists up to `ROWS`, because its first letters match nearly everything.
+pub const LISTED: usize = 50_000;
 
 /// Follows `START` before anything else.
 #[derive(Serialize, Deserialize, Debug)]
@@ -72,6 +79,9 @@ pub struct Reply {
     pub id: u64,
     /// Whether more answers follow or can be asked for.
     pub open: bool,
+    /// The parts after this one wait for a `Go`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaited: bool,
     pub say: Say,
 }
 
@@ -110,6 +120,8 @@ pub struct Picker {
 pub enum Ask {
     /// Stop the request with this number.
     Cancel,
+    /// Another part of the answer to this request has arrived.
+    Go,
     /// Nothing. The answer tells how long the way takes.
     Ping,
     /// Go on with an answer that stayed open: rows of a list or bytes of a
@@ -154,10 +166,11 @@ pub enum Ask {
         /// there gives it up.
         marks: bool,
     },
-    /// The files in the unfolded folders on disk, or in all of them for a
-    /// query. Tells when any of these folders changes until this is cancelled.
+    /// The files in the unfolded folders, or in all of them for a query. On
+    /// disk, this then tells when any of these folders changes until it is
+    /// cancelled.
     Tree {
-        root: PathBuf,
+        scope: Scope,
         query: String,
         folds: tree::Expansion,
     },
@@ -170,6 +183,7 @@ pub enum Ask {
     Mark {
         follow: u64,
         scan: u64,
+        #[serde(with = "paths::list")]
         paths: Vec<String>,
         on: bool,
         /// Which version of the open file was on screen.
@@ -374,11 +388,13 @@ pub enum Say {
     },
     Projects(git::ProjectBranches),
     List(Part<Item>),
-    Tree(tree::Found),
-    /// Which of these files Git ignores.
-    Ignored(Vec<String>),
+    Tree(Listed),
+    /// Some of these files that Git ignores.
+    Ignored(#[serde(with = "paths::list")] Vec<String>),
 
     Scan(Box<Scan>),
+    /// More of what is different in the scan before this.
+    Changes(#[serde(with = "paths::map")] BTreeMap<String, Option<Change>>),
     /// Follows its scan.
     Compared {
         scan: u64,
@@ -396,11 +412,7 @@ pub enum Say {
     Matches(bool),
     /// The branch that the worktree split from, and where.
     Fork(Option<(String, String)>),
-    Marks {
-        active: BTreeSet<String>,
-        /// Changed since they were marked.
-        revised: BTreeSet<String>,
-    },
+    Marks(Marked),
     /// The place is open on another display now, which has its marks.
     Moved,
     /// Full paths, with whether something appeared or went away. None if
@@ -475,14 +487,30 @@ pub enum Say {
         rows: Vec<Commit>,
         reviewed: BTreeSet<String>,
     },
-    /// Without counts for a file that has no lines.
-    Commit(BTreeMap<String, (Change, Option<Counts>)>),
+    /// Without counts for a file that has no lines. In parts, until it is done.
+    Commit(#[serde(with = "paths::map")] BTreeMap<String, (Change, Option<Counts>)>),
     Subjects(Vec<(String, String)>),
     Revisions(Box<revisions::History>),
     Choice(revisions::Choice),
 
     Remotes(Vec<(String, remote::Link)>),
     Checkout(Box<Checkout>),
+}
+
+/// Splits a list into parts for one message each. There is always one.
+pub fn parts<C>(list: C) -> impl Iterator<Item = C>
+where
+    C: IntoIterator + Default + Extend<C::Item>,
+{
+    let mut rest = list.into_iter().peekable();
+    let mut first = true;
+    std::iter::from_fn(move || {
+        (std::mem::take(&mut first) || rest.peek().is_some()).then(|| {
+            let mut part = C::default();
+            part.extend(rest.by_ref().take(ROWS));
+            part
+        })
+    })
 }
 
 /// Some rows of a list.
@@ -513,6 +541,33 @@ pub struct Item {
     pub folder: bool,
 }
 
+/// A part of what is in some folders, in the order it was found.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Listed {
+    /// A folder and a link to one end with a slash.
+    #[serde(with = "paths::list")]
+    pub paths: Vec<String>,
+    /// Where the symbolic links among these lead.
+    pub links: BTreeMap<usize, Arc<str>>,
+    pub warning: Option<String>,
+    pub more: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Names(#[serde(with = "paths::list")] pub Vec<String>);
+
+/// Which files became reviewed or no longer are. At first, none is.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Marked {
+    #[serde(with = "paths::map")]
+    pub active: BTreeMap<String, bool>,
+    /// The same for those that changed since they were marked.
+    #[serde(with = "paths::map")]
+    pub revised: BTreeMap<String, bool>,
+    /// Whether another part belongs to this.
+    pub more: bool,
+}
+
 /// What is new in a snapshot.
 #[derive(Serialize, Deserialize)]
 pub struct Scan {
@@ -527,13 +582,17 @@ pub struct Scan {
     pub commit: Option<Commit>,
     /// The project of a hosted review.
     pub project: Option<remote::Project>,
+    #[serde(with = "paths::list")]
     pub partial: BTreeSet<String>,
     /// How many there are.
     pub files: usize,
     /// All of them, if they are others than before and at most `NAMED`.
-    pub names: Option<Vec<String>>,
+    pub names: Option<Names>,
     /// What is different from the scan before. None is no longer changed.
+    #[serde(with = "paths::map")]
     pub changes: BTreeMap<String, Option<Change>>,
+    /// How many more of these follow.
+    pub coming: usize,
     pub statuses: BTreeMap<char, usize>,
     pub deferred: usize,
     pub bulk: bool,
@@ -543,14 +602,19 @@ pub struct Scan {
     pub touched: Option<BTreeSet<String>>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Compared {
+    #[serde(with = "paths::map")]
     pub stats: BTreeMap<String, Counts>,
     /// How many of the changed lines neither moved nor only repeat an edit.
+    #[serde(with = "paths::map")]
     pub remaining: BTreeMap<String, usize>,
     pub repeats: Repeats,
     /// Where lines come from. Leaves out files once this gets too long.
+    #[serde(with = "paths::map")]
     pub overlaps: BTreeMap<String, Overlap>,
+    /// Whether another part belongs to this.
+    pub more: bool,
 }
 
 /// The bytes come with the message, if they do.

@@ -7,7 +7,7 @@ use crate::{
     search::{Kind, Options},
 };
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, PipeWriter},
     path::Path,
@@ -23,6 +23,8 @@ struct Client {
     out: Option<Sender<PipeWriter>>,
     answers: mpsc::Receiver<Message>,
     early: VecDeque<Message>,
+    // Whether to ask for the next parts of a long list.
+    goes: bool,
     asked: u64,
     received: Arc<AtomicUsize>,
     server: Option<thread::JoinHandle<Result<()>>>,
@@ -69,6 +71,7 @@ impl Client {
             out: Some(Sender::new(out).unwrap()),
             answers,
             early: VecDeque::new(),
+            goes: true,
             asked: 0,
             received,
             server: Some(server),
@@ -103,6 +106,9 @@ impl Client {
         loop {
             let message = self.answers.recv_timeout(Duration::from_secs(20));
             let message = message.unwrap_or_else(|_| panic!("No answer to request {id}"));
+            if message.0.awaited && self.goes {
+                self.write(message.0.id, r#""Go""#, &[]);
+            }
             if message.0.id == id {
                 return message;
             }
@@ -262,6 +268,50 @@ fn a_comparison_stays_up_to_date_and_says_only_what_changed() -> Result<()> {
     let late = client.get(read(file(&scope, "src/lib.rs", false)));
     said!(late, Say::Failed(_) => ());
     assert!(client.early.iter().all(|(reply, _)| reply.id != id));
+    Ok(())
+}
+
+#[test]
+fn a_long_list_waits_for_the_other_end_and_leaves_room_for_other_answers() -> Result<()> {
+    let (dir, state) = (init(), tempfile::tempdir()?);
+    let root = dir.path();
+    // Names that hardly compress.
+    let mut noise = 1u64;
+    for _ in 0..2500 {
+        noise = noise
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        fs::write(
+            root.join(format!("{noise:016x}{:016x}", noise.wrapping_mul(noise))),
+            "",
+        )?;
+    }
+    let mut client = Client::new(state.path(), "a");
+    client.goes = false;
+    let (id, scan) = client.follow(root, Local::All.comparison(), false);
+    assert_eq!((scan.changes.len(), scan.coming), (ROWS, 1500));
+    // Nothing else is under way until this part has arrived.
+    assert!(client.received() > AHEAD);
+    thread::sleep(Duration::from_millis(100));
+    said!(client.get(Ask::Ping), Say::Done => ());
+    assert!(client.early.is_empty() && client.received() < 200);
+    client.goes = true;
+    client.write(id, r#""Go""#, &[]);
+    let part = |say| match say {
+        Say::Changes(part) => Some(part.len()),
+        _ => None,
+    };
+    assert_eq!(
+        [client.until(id, part), client.until(id, part)],
+        [1000, 500]
+    );
+    client.until(id, |say| matches!(say, Say::Settled(None)).then_some(()));
+
+    // One that nobody wants any more ends at once.
+    client.goes = false;
+    let (id, _) = client.follow(root, Local::All.comparison(), false);
+    client.cancel(id);
+    said!(client.last(id), Say::Cancelled => ());
     Ok(())
 }
 
@@ -494,9 +544,10 @@ fn review_marks_move_with_the_place() -> Result<()> {
     let (dir, state) = (sample(), tempfile::tempdir()?);
     let root = dir.path();
     let marks = |say| match say {
-        Say::Marks { active, revised } => Some((active, revised)),
+        Say::Marks(part) => Some((part.active, part.revised)),
         _ => None,
     };
+    let only = |path: &str, on| BTreeMap::from([(path.to_owned(), on)]);
     let mut first = Client::new(state.path(), "a");
     let (id, scan) = first.follow(root, Local::All.comparison(), true);
     assert!(first.until(id, marks).0.is_empty());
@@ -508,19 +559,19 @@ fn review_marks_move_with_the_place() -> Result<()> {
         read: None,
     };
     said!(first.get(mark(id, scan.scan, "src/new.rs")), Say::Done => ());
-    assert_eq!(first.until(id, marks).0, ["src/new.rs".to_owned()].into());
+    assert_eq!(first.until(id, marks).0, only("src/new.rs", true));
 
     // Another display takes it and has the same marks.
     let mut second = Client::new(state.path(), "b");
     let (id2, scan2) = second.follow(root, Local::All.comparison(), true);
     first.until(id, |say| matches!(say, Say::Moved).then_some(()));
-    assert_eq!(second.until(id2, marks).0, ["src/new.rs".to_owned()].into());
+    assert_eq!(second.until(id2, marks).0, only("src/new.rs", true));
     said!(first.get(mark(id, scan.scan, "src/data.bulk")), Say::Failed(_) => ());
 
     // An edit ends the mark, which the first one no longer hears about.
     fs::write(root.join("src/new.rs"), "// again\n")?;
-    let (active, revised) = second.until(id2, marks);
-    assert!(active.is_empty() && revised.contains("src/new.rs"));
+    let ended = (only("src/new.rs", false), only("src/new.rs", true));
+    assert_eq!(second.until(id2, marks), ended);
     // Whoever has not seen the edit can't mark it.
     second.until(id2, |say| matches!(say, Say::Settled(_)).then_some(()));
     fs::remove_file(root.join("src/new.rs"))?;
@@ -528,15 +579,12 @@ fn review_marks_move_with_the_place() -> Result<()> {
     while second.scan(id2).changes.get("src/new.rs") != Some(&None) {}
     said!(second.get(mark(id2, scan2.scan, "src/new.rs")), Say::Done => ());
     said!(second.get(mark(id2, scan2.scan, "src/data.bulk")), Say::Done => ());
-    let only = |say| marks(say).filter(|m| m.0 == ["src/data.bulk".to_owned()].into());
-    second.until(id2, only);
+    let bulk = only("src/data.bulk", true);
+    second.until(id2, |say| marks(say).filter(|m| m.0 == bulk));
     // It is free again once the connection is gone.
     drop(second);
     let (id, _) = first.follow(root, Local::All.comparison(), true);
-    assert_eq!(
-        first.until(id, marks).0,
-        ["src/data.bulk".to_owned()].into()
-    );
+    assert_eq!(first.until(id, marks).0, bulk);
     Ok(())
 }
 
@@ -573,16 +621,16 @@ fn places_folders_and_names_are_found_there() -> Result<()> {
     let mut folds = crate::tree::Expansion::default();
     folds.toggle("src".into());
     let tree = client.ask(Ask::Tree {
-        root: root.clone(),
+        scope: disk.clone(),
         query: String::new(),
         folds,
     });
     let found = client.until(tree, |say| match say {
-        Say::Tree(found) => Some(found.items),
+        Say::Tree(found) => Some(found.paths),
         _ => None,
     });
-    let has = |path: &str| found.iter().any(|item| item.path == path);
-    assert!(has("src/lib.rs") && has("ignored") && !has("ignored/secret"));
+    let has = |path: &str| found.iter().any(|found| found == path);
+    assert!(has("src/lib.rs") && has("ignored/") && !has("ignored/secret"));
     let ignored = client.until(tree, |say| match say {
         Say::Ignored(paths) => Some(paths),
         _ => None,
@@ -593,7 +641,7 @@ fn places_folders_and_names_are_found_there() -> Result<()> {
         follow: id,
         scan: scan.scan,
     };
-    assert!(scan.names.unwrap().contains(&"src/same.rs".to_owned()));
+    assert!(scan.names.unwrap().0.contains(&"src/same.rs".to_owned()));
 
     for (n, scope) in [disk.clone(), scope.clone()].into_iter().enumerate() {
         let id = client.ask(Ask::Names {
@@ -685,12 +733,16 @@ fn history_patches_archives_and_checkouts() -> Result<()> {
     let page = said!(log, Say::Log { page, .. } => page);
     assert!(page.more && page.rows.len() == 1);
     let last = &page.rows[0];
-    let touched = client.get(Ask::Commit {
+    let touched = client.ask(Ask::Commit {
         root: root.clone(),
         base: last.base.clone(),
         id: last.id.clone(),
     });
-    let files = said!(touched, Say::Commit(files) => files);
+    let files = client.until(touched, |say| match say {
+        Say::Commit(files) => Some(files),
+        _ => None,
+    });
+    said!(client.last(touched), Say::Done => ());
     assert_eq!(files["src/lib.rs"].1.unwrap().plus, 2);
     let mentions = client.get(Ask::Mentions {
         scope: scope.clone(),

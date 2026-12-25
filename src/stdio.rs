@@ -7,6 +7,7 @@ mod files;
 mod follow;
 mod language;
 pub mod messages;
+mod paths;
 pub mod wire;
 
 #[cfg(test)]
@@ -32,17 +33,19 @@ use anyhow::{Context, Result, ensure};
 use follow::Follow;
 use language::Language;
 use messages::{
-    Ask, Call, Checkout, Hello, PROTOCOL, Part, Picker, Place, ROWS, Reply, Say, Scope, WHOLE,
+    AHEAD, Ask, Call, Checkout, Hello, PROTOCOL, Part, Picker, Place, ROWS, Reply, Say, Scope,
+    WHOLE, parts,
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     io::{Read, Write},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::Duration,
 };
 use wire::{Receiver, START, Sender};
 
@@ -145,8 +148,16 @@ struct Server {
 /// A request that has no last answer yet.
 struct Job {
     stopped: Arc<AtomicBool>,
+    way: Arc<Way>,
     working: bool,
     open: Option<Open>,
+}
+
+/// The sizes of the parts that are under way to the other end.
+#[derive(Default)]
+struct Way {
+    parts: Mutex<VecDeque<usize>>,
+    arrived: Condvar,
 }
 
 /// What is kept for later requests that name this one.
@@ -210,15 +221,28 @@ struct Caller {
     server: Arc<Server>,
     id: u64,
     stopped: Arc<AtomicBool>,
+    way: Arc<Way>,
 }
 
-fn send(out: &mut Output, id: u64, open: bool, say: Say, body: &[u8]) {
-    if let Err(e) = out.send(&Reply { id, open, say }, body) {
+impl Reply {
+    fn new(id: u64, open: bool, say: Say) -> Self {
+        Self {
+            id,
+            open,
+            awaited: false,
+            say,
+        }
+    }
+}
+
+/// Returns how much it was.
+fn send(out: &mut Output, mut reply: Reply, body: &[u8]) -> usize {
+    out.send(&reply, body).unwrap_or_else(|e| {
         // Such as a path that JSON can't express. If the connection is gone,
         // the input ends too.
-        let say = Say::Failed(format!("{e:#}"));
-        let _ = out.send(&Reply { id, open, say }, &[]);
-    }
+        reply.say = Say::Failed(format!("{e:#}"));
+        out.send(&reply, &[]).unwrap_or_default()
+    })
 }
 
 impl Server {
@@ -239,13 +263,26 @@ impl Server {
         body: Vec<u8>,
     ) -> Result<Option<thread::JoinHandle<()>>> {
         let ask = serde_json::from_str(ask.get());
-        if matches!(ask, Ok(Ask::Cancel)) {
-            self.cancel(id);
-            return Ok(None);
+        match ask {
+            Ok(Ask::Cancel) => {
+                self.cancel(id);
+                return Ok(None);
+            }
+            Ok(Ask::Go) => {
+                let way = (self.jobs.lock().unwrap().get(&id)).map(|job| job.way.clone());
+                if let Some(way) = way {
+                    way.parts.lock().unwrap().pop_front();
+                    way.arrived.notify_all();
+                }
+                return Ok(None);
+            }
+            _ => {}
         }
         let stopped = Arc::new(AtomicBool::new(false));
+        let way = Arc::new(Way::default());
         let job = Job {
             stopped: stopped.clone(),
+            way: way.clone(),
             working: true,
             open: None,
         };
@@ -255,6 +292,7 @@ impl Server {
             server: self.clone(),
             id,
             stopped,
+            way,
         };
         Ok(Some(thread::spawn(move || {
             let reply = ask
@@ -272,13 +310,8 @@ impl Server {
         if !job.working {
             let job = jobs.remove(&id);
             drop(jobs);
-            send(
-                &mut self.out.lock().unwrap(),
-                id,
-                false,
-                Say::Cancelled,
-                &[],
-            );
+            let reply = Reply::new(id, false, Say::Cancelled);
+            send(&mut self.out.lock().unwrap(), reply, &[]);
             drop(job);
         }
     }
@@ -341,7 +374,31 @@ impl Caller {
         let mut out = self.server.out.lock().unwrap();
         // Nothing follows the last answer.
         if !self.stopped() {
-            send(&mut out, self.id, true, say, body);
+            send(&mut out, Reply::new(self.id, true, say), body);
+        }
+    }
+
+    /// Something long, in parts. Each waits until most of those before it have
+    /// arrived. A slow connection would be busy with them for a while, and what
+    /// the reader wants meanwhile should get through.
+    fn stream(&self, parts: impl IntoIterator<Item = Say>) {
+        let mut parts = parts.into_iter().peekable();
+        while let Some(say) = parts.next() {
+            if parts.peek().is_none() {
+                return self.say(say);
+            }
+            let mut way = self.way.parts.lock().unwrap();
+            while way.iter().sum::<usize>() >= AHEAD && !self.stopped() {
+                let pause = Duration::from_millis(50);
+                way = self.way.arrived.wait_timeout(way, pause).unwrap().0;
+            }
+            let mut out = self.server.out.lock().unwrap();
+            if self.stopped() {
+                return;
+            }
+            let mut reply = Reply::new(self.id, true, say);
+            reply.awaited = true;
+            way.push_back(send(&mut out, reply, &[]));
         }
     }
 
@@ -368,13 +425,8 @@ impl Caller {
             Ok(Answer::Open) => (Say::Done, vec![]),
             Err(e) => (Say::Failed(format!("{e:#}")), vec![]),
         };
-        send(
-            &mut self.server.out.lock().unwrap(),
-            self.id,
-            false,
-            say,
-            &body,
-        );
+        let reply = Reply::new(self.id, false, say);
+        send(&mut self.server.out.lock().unwrap(), reply, &body);
         drop(job);
     }
 
@@ -402,7 +454,7 @@ impl Caller {
         let server = &self.server;
         let stopped = || self.stopped();
         Ok(match ask {
-            Ask::Cancel | Ask::Ping => Say::Done.into(),
+            Ask::Cancel | Ask::Go | Ask::Ping => Say::Done.into(),
             Ask::More { of, from, count } => match server.opened(of)? {
                 Open::Rows(rows) => rows(from as usize, count.min(ROWS)).into(),
                 Open::Bytes(book) => {
@@ -461,7 +513,11 @@ impl Caller {
             Ask::List { folder, limit } => {
                 self.rows(files::list(&folder, &stopped)?, limit, Say::List)
             }
-            Ask::Tree { root, query, folds } => follow::tree(self, root, query, folds)?,
+            Ask::Tree {
+                scope,
+                query,
+                folds,
+            } => follow::tree(self, server.files(&scope)?, query, folds)?,
 
             Ask::Follow { location, marks } => follow::start(self, location, marks)?,
             Ask::Observe { root, folders } => follow::observe(self, root, folders)?,
@@ -638,11 +694,12 @@ impl Caller {
             Ask::Commit { root, base, id } => {
                 let s = git::touched(&root, &base, &id, &stopped)?;
                 let stats = overlap::count(&s, stopped)?;
-                let files = s.changes.into_iter().map(|(path, change)| {
-                    let counts = stats.get(&path).copied();
-                    (path, (change, counts))
+                let files = s.changes.iter().map(|(path, change)| {
+                    let counts = stats.get(path).copied();
+                    (path.clone(), (follow::brief(change), counts))
                 });
-                Say::Commit(files.collect()).into()
+                self.stream(parts(files.collect()).map(Say::Commit));
+                Say::Done.into()
             }
             Ask::Subjects { root, ids } => Say::Subjects(history::subjects(&root, &ids)?).into(),
             Ask::Revisions {

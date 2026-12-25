@@ -289,8 +289,8 @@ impl Session {
         list.scroll_to.is_some()
     }
 
-    fn expand_disk_path(&mut self) -> bool {
-        self.disk_list()
+    fn expand_path(&mut self) -> bool {
+        self.lists_on_demand()
             && !self.list.filter.active()
             && (self.current.as_ref())
                 .is_some_and(|hit| self.list.expansions[2].expand_to(&hit.path))
@@ -340,7 +340,7 @@ impl App {
         let r = &mut self.session;
         if let Some(files) = r.files(r.disk_list()) {
             if r.list.reveal {
-                r.expand_disk_path();
+                r.expand_path();
             }
             r.list.filtering = true;
             self.jobs.filter(crate::jobs::Listing {
@@ -416,11 +416,11 @@ impl App {
     }
 
     pub(super) fn refold(&mut self, change: impl FnOnce(&mut tree::Expansion)) {
-        let disk = self.session.disk_list();
+        let on_demand = self.session.lists_on_demand();
         let list = &mut self.session.list;
         let folds = &mut list.expansions[list.folds()];
         change(folds);
-        if list.filtering || disk {
+        if list.filtering || on_demand {
             self.list_files();
         } else {
             list.rows = list.tree.rows(folds, list.filter.all);
@@ -431,7 +431,7 @@ impl App {
     pub(super) fn reveal_file(&mut self) -> bool {
         let r = &mut self.session;
         r.list.reveal = true;
-        if r.expand_disk_path() {
+        if r.expand_path() {
             self.list_files();
             return false;
         }

@@ -14,7 +14,7 @@ use crate::{
     remote,
     revisions::{Choice, History, Pick},
     search::{Hit, LIMIT, Options, Origin, paths},
-    stdio::messages::{Ask, Item, LISTED, Picker, ROWS, Say},
+    stdio::messages::{Ask, Item, Picker, ROWS, Say},
     symbols::Symbol,
 };
 use anyhow::{Context, Result, bail};
@@ -319,7 +319,7 @@ pub fn log(
     let ask = Ask::Log {
         scope: At::from(&files).scope()?,
         request,
-        limit: limit.min(LISTED),
+        limit,
         deepen: false,
     };
     match files_there(&files, cancel)?.get(ask, cancel)?.0 {
@@ -351,9 +351,14 @@ pub type Touched = BTreeMap<String, (Change, Option<Counts>)>;
 pub fn touched(root: &Path, base: &str, id: &str, cancel: Cancel) -> Result<Touched> {
     let (connection, root) = reach(root, cancel)?;
     let (base, id) = (base.into(), id.into());
-    match connection.get(Ask::Commit { root, base, id }, cancel)?.0 {
-        Say::Commit(files) => Ok(files),
-        _ => bail!(unexpected()),
+    let mut asked = connection.ask(Ask::Commit { root, base, id })?;
+    let mut files = Touched::new();
+    loop {
+        match asked.next(cancel)?.0 {
+            Say::Commit(part) => files.extend(part),
+            Say::Done => return Ok(files),
+            _ => bail!(unexpected()),
+        }
     }
 }
 

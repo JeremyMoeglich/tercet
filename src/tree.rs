@@ -158,9 +158,6 @@ impl Filter {
         );
         tree.hidden = hidden;
         if self.all {
-            tree.warning = s
-                .unlisted
-                .then(|| "Too many files to list over SSH · Go to file finds them".into());
             return tree;
         }
         tree.order = order;
@@ -230,39 +227,75 @@ impl Filter {
             visit(file);
             Walk::Descend
         });
-        let full = full.then(|| format!("Only the first {limit} files are listed"));
+        let full = full.then(|| cut_short(limit));
         Found {
             items,
             warning: warning.or(full),
         }
     }
 
+    /// The same for the sorted files of a version.
+    pub fn look(&self, files: &[String], folds: &Expansion, limit: usize) -> Found {
+        let filter = PathFilter::new(&self.query);
+        let filtered = !self.query.trim().is_empty();
+        let mut items = vec![];
+        let mut rest = files;
+        while let Some(path) = rest.first() {
+            if items.len() >= limit {
+                break;
+            }
+            let mut folders = path.match_indices('/').map(|(end, _)| &path[..=end]);
+            let closed =
+                folders.find(|dir| !filtered && !folds.is_open(&dir[..dir.len() - 1], false));
+            let (path, taken) = match closed {
+                Some(dir) => (
+                    dir.trim_end_matches('/'),
+                    rest.partition_point(|path| path.starts_with(dir)),
+                ),
+                None => (path.as_str(), 1),
+            };
+            if closed.is_some() || filter.matches(path, None) {
+                items.push(Item {
+                    path: path.to_owned(),
+                    folder: closed.is_some(),
+                    link: None,
+                });
+            }
+            rest = &rest[taken..];
+        }
+        Found {
+            items,
+            warning: (!rest.is_empty()).then(|| cut_short(limit)),
+        }
+    }
+
     pub fn arrange(&self, found: Found) -> Tree {
         let mut listing = Folder::default();
         let mut links = HashMap::new();
-        let mut escaped = false;
         for Item { path, folder, link } in found.items {
-            escaped |= path.contains('\\');
             listing.insert(&path, false, folder);
             links.extend(link.map(|link| (path, link)));
         }
-        // Native byte order can differ from the escaped display order
-        // used by the binary searches in reveal().
-        let mut tree = listing.finish(!self.query.trim().is_empty(), escaped);
+        // The order of Git and of native names can differ from the displayed
+        // one, which the binary searches in reveal() rely on.
+        let mut tree = listing.finish(!self.query.trim().is_empty(), true);
         tree.warning = found.warning;
         tree.links = links;
         tree
     }
 }
 
-/// What a look into a folder on disk found, in the order of the disk.
-#[derive(Default, Serialize, Deserialize)]
+fn cut_short(limit: usize) -> String {
+    format!("Only the first {limit} files are listed")
+}
+
+/// What a look into some folders found, in that order.
+#[derive(Default)]
 pub struct Found {
     pub items: Vec<Item>,
     pub warning: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
 pub struct Item {
     pub path: String,
     /// Also for a link to one.
@@ -686,4 +719,48 @@ fn largest_first_lists_the_code_before_its_tests_and_data() {
             "logo.rs",
         ]
     );
+}
+
+#[test]
+fn looking_into_folders_lists_what_the_whole_list_would() {
+    // In Git's order, a folder comes after a name that goes on with a dash.
+    let files = ["a-b/x", "a.txt", "a/b/c", "a/b/d", "a/e", "a/z/y", "b"];
+    let s = Snapshot {
+        files: files.map(str::to_owned).into(),
+        ..Default::default()
+    };
+    let mut filter = Filter {
+        all: true,
+        ..Default::default()
+    };
+    let rows = |tree: &Tree, folds: &Expansion| -> Vec<_> {
+        let rows = tree.rows(folds, true).into_iter();
+        rows.map(|row| (row.path.to_string(), row.folder, row.open))
+            .collect()
+    };
+    for (query, open) in [
+        ("", vec![]),
+        ("", vec!["a"]),
+        ("", vec!["a", "a/b"]),
+        ("y", vec![]),
+    ] {
+        filter.query = query.into();
+        let mut folds = Expansion::default();
+        open.iter().for_each(|path| folds.toggle(path.to_string()));
+        let whole = filter.build(
+            &s,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            Order::default(),
+        );
+        let looked = filter.arrange(filter.look(&s.files, &folds, 10));
+        assert_eq!(
+            rows(&looked, &folds),
+            rows(&whole, &folds),
+            "{query} {open:?}"
+        );
+    }
+    let cut = filter.look(&s.files, &Expansion::default(), 0);
+    assert!(cut.items.is_empty() && cut.warning.is_some());
 }

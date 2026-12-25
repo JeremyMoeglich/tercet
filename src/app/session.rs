@@ -218,6 +218,11 @@ impl Session {
         self.list.all() && !self.snapshot()
     }
 
+    /// Whether unfolding a folder of the list looks into it only then.
+    pub fn lists_on_demand(&self) -> bool {
+        self.disk_list() || self.list.all() && self.s.as_ref().is_some_and(|s| s.unlisted)
+    }
+
     // The folder stands in for a comparison that isn't there yet.
     pub fn on_disk(&self) -> bool {
         !self.snapshot() && (self.list.all() || self.s.is_none())

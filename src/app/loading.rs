@@ -145,7 +145,11 @@ impl App {
         let lookup = self.lookup.take();
         // A fresh review worktree has no changes yet. Carry the
         // selected file across so the first edit can start there.
-        let focus = self.focus_after_scan.take();
+        let focus = self.focus_after_scan.take_if(|focus| {
+            // It can still be among those that are on their way.
+            let missing = |hit: &Hit| !s.changes.contains_key(&hit.path);
+            s.coming == 0 || !matches!(focus, Focus::File(hit, _) if missing(hit))
+        });
         if let Some(Focus::Source(source)) = focus {
             self.read_source(source, false);
         } else if let Some(Focus::Position(file)) = focus {
@@ -166,7 +170,7 @@ impl App {
                 || (s.right.is_none()
                     || self.session.inspection.is_some()
                     || self.session.snapshot_only())
-                    && s.files.binary_search(&hit.path).is_ok())
+                    && s.path_key(&hit.path, false).is_some())
         {
             let mode = if s.changes.contains_key(&hit.path) {
                 Mode::Compare
