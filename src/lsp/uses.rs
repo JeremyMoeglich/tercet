@@ -39,7 +39,8 @@ impl Session {
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<Uses> {
-        self.agree(files, &pos.path, pos.language, pos.base, &cancel)?;
+        let question = Question::Elsewhere;
+        self.agree(files, &pos.path, pos.language, pos.base, question, &cancel)?;
         let root = files.root();
         // A partial list would look complete.
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;

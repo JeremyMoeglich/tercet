@@ -228,6 +228,8 @@ impl App {
         {
             return Some(working("Copying   ·   Esc to cancel".into(), DIM));
         }
+        let mut servers = self.progress.iter();
+        let server = servers.find(|(_, (since, _))| overdue(ctx, *since, 750));
         if let Some((since, note)) = &self.lookup
             && overdue(ctx, *since, 125)
         {
@@ -238,7 +240,13 @@ impl App {
                 Lookup::Place | Lookup::Handover(_) => "Opening".into(),
                 Lookup::Step(_) => "Updating search".into(),
             };
-            return Some(working(format!("{task}   ·   Esc to cancel"), ACCENT));
+            let mut passing = working(format!("{task}   ·   Esc to cancel"), ACCENT);
+            if matches!(note, Lookup::Definition(_))
+                && let Some((name, (_, stage))) = server
+            {
+                passing.text.push((format!("   ·   {name}  {stage}"), DIM));
+            }
+            return Some(passing);
         }
         if let Some((_, notice)) = &self.notice {
             let (text, color) = match notice {
@@ -251,9 +259,7 @@ impl App {
                 text: vec![(text.clone(), color)],
             });
         }
-        let mut progress = self.progress.iter();
-        if let Some((name, (_, stage))) = progress.find(|(_, (since, _))| overdue(ctx, *since, 750))
-        {
+        if let Some((name, (_, stage))) = server {
             return Some(Passing {
                 working: true,
                 lasting: true,

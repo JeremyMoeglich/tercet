@@ -70,7 +70,8 @@ impl Session {
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<Vec<Hit>> {
-        self.agree(files, &pos.path, pos.language, pos.base, &cancel)?;
+        let question = Question::Elsewhere;
+        self.agree(files, &pos.path, pos.language, pos.base, question, &cancel)?;
         let mut found = self.definitions(files.root(), pos, &cancel)?;
         if found.len() > 1 {
             found = distinguish(files.root(), found, pos);

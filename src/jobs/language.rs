@@ -13,7 +13,10 @@ use crate::{
 use eframe::egui;
 use std::{
     path::PathBuf,
-    sync::{Arc, mpsc::Receiver},
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError},
+    },
 };
 
 pub(super) enum Language {
@@ -33,7 +36,12 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
     let mut session = lsp::Session::new(Arc::new(move |name, status| {
         progress(None, Event::Progress(name.to_owned(), status));
     }));
-    while let Ok(job) = rx.recv() {
+    loop {
+        let job = match rx.recv_timeout(session.retire()) {
+            Ok(job) => job,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match job {
             Language::Shutdown => break,
             Language::Changed(root, changes) => {

@@ -859,6 +859,67 @@ fn ts_definition_across_modules() -> Result<()> {
 }
 
 #[test]
+#[ignore = "uses locally installed typescript language server"]
+fn ts_hears_what_changed_between_two_commits() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let write = |ty: &str| {
+        let text = format!("export function sum(): {ty} {{ throw 0; }}\n");
+        fs::write(root.join("math.ts"), text)
+    };
+    let at_head = || -> Result<Files> {
+        commit(root);
+        let s = git::index(root, &Compare::commit("HEAD".into()))?.snapshot;
+        Ok(Files::Comparison(s))
+    };
+    fs::write(root.join("tsconfig.json"), "{}")?;
+    fs::write(
+        root.join("main.ts"),
+        "import {sum} from './math';\nconst n = sum();\n",
+    )?;
+    let pos = lsp::Position {
+        language: crate::language::Language::detect("main.ts", ""),
+        path: "main.ts".into(),
+        line: 1,
+        column: 6,
+        word: "n".into(),
+        base: false,
+    };
+    let sum = lsp::Position {
+        column: 10,
+        word: "sum".into(),
+        ..pos.clone()
+    };
+    write("number")?;
+    let first = at_head()?;
+    let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+    assert!(!client.lookup(&first, &sum, || false)?[0].disk);
+    assert!(
+        client
+            .hover(&first, &pos, || false)?
+            .text
+            .contains("number")
+    );
+    write("string")?;
+    let second = at_head()?;
+    assert!(
+        client
+            .hover(&second, &pos, || false)?
+            .text
+            .contains("string")
+    );
+    write("boolean")?;
+    assert!(client.lookup(&second, &sum, || false)?[0].disk);
+    assert!(
+        client
+            .hover(&second, &pos, || false)?
+            .text
+            .contains("boolean")
+    );
+    Ok(())
+}
+
+#[test]
 fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let dir = init();
     let root = dir.path();

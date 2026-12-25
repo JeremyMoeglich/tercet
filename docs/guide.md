@@ -115,7 +115,7 @@ The list stays while you or an agent edit the files, so you can fix a use, press
 
 A field belongs to the type its value has where the field is used. Two fields that share a name stay apart. In TypeScript a value can be passed as another type that it satisfies, and what happens to it there is listed under that other type. For a field read through a union, the list covers that field in each type of the union. An object that never gets the type’s name, directly or from what it is passed to, isn't listed as constructed.
 
-This works in working files in Rust, TypeScript and JavaScript. Other languages with a server get a plain list. A change made through another name for the same value counts as a read. TypeScript counts `push`, `set` and similar built-in methods as changes, but it can't tell whether your own methods change a value. Rust results wait for rust-analyzer to finish loading the project.
+This works in working files in Rust, TypeScript and JavaScript. Other languages with a server get a plain list. A change made through another name for the same value counts as a read. TypeScript counts `push`, `set` and similar built-in methods as changes, but it can't tell whether your own methods change a value.
 
 ## Find files and text
 
@@ -238,20 +238,22 @@ Syntax highlighting works offline. In a long file it starts with the lines on sc
 
 For type hovers, definitions and uses, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
-| Language | Server | Starts |
-| --- | --- | --- |
-| Rust | `rust-analyzer` | Automatically |
-| JavaScript, JSX, TypeScript, TSX | `tsrs`, `typescript-language-server` or `vtsls` | Automatically |
-| C, C++ | `clangd` | On navigation |
-| Go | `gopls` | On navigation |
-| Python | `basedpyright-langserver` | On navigation |
-| Nix | `nil` or `nixd` | On navigation |
+| Language | Server |
+| --- | --- |
+| Rust | `rust-analyzer` |
+| JavaScript, JSX, TypeScript, TSX | `tsrs`, `typescript-language-server` or `vtsls` |
+| C, C++ | `clangd` |
+| Go | `gopls` |
+| Python | `basedpyright-langserver` |
+| Nix | `nil` or `nixd` |
 
-Press F12, Shift+F12 or Ctrl+Shift+O to start an on-demand server. Tercet requests offline, locked Cargo metadata with build scripts, procedural macros and save checks disabled. Generated Rust types can be missing. It asks nil to skip flake downloads and input evaluation.
+Opening a working file in Rust, JavaScript or TypeScript starts its server. In other languages, and in a commit, branch or snapshot, the first F12 or Shift+F12 does. Hovers appear from then on, and until then Ctrl+Shift+O goes by the syntax. A server stops ten minutes after its last use.
+
+Tercet requests offline, locked Cargo metadata with build scripts, procedural macros and save checks disabled. Generated Rust types can be missing. It asks nil to skip flake downloads and input evaluation.
 
 To override discovery, set an absolute executable path, for example `TERCET_LSP_RUST_ANALYZER`, `TERCET_LSP_TSRS`, `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` or `TERCET_LSP_NIL`. Tercet can also reuse Zed installations of rust-analyzer, vtsls and basedpyright.
 
-A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as in your working copy. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches. Verify the destination when several symbols share a name. Paged files skip automatic startup.
+A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as in your working copy. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches.
 
 ## File viewers
 

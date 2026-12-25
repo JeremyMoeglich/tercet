@@ -1,5 +1,5 @@
 //! A short-lived outline of one side of the open file.
-use super::{Language, Session};
+use super::{Language, Question, Session};
 use crate::{
     document::Text,
     files::{self, Files},
@@ -105,7 +105,9 @@ impl Session {
     ) -> Result<Outline> {
         let mut items = vec![];
         if let Some((files, path)) = source
-            && self.agree(&files, &path, language, base, &cancel).is_ok()
+            && self
+                .agree(&files, &path, language, base, Question::Here, &cancel)
+                .is_ok()
             && let Ok(server) = self.document(files.root(), &path, language, false, &cancel)
         {
             let uri = server.file.as_ref().unwrap().uri.clone();

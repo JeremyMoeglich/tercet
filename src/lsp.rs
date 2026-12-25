@@ -82,8 +82,10 @@ pub fn supported(language: Language) -> bool {
     server(language).is_some()
 }
 
-pub fn primary(language: Language) -> bool {
-    matches!(server(language), Some((RA | TS, _)))
+// Opening a working file starts these, so that the first question doesn't have
+// to wait. Other languages and versions from Git may never be asked about.
+fn unasked(files: &Files, language: Language) -> bool {
+    files.live() && matches!(server(language), Some((RA | TS, _)))
 }
 
 fn executable(name: &str) -> Option<PathBuf> {
@@ -348,6 +350,7 @@ struct Server {
     // The bit that marks a mutable method in semantic tokens.
     mutable: Option<usize>,
     file: Option<OpenFile>,
+    used: Instant,
     // Whatever it leaves in its temporary folder goes when it does.
     _temp: Scratch,
 }
@@ -426,6 +429,7 @@ impl Server {
             incremental: false,
             mutable: None,
             file: None,
+            used: Instant::now(),
             _temp: temp,
         };
         let uri = Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("Invalid root"))?;
@@ -664,13 +668,12 @@ impl Server {
     }
 }
 
-// The first search in a large Rust project can take over ten seconds. It has
-// a spinner and Esc cancels it, unlike a hover or a jump.
+// Loading a large Rust project can take over ten seconds. What was asked for
+// with a key is worth that wait. It has a spinner and Esc cancels it.
 fn patience(method: &str) -> Duration {
-    Duration::from_secs(if method == "textDocument/references" {
-        60
-    } else {
-        8
+    Duration::from_secs(match method {
+        "textDocument/references" | "textDocument/definition" => 60,
+        _ => 8,
     })
 }
 
@@ -682,16 +685,86 @@ const FAILED: &str = "The project did not load";
 // A cold disk or a busy machine can hold up a server for a long time.
 const STARTUP: Duration = Duration::from_secs(60);
 
+// A server can hold gigabytes, but takes a while to load a project again.
+const IDLE: Duration = Duration::from_secs(600);
+
 fn end_position(text: &str) -> Value {
     json!({"line":text.matches('\n').count(),"character":text.rsplit('\n').next().unwrap().encode_utf16().count()})
+}
+
+// Which files on disk were not those of a version from Git, and as what.
+struct Checked {
+    version: Arc<Snapshot>,
+    at: SystemTime,
+    unlike: HashMap<String, Option<Stamp>>,
+}
+
+impl Checked {
+    fn new(version: &Arc<Snapshot>, cancel: &impl Fn() -> bool) -> Result<Self> {
+        let mut new = Self {
+            version: version.clone(),
+            at: SystemTime::now(),
+            unlike: HashMap::new(),
+        };
+        for name in version.unlike_disk(cancel)? {
+            let stamp = new.stamp(&name);
+            new.unlike.insert(name, stamp);
+        }
+        Ok(new)
+    }
+
+    fn on_disk(&self, name: &str) -> PathBuf {
+        self.version.root.join(files::relative(name))
+    }
+
+    fn stamp(&self, name: &str) -> Option<Stamp> {
+        let meta = self.on_disk(name).symlink_metadata().ok()?;
+        Some(stamp(&meta))
+    }
+
+    // Whether it still tells about this file without asking Git again.
+    fn holds(&self, version: &Arc<Snapshot>, name: &str) -> bool {
+        let now = self.stamp(name);
+        Arc::ptr_eq(version, &self.version)
+            && match self.unlike.get(name) {
+                Some(then) => *then == now,
+                None => now.is_some_and(|(_, time)| time.is_some_and(|t| t < self.at)),
+            }
+    }
+
+    // Only files that differ from the version now, or did then. With each is
+    // whether it is new.
+    fn written_since(&self, before: Option<&Self>) -> HashMap<PathBuf, bool> {
+        let then = |name| before.and_then(|c| c.unlike.get(name));
+        before
+            .into_iter()
+            .flat_map(|c| c.unlike.keys())
+            .chain(self.unlike.keys())
+            .filter(|name| then(*name) != self.unlike.get(*name))
+            .map(|name| {
+                let absent = then(name).map_or_else(
+                    || self.version.path_key(name, false).is_none(),
+                    Option::is_none,
+                );
+                (self.on_disk(name), absent)
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Question {
+    // About this file alone, and not worth starting a server for.
+    Here,
+    // Leads to other files, so all of them are checked again.
+    Elsewhere,
 }
 
 pub struct Session {
     root: PathBuf,
     servers: Vec<Server>,
     failed_start: Option<(&'static str, Instant)>,
-    // Files that differed from the version asked about last, as they were then.
-    unlike: HashMap<String, Option<Stamp>>,
+    checked: Option<Checked>,
     report: Report,
 }
 
@@ -701,14 +774,24 @@ impl Session {
             root: PathBuf::new(),
             servers: vec![],
             failed_start: None,
-            unlike: HashMap::new(),
+            checked: None,
             report,
         }
     }
 
     pub fn clear(&mut self) {
-        self.servers.clear();
-        self.failed_start = None;
+        *self = Self::new(self.report.clone());
+    }
+
+    /// Lets go of servers that nobody asked lately. Returns how long the next
+    /// one still has.
+    pub fn retire(&mut self) -> Duration {
+        self.servers.retain(|s| s.used.elapsed() < IDLE);
+        if self.servers.is_empty() {
+            self.checked = None;
+        }
+        let left = |s: &Server| IDLE.saturating_sub(s.used.elapsed());
+        self.servers.iter().map(left).min().unwrap_or(IDLE)
     }
 
     pub fn changed(&mut self, root: &Path, changes: Changes) -> Result<()> {
@@ -775,16 +858,42 @@ impl Session {
         path: &Path,
         language: Language,
         base: bool,
+        question: Question,
         cancel: &impl Fn() -> bool,
     ) -> Result<()> {
-        ensure!(!base && supported(language), "No server");
+        let (server, _) = server(language).filter(|_| !base).context("No server")?;
+        let running = || self.root == files.root() && self.servers.iter().any(|s| s.name == server);
+        ensure!(
+            question == Question::Elsewhere || unasked(files, language) || running(),
+            "Language server is not running"
+        );
         if let Some(s) = files.comparison()
             && s.right.is_some()
         {
-            let unlike = s.unlike_disk(cancel)?;
-            self.catch_up(s, unlike)?;
-            let same = files::display(path).is_some_and(|name| !self.unlike.contains_key(&*name));
+            let name = files::display(path).context("Invalid file path")?;
+            if question == Question::Elsewhere
+                || !self.checked.as_ref().is_some_and(|c| c.holds(s, &name))
+            {
+                self.check(s, cancel)?;
+            }
+            let same = (self.checked.as_ref()).is_some_and(|c| !c.unlike.contains_key(&*name));
             ensure!(same, "This version is not on disk");
+        }
+        Ok(())
+    }
+
+    // Nothing watches the disk behind a fixed version. What was written there
+    // since the last check only shows against the version checked then.
+    fn check(&mut self, s: &Arc<Snapshot>, cancel: &impl Fn() -> bool) -> Result<()> {
+        let last = self.checked.as_ref().map_or(s, |c| &c.version).clone();
+        let now = Checked::new(&last, cancel)?;
+        let paths = now.written_since(self.checked.as_ref());
+        self.checked = Some(now);
+        if !paths.is_empty() {
+            self.changed(&s.root, Changes::Paths(paths))?;
+        }
+        if !Arc::ptr_eq(&last, s) {
+            self.checked = Some(Checked::new(s, cancel)?);
         }
         Ok(())
     }
@@ -793,39 +902,11 @@ impl Session {
     // Any other can only open from disk.
     fn place(&self, files: &Files, hit: &mut Hit) {
         hit.disk |= files.comparison().is_none_or(|s| {
+            let unlike = |c: &Checked| c.unlike.contains_key(&hit.path);
             s.right.is_some()
-                && (self.unlike.contains_key(&hit.path) || s.path_key(&hit.path, false).is_none())
+                && (self.checked.as_ref().is_some_and(unlike)
+                    || s.path_key(&hit.path, false).is_none())
         });
-    }
-
-    // Nothing watches the disk behind a fixed version. Since the last question
-    // only files that differ from it now, or did then, can have changed.
-    fn catch_up(&mut self, s: &Snapshot, unlike: HashSet<String>) -> Result<()> {
-        let on_disk = |name: &str| s.root.join(files::relative(name));
-        let now: HashMap<_, _> = unlike
-            .into_iter()
-            .map(|name| {
-                let meta = on_disk(&name).symlink_metadata();
-                (name, meta.ok().map(|meta| stamp(&meta)))
-            })
-            .collect();
-        let before = std::mem::replace(&mut self.unlike, now);
-        let paths: HashMap<_, _> = before
-            .keys()
-            .chain(self.unlike.keys())
-            .filter(|name| before.get(*name) != self.unlike.get(*name))
-            .map(|name| {
-                let absent = before.get(name).map_or_else(
-                    || s.path_key(name, false).is_none(),
-                    |stamp| stamp.is_none(),
-                );
-                (on_disk(name), absent)
-            })
-            .collect();
-        if !paths.is_empty() {
-            self.changed(&s.root, Changes::Paths(paths))?;
-        }
-        Ok(())
     }
 
     fn document(
@@ -838,7 +919,8 @@ impl Session {
     ) -> Result<&mut Server> {
         let (name, language) = server(language).context("No server")?;
         if self.root != root {
-            self.clear();
+            self.servers.clear();
+            self.failed_start = None;
             self.root = root.to_owned();
         }
         let path = root.join(path);
@@ -873,6 +955,7 @@ impl Session {
             self.servers.push(started?);
         }
         let server = self.servers.iter_mut().find(|s| s.name == name).unwrap();
+        server.used = Instant::now();
         server.ready(cancel)?;
         server.open(&path, language, force)?;
         Ok(server)
@@ -885,7 +968,7 @@ impl Session {
         language: Language,
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
-        self.agree(files, path, language, false, &cancel)?;
+        ensure!(unasked(files, language), "Nobody asked yet");
         self.document(files.root(), path, language, true, &cancel)
             .map(|_| ())
     }
@@ -896,17 +979,9 @@ impl Session {
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<eframe::egui::text::LayoutJob> {
-        let root = files.root();
-        // Auxiliary servers start only on an explicit navigation request.
-        if !primary(pos.language) {
-            let (name, _) = server(pos.language).context("No server")?;
-            ensure!(
-                self.root == root && self.servers.iter().any(|s| s.name == name),
-                "Language server is not running"
-            );
-        }
-        self.agree(files, &pos.path, pos.language, pos.base, &cancel)?;
-        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
+        let here = Question::Here;
+        self.agree(files, &pos.path, pos.language, pos.base, here, &cancel)?;
+        let server = self.document(files.root(), &pos.path, pos.language, false, &cancel)?;
         let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
         hover::render(&result["contents"], pos.language).context("No hover")
     }
@@ -921,7 +996,8 @@ mod tests {
         assert_eq!(end_position("a\r\n🪶b"), json!({"line":1,"character":3}));
         assert_eq!(end_position("a\n"), json!({"line":1,"character":0}));
         for path in ["x.tsx", "x.mts", "x.cts", "x.jsx", "x.rs"] {
-            assert!(primary(Language::detect(path, "")));
+            let folder = Files::Folder(PathBuf::new());
+            assert!(unasked(&folder, Language::detect(path, "")));
         }
     }
 
@@ -977,8 +1053,22 @@ mod tests {
         let files = Files::Comparison(snapshot);
         let rust = Language::detect("a.rs", "");
         let mut session = Session::new(Arc::new(|_, _| {}));
+        // Reading a commit asks neither Git nor a server.
+        let pos = Position {
+            language: rust,
+            path: "same.rs".into(),
+            line: 0,
+            column: 0,
+            word: "one".into(),
+            base: false,
+        };
+        assert!(session.prepare(&files, &pos.path, rust, || false).is_err());
+        assert!(session.hover(&files, &pos, || false).is_err());
+        assert!(session.checked.is_none() && session.failed_start.is_none());
+        assert!(session.servers.is_empty());
         let mut ask = |name: &str, base| {
-            let answer = session.agree(&files, Path::new(name), rust, base, &|| false);
+            let path = Path::new(name);
+            let answer = session.agree(&files, path, rust, base, Question::Elsewhere, &|| false);
             answer.is_ok()
         };
         assert!(ask("same.rs", false));
@@ -991,6 +1081,23 @@ mod tests {
             hit.disk
         });
         assert_eq!(on_disk, [false, true, true]);
+
+        // One check answers for each file until that file is written.
+        let holds = |session: &Session, name| {
+            let checked = session.checked.as_ref().unwrap();
+            checked.holds(files.comparison().unwrap(), name)
+        };
+        let names = ["same.rs", "edited.rs", "gone.rs"];
+        assert_eq!(names.map(|name| holds(&session, name)), [true; 3]);
+        for name in names {
+            std::fs::write(root.join(name), "one\n")?;
+        }
+        assert_eq!(names.map(|name| holds(&session, name)), [false; 3]);
+        let before = session.checked.take().unwrap();
+        session.check(files.comparison().unwrap(), &|| false)?;
+        let written = session.checked.unwrap().written_since(Some(&before));
+        let expected = [("edited.rs", false), ("gone.rs", true)];
+        assert_eq!(written, expected.map(|(n, new)| (root.join(n), new)).into());
         Ok(())
     }
 

@@ -125,9 +125,10 @@ moves when the comparison finds out that other pages belong together.
 A language server resolves names. It reads the project from disk, so
 [one check](../src/lsp.rs) decides for every kind of question whether the
 version on screen is what the server sees, and which of the places it returns
-are in that version. Each question makes that check again, because nothing
-watches the disk behind a fixed version. The window only knows whether there is
-a project to ask about.
+are in that version. Nothing watches the disk behind a fixed version, so a jump
+or a list of uses makes that check again. A hover or a list of symbols is about
+one file and relies on the last check until that file is written. The window
+only knows whether there is a project to ask about.
 
 [Usage](../src/usage.rs) parses the source around each reference to say what it
 does there, and never resolves anything itself. It also tells overloads of one

@@ -283,7 +283,7 @@ impl App {
         if t.book.is_none()
             && t.file_info.source_lines()
             && r.view.mode != Mode::Previous
-            && crate::lsp::primary(lang)
+            && crate::lsp::supported(lang)
             && let Some(hit) = &r.current
             && let Some(files) = r.project()
         {
