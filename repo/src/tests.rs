@@ -292,6 +292,12 @@ fn commits_made_since_a_scan_are_told_from_a_change_of_branch() -> Result<()> {
     // A rebase only moves the branch once it is done.
     let last = scan()?;
     let _ = git::git(root)
+        .args([
+            "-c",
+            "user.name=Tercet",
+            "-c",
+            "user.email=test@example.org",
+        ])
         .args(["rebase", "-q", "-x", "false", "side"])
         .output()?;
     assert!(!scan()?.operation.is_empty());
