@@ -145,8 +145,8 @@ pub struct Scanner {
     repositories: HashSet<PathBuf>,
     empty: HashSet<PathBuf>,
     observer: Option<Observer>,
-    // A folder can change after it is listed and before it is watched.
-    recheck: bool,
+    // When the last scan did.
+    started: SystemTime,
     /// Folders that could not be read.
     pub unlisted: Option<String>,
 }
@@ -160,7 +160,7 @@ impl Scanner {
             repositories: HashSet::new(),
             empty: HashSet::new(),
             observer: None,
-            recheck: false,
+            started: SystemTime::now(),
             unlisted: None,
         }
     }
@@ -172,7 +172,7 @@ impl Scanner {
         noticed: &mut Changes,
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<Arc<Snapshot>>> {
-        let started = SystemTime::now();
+        self.started = SystemTime::now();
         let listed = self.list(cancel);
         ensure!(!cancel(), "Cancelled");
         let [before, after] = listed?;
@@ -182,8 +182,7 @@ impl Scanner {
             pairs.push((old, name, stamps));
         }
         // A database is written through a file beside it.
-        let quiet = matches!(noticed, Changes::Paths(paths) if paths.is_empty());
-        let mut fresh = self.known.len() != pairs.len() || !self.pair.folders && !quiet;
+        let mut fresh = self.known.len() != pairs.len() || !self.pair.folders;
         for &(old, name, stamps) in &pairs {
             if self.recall(name, stamps).is_none() {
                 fresh = true;
@@ -200,7 +199,7 @@ impl Scanner {
         ensure!(!cancel(), "Cancelled");
         let settled = |stamp: &Option<Stamp>| {
             let modified = stamp.and_then(|s| s.modified);
-            modified.is_none_or(|at| at + Duration::from_secs(2) < started)
+            modified.is_none_or(|at| at + Duration::from_secs(2) < self.started)
         };
         let mut known = HashMap::with_capacity(pairs.len());
         let mut changes = BTreeMap::new();
@@ -380,9 +379,7 @@ impl Scanner {
             None => self.observer.insert(Observer::new()?),
         };
         let mut dirs = &self.dirs | &self.empty;
-        let grown = !observer.watches(&dirs);
-        self.recheck = false;
-        observer.subscribe(dirs.clone())?;
+        observer.follow(dirs.clone(), self.started)?;
         if structural && !self.repositories.is_empty() {
             for root in &self.repositories {
                 let inside = self.dirs.iter().filter(|dir| dir.starts_with(root));
@@ -390,16 +387,12 @@ impl Scanner {
                 include_empty(root, &mut dirs, inside, cancel)?;
             }
             self.empty = &dirs - &self.dirs;
-            observer.subscribe(dirs)?;
+            observer.follow(dirs, self.started)?;
         }
-        self.recheck = grown;
         Ok(())
     }
 
     pub fn due(&mut self) -> Option<Changes> {
-        if std::mem::take(&mut self.recheck) {
-            return Some(Changes::Paths(HashMap::new()));
-        }
         let changes = self.observer.as_mut()?.due()?;
         let sides = [&self.pair.before, &self.pair.after];
         if !self.pair.folders {

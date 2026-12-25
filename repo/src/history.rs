@@ -201,12 +201,51 @@ pub fn load(
     read(s, request, limit, &[], cancel)
 }
 
-/// The commits made on top of an earlier look, the latest first and with the
-/// files in each. An amended one counts, but only on the same branch.
-pub fn arrived(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Result<Vec<Commit>> {
-    if old.head == new.head {
-        return Ok(vec![]);
+/// What became of the changes since an earlier look.
+#[derive(Default)]
+pub struct Since {
+    /// The files that are no longer changed.
+    pub left: Vec<String>,
+    /// The commits made on top, the latest first and with the files in each.
+    pub arrived: Vec<Commit>,
+    /// The IDs of those that are gone, also if a rebase makes them again.
+    pub undone: Vec<String>,
+}
+
+impl Since {
+    pub fn read(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Result<Self> {
+        let left = old.changes.keys().filter(|p| !new.changes.contains_key(*p));
+        let mut since = Self {
+            left: left.cloned().collect(),
+            ..Self::default()
+        };
+        if old.head != new.head {
+            since.arrived = arrived(old, new, &cancel)?;
+            since.undone = undone(old, new, cancel)?;
+        }
+        Ok(since)
     }
+}
+
+fn undone(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Result<Vec<String>> {
+    let Some(head) = &old.head else {
+        return Ok(vec![]);
+    };
+    let mut command = git::git(&new.root);
+    command
+        .args(["rev-list", &format!("-{ARRIVED}"), head, "--not"])
+        .args(&new.head);
+    // Those on a branch are still there after switching to another.
+    if old.branch != new.branch {
+        command.arg("--branches");
+    }
+    command.arg("--");
+    let ids = git::run(&mut command, cancel)?;
+    Ok(std::str::from_utf8(&ids)?.lines().map(Into::into).collect())
+}
+
+// An amended commit counts, but only on the same branch.
+fn arrived(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Result<Vec<Commit>> {
     let range = Snapshot {
         root: new.root.clone(),
         left: git::Left::Revision(match &old.head {

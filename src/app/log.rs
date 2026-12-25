@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     document::media::Frames,
     git::Counts,
-    history::{Commit, Page, Request},
+    history::{Commit, Page, Request, Since},
     language::Purpose,
     links, markdown, marks,
     remote::{Provider, PullRequest, State, Target},
@@ -514,28 +514,25 @@ impl App {
         true
     }
 
-    // Marks go along with changes that were committed.
-    pub(super) fn commits_arrived(&mut self, s: &Snapshot, mut commits: Vec<Commit>) {
+    // A change can be committed long after it left the comparison, as when
+    // it is staged first. Marks go along with it.
+    pub(super) fn follow_commits(&mut self, s: &Snapshot, since: Since) {
         let r = &mut self.session;
         if let Some(commit) = &s.commit {
             let subject = (commit.id.clone(), commit.subject.clone());
             self.subjects.learn([subject]);
         }
-        let before = r.s.as_ref().map(|s| &s.changes);
-        let gone = |path: &String| {
-            before.is_some_and(|b| b.contains_key(path)) && !s.changes.contains_key(path)
-        };
-        // An amended commit takes the place of the first attempt.
-        let amended = |a: &Commit, b: &Commit| a.base == b.base;
-        commits.retain(|c| c.paths.iter().any(gone) || r.commits.iter().any(|old| amended(c, old)));
+        r.left.extend(since.left);
+        r.left.retain(|path| !s.changes.contains_key(path));
+        r.commits.retain(|c| !since.undone.contains(&c.id));
+        let mut commits = since.arrived;
+        commits.retain(|c| c.paths.iter().any(|path| r.left.contains(path)));
         if commits.is_empty() {
             return;
         }
         let (marks, location) = (r.marks.clone(), r.location.clone());
         self.jobs
             .follow_marks(marks, location, s.root.clone(), commits.clone());
-        r.commits
-            .retain(|old| !commits.iter().any(|c| amended(c, old)));
         r.commits.splice(0..0, commits);
         r.commits.truncate(crate::history::INITIAL);
     }

@@ -73,10 +73,16 @@ impl Session {
 
     // Later views of this file start from what was found in it.
     pub(super) fn settle_format(&mut self) {
-        if let Some(hit) = &self.current {
-            let found = self.display_info(&hit.path).file;
-            self.view.options = self.view.options.settle(found);
+        let Some(hit) = &self.current else { return };
+        let DisplayInfo { file, format, .. } = self.display_info(&hit.path);
+        let mut options = self.view.options.settle(file);
+        // On its own, either version would open as a preview.
+        let preview = file.table.is_some() || file.terminal || file.format == Format::Image;
+        if options.format == Format::Auto && format == Format::Text && preview {
+            options.format = Format::Text;
+            options.language.get_or_insert(file.language);
         }
+        self.view.options = options;
     }
 
     fn display_info(&self, path: &str) -> DisplayInfo {
@@ -301,9 +307,10 @@ impl App {
             Document::Text(t) if target == Format::Table && t.file_info.table.is_some() => {
                 // In a diff, the initial scroll is to a changed row,
                 // not necessarily its first changed column.
+                let diff =
+                    view.mode == Mode::Compare && t.comparison != crate::document::Comparison::Same;
                 if view.selection.is_some()
-                    || view.mode != Mode::Compare
-                        && (view.scroll != Vec2::ZERO || view.reading_page != 0)
+                    || !diff && (view.scroll != Vec2::ZERO || view.reading_page != 0)
                 {
                     view.reading_position(t)
                 } else {

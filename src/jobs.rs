@@ -79,8 +79,8 @@ pub enum Event {
         tree_changed: bool,
         // If they were known in time to list the files just once.
         findings: Option<anyhow::Result<Findings>>,
-        // Made since the last one, the latest first.
-        commits: Vec<history::Commit>,
+        // What became of the last one.
+        since: history::Since,
     },
     // These always follow the snapshot they belong to.
     Compared(anyhow::Result<Findings>),
@@ -337,6 +337,7 @@ impl Jobs {
                 root: r.files.root().to_owned(),
                 file: r.files.root().join(crate::files::relative(&r.path)),
                 scanned: r.files.comparison().is_some(),
+                at: std::time::SystemTime::now(),
             });
             let _ = self.filter.send(browser::Task::File(file));
         }

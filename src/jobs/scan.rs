@@ -1,6 +1,6 @@
 use super::*;
 use crate::{location::Location, pair, process, remote};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::SystemTime};
 
 struct Scan {
     id: Ticket,
@@ -201,13 +201,15 @@ impl Worker {
         let mut lost = false;
         let mut changes = Changes::All;
         while !stale() {
-            let start = std::time::Instant::now();
+            let start = Instant::now();
+            let started = SystemTime::now();
             lost |= gone(&location);
             if lost {
                 // A new folder at the same path needs new watches.
                 watch = None;
             }
-            let result = match &location {
+            // A panic costs this scan, and the next change starts another.
+            let result = caught(|| match &location {
                 Location::Checkout {
                     root,
                     remote,
@@ -221,8 +223,9 @@ impl Worker {
                     comparison: Some(cmp),
                 } => git::scan(root, cmp, &mut kept, &stale).map(Some),
                 Location::Pair(_) if let Some(pair) = &mut pair => pair.scan(&mut changes, &stale),
-                _ => return,
-            };
+                _ => unreachable!("nothing to compare"),
+            })
+            .flatten();
             if stale() {
                 return;
             }
@@ -256,16 +259,16 @@ impl Worker {
                         .then(|| found.recv_timeout(PATIENCE).ok())
                         .flatten();
                     let waiting = findings.is_none();
-                    // Without them, only the way there is missing.
-                    let commits = previous
+                    // Without it, only the way to a commit is missing.
+                    let since = previous
                         .as_ref()
-                        .and_then(|old| history::arrived(old, &s, stale).ok());
+                        .and_then(|old| history::Since::read(old, &s, stale).ok());
                     emit(Event::Snapshot {
                         snapshot: s.clone(),
                         changes: if missed_edits { Changes::All } else { changes },
                         tree_changed,
                         findings,
-                        commits: commits.unwrap_or_default(),
+                        since: since.unwrap_or_default(),
                     });
                     missed_edits = false;
                     let head = Compare::snapshot("HEAD".into());
@@ -287,7 +290,7 @@ impl Worker {
                             drop(out);
                         });
                         if let Some(cmp) = watched
-                            && let Err(e) = Watch::sync(&mut watch, &s, cmp, &stale)
+                            && let Err(e) = Watch::sync(&mut watch, &s, cmp, started, &stale)
                         {
                             issue = Some((Issue::Watch, format!("{e:#}")));
                         }

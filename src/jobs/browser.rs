@@ -1,6 +1,6 @@
 use super::*;
 use crate::watch::{MAX_DIRS, Observer};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, path::Path, time::SystemTime};
 
 pub(super) enum Task {
     List(Ticket, Instant, Listing),
@@ -13,6 +13,8 @@ pub(super) struct Open {
     pub file: PathBuf,
     // A comparison has its own watcher, which doesn't follow links.
     pub scanned: bool,
+    // Before the file is read.
+    pub at: SystemTime,
 }
 
 impl Open {
@@ -37,6 +39,7 @@ fn subscribe(
     watcher: &mut Option<Observer>,
     dirs: &HashSet<PathBuf>,
     open: &HashSet<PathBuf>,
+    since: SystemTime,
 ) -> anyhow::Result<()> {
     if dirs.is_empty() && open.is_empty() {
         *watcher = None;
@@ -46,7 +49,7 @@ fn subscribe(
         Some(watch) => watch,
         None => watcher.insert(Observer::new()?),
     };
-    watch.subscribe(dirs.union(open).cloned().collect())
+    watch.follow(dirs.union(open).cloned().collect(), since)
 }
 
 // Watch the open file's parent even if the user collapsed its folder or
@@ -73,6 +76,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                 task
             };
             let mut listed = None;
+            let mut since = SystemTime::now();
             let id = current.current();
             match task {
                 Task::Clear => {
@@ -81,6 +85,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                 }
                 Task::File(file) => {
                     let old = std::mem::take(&mut open);
+                    since = file.as_ref().map_or(since, |file| file.at);
                     open = file.map(Open::folders).unwrap_or_default();
                     if old.is_subset(&dirs) && open.is_subset(&dirs) {
                         continue;
@@ -124,11 +129,6 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     listed = Some((id, tree, rows, groups));
                 }
             }
-            let error = subscribe(&mut observer, &dirs, &open)
-                .err()
-                .map(|e| e.to_string())
-                .or_else(|| limited.then(|| format!("Watching up to {MAX_DIRS} folders")));
-            emit(Some(&id), Event::DiskWatch(error));
             if let Some((id, tree, rows, groups)) = listed {
                 // Files and live updates should work even if Git stalls.
                 emit(Some(&id), Event::Filtered(tree, rows));
@@ -148,6 +148,11 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     });
                 }
             }
+            let error = subscribe(&mut observer, &dirs, &open, since)
+                .err()
+                .map(|e| e.to_string())
+                .or_else(|| limited.then(|| format!("Watching up to {MAX_DIRS} folders")));
+            emit(Some(&id), Event::DiskWatch(error));
         }
     });
     send

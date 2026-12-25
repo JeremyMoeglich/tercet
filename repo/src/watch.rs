@@ -3,9 +3,11 @@ use anyhow::{Context, Result, ensure};
 use notify::{EventKind, PathOp, RecommendedWatcher, Watcher, event::ModifyKind};
 use std::{
     collections::{HashMap, HashSet},
+    fs::{Metadata, ReadDir},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 // Bound optional watches, in addition to the current file and Git's known folders.
@@ -56,6 +58,18 @@ struct Batch {
     first: Instant,
     last: Instant,
     changes: Changes,
+}
+
+// A write gets the time of the last clock tick.
+const TICK: Duration = Duration::from_millis(20);
+
+fn changed_since(dir: &Path, since: SystemTime) -> bool {
+    let recent = |info: io::Result<Metadata>| {
+        let written = info.and_then(|info| info.modified());
+        written.is_ok_and(|at| at + TICK >= since)
+    };
+    let inside = |entries: ReadDir| entries.flatten().any(|e| recent(e.metadata()));
+    recent(dir.metadata()) || dir.read_dir().is_ok_and(inside)
 }
 
 // Shared debounce and non-recursive subscription management. The Git
@@ -117,7 +131,28 @@ impl Observer {
         })
     }
 
-    pub fn subscribe(&mut self, mut dirs: HashSet<PathBuf>) -> Result<()> {
+    /// Watch exactly these folders, which were read since then. Whatever
+    /// happened in a new one before it was watched counts as a change.
+    pub fn follow(&mut self, dirs: HashSet<PathBuf>, since: SystemTime) -> Result<()> {
+        let old = self.dirs.clone();
+        let result = self.subscribe(dirs);
+        let mut new = self.dirs.difference(&old);
+        if new.any(|dir| changed_since(dir, since)) {
+            self.notice_all();
+        }
+        result
+    }
+
+    fn notice_all(&self) {
+        let now = Instant::now();
+        *self.changes.lock().unwrap() = Some(Batch {
+            first: now,
+            last: now,
+            changes: Changes::All,
+        });
+    }
+
+    fn subscribe(&mut self, mut dirs: HashSet<PathBuf>) -> Result<()> {
         let mut batch = self
             .dirs
             .difference(&dirs)
@@ -155,21 +190,11 @@ impl Observer {
         Ok(())
     }
 
-    pub fn watches(&self, dirs: &HashSet<PathBuf>) -> bool {
-        dirs.iter()
-            .all(|dir| self.dirs.contains(dir) || self.missing.contains(dir))
-    }
-
     pub fn due(&mut self) -> Option<Changes> {
         if self.missing.iter().any(|dir| dir.exists()) {
             let _ = self.subscribe(&self.dirs | &self.missing);
             // Whoever creates it is probably still filling it.
-            let now = Instant::now();
-            *self.changes.lock().unwrap() = Some(Batch {
-                first: now,
-                last: now,
-                changes: Changes::All,
-            });
+            self.notice_all();
         }
         let mut batch = self.changes.lock().unwrap();
         let pending = batch.as_ref()?;
@@ -266,10 +291,12 @@ impl<'a> Watch<'a> {
     pub fn needs_update(&self) -> bool {
         self.resubscribe
     }
+    /// Follow what a scan that started then has read.
     pub fn sync(
         watch: &mut Option<Self>,
         s: &Snapshot,
         cmp: &Compare,
+        since: SystemTime,
         cancel: &'a dyn Fn() -> bool,
     ) -> Result<()> {
         if watch.as_ref().is_some_and(|w| !w.resubscribe) {
@@ -293,7 +320,7 @@ impl<'a> Watch<'a> {
             Some(watch) => watch,
             None => watch.insert(Self::new(&s.root, cancel)?),
         };
-        watch.update(s, refs)?;
+        watch.update(s, refs, since)?;
         watch.resubscribe = false;
         Ok(())
     }
@@ -321,7 +348,7 @@ impl<'a> Watch<'a> {
         })
     }
 
-    fn update(&mut self, s: &Snapshot, refs: [Option<&str>; 2]) -> Result<()> {
+    fn update(&mut self, s: &Snapshot, refs: [Option<&str>; 2], since: SystemTime) -> Result<()> {
         // The index and ignore rules may have changed since the last scan.
         self.ignored.clear();
         // Watch the parents so atomic replacements work. A linked worktree
@@ -398,7 +425,7 @@ impl<'a> Watch<'a> {
         // Observe the known files before the optional ignore checks. Edits
         // made while discovering empty folders must reach the next batch.
         if !worktree.is_empty() {
-            self.observer.subscribe(dirs.clone())?;
+            self.observer.follow(dirs.clone(), since)?;
             self.nested.clear();
             for folder in include_empty(&s.root, &mut dirs, worktree, self.cancel)? {
                 let Ok(dir) = git::git_dir(&folder, self.cancel) else {
@@ -412,7 +439,7 @@ impl<'a> Watch<'a> {
                 return Ok(());
             }
         }
-        self.observer.subscribe(dirs)
+        self.observer.follow(dirs, since)
     }
 
     pub fn due(&mut self, s: &Snapshot) -> Option<Changes> {
@@ -530,4 +557,22 @@ fn a_folder_that_was_deleted_is_watched_again() {
     std::thread::sleep(Duration::from_millis(250));
     assert!(matches!(observer.due(), Some(Changes::All)));
     assert!(observer.dirs.contains(&folder) && observer.missing.is_empty());
+}
+
+#[test]
+fn an_edit_between_reading_and_watching_a_folder_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "first").unwrap();
+    std::thread::sleep(2 * TICK);
+    let read = SystemTime::now();
+    let noticed = || {
+        let mut observer = Observer::new().unwrap();
+        observer.follow([dir.path().into()].into(), read).unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        matches!(observer.due(), Some(Changes::All))
+    };
+    assert!(!noticed());
+    std::fs::write(&file, "second").unwrap();
+    assert!(noticed());
 }

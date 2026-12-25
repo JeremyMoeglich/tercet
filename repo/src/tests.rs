@@ -4,7 +4,7 @@ use crate::{
     watch::{Changes, Watch},
 };
 use anyhow::Result;
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::SystemTime};
 
 #[test]
 fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
@@ -246,13 +246,13 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
 fn commits_made_since_a_scan_are_told_from_a_change_of_branch() -> Result<()> {
     use crate::{
         git::{Local, Snapshot},
-        history::arrived,
+        history::Since,
     };
     let t = init();
     let root = t.path();
     let scan = || git::index(root, &Local::All.comparison());
     let since = |old: &Snapshot| -> Result<Vec<(String, Vec<String>)>> {
-        let rows = arrived(old, &*scan()?, || false)?;
+        let rows = Since::read(old, &*scan()?, || false)?.arrived;
         Ok(rows.into_iter().map(|c| (c.subject, c.paths)).collect())
     };
     let commit = |message: &str| {
@@ -283,6 +283,20 @@ fn commits_made_since_a_scan_are_told_from_a_change_of_branch() -> Result<()> {
     let last = scan()?;
     run(root, &["commit", "-q", "--amend", "-m", "amended"]);
     assert_eq!(since(&last)?, [one("amended", "a")]);
+
+    // The first attempt is gone, unlike what is still on another branch.
+    let undone = |old: &Snapshot| Since::read(old, &*scan()?, || false).map(|s| s.undone);
+    assert_eq!(undone(&last)?, [last.head.clone().unwrap()]);
+    assert!(undone(&side)?.is_empty());
+
+    // A rebase only moves the branch once it is done.
+    let last = scan()?;
+    let _ = git::git(root)
+        .args(["rebase", "-q", "-x", "false", "side"])
+        .output()?;
+    assert!(!scan()?.operation.is_empty());
+    assert_eq!(since(&last)?, [one("amended", "a")]);
+    assert_eq!(undone(&last)?.len(), 2);
     Ok(())
 }
 
@@ -422,7 +436,7 @@ fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> R
 
     // Commits still arrive from other worktrees.
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &branch, &|| false)?;
+    Watch::sync(&mut watch, &s, &branch, SystemTime::now(), &|| false)?;
     let feat = main.join(".git/refs/heads/feat").canonicalize()?;
     let moved = Changes::Paths([(feat, false)].into());
     assert!(watch.unwrap().relevant(&s, moved).is_some());
@@ -654,7 +668,7 @@ fn live_notifications_coalesce_writes() -> Result<()> {
     let s = git::index(root, &cmp)?;
     fs::create_dir_all(root.join("empty/nested"))?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp, &|| false)?;
+    Watch::sync(&mut watch, &s, &cmp, SystemTime::now(), &|| false)?;
     let mut watch = watch.unwrap();
     let start = std::time::Instant::now();
     for _ in 0..15 {
@@ -681,7 +695,7 @@ fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result
     };
     let s = git::index(root, &cmp)?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp, &|| false)?;
+    Watch::sync(&mut watch, &s, &cmp, SystemTime::now(), &|| false)?;
     let mut watch = watch.unwrap();
     let mut changed = |path: &str| {
         watch
@@ -698,7 +712,7 @@ fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result
         target: s.right.clone().unwrap(),
     };
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &fixed, &|| false)?;
+    Watch::sync(&mut watch, &s, &fixed, SystemTime::now(), &|| false)?;
     assert!(watch.is_none());
     Ok(())
 }
@@ -721,7 +735,7 @@ fn live_notifications_filter_detached_worktree_noise() -> Result<()> {
     let cmp = Compare::branch();
     let s = git::index(root, &cmp)?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp, &|| false)?;
+    Watch::sync(&mut watch, &s, &cmp, SystemTime::now(), &|| false)?;
     let mut watch = watch.unwrap();
     let common = root.join(git::line(root, &["rev-parse", "--git-common-dir"])?);
     let private = root.join(git::line(root, &["rev-parse", "--git-dir"])?);
@@ -908,7 +922,7 @@ fn a_moved_submodule_is_noticed_and_opens_from_the_recorded_commit() -> Result<(
     let before = git::index(root, &working)?;
     assert!(before.changes.is_empty());
     let mut watch = None;
-    Watch::sync(&mut watch, &before, &working, &|| false)?;
+    Watch::sync(&mut watch, &before, &working, SystemTime::now(), &|| false)?;
 
     fs::write(sub.join("file"), "second")?;
     commit(&sub);

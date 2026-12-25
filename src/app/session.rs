@@ -1,6 +1,6 @@
 use super::*;
 use crate::location::Place;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 // A jump survives a refresh, but a sidebar press while loading must
 // prevent the destination from taking keyboard focus back.
@@ -31,8 +31,10 @@ pub(super) struct Session {
     // The top of the worktree around a file opened on its own.
     pub worktree: Option<PathBuf>,
     pub inspection: Option<log::Inspection>,
-    // Those that came in while this was open, the latest first.
+    // Those that took changes away while this was open, the latest first.
     pub commits: Vec<crate::history::Commit>,
+    // Files that were changed at some point and are not any more.
+    pub left: HashSet<String>,
     pub tracking: checkout::Tracking,
     // Mainline ref and its actual common ancestor with the worktree.
     pub default_branch: Option<(String, String)>,
@@ -138,6 +140,7 @@ impl Session {
             worktree,
             inspection: None,
             commits: vec![],
+            left: Default::default(),
             tracking: Default::default(),
             default_branch: None,
             s: None,

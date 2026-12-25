@@ -265,16 +265,7 @@ impl App {
                 r.view.options.format = Format::Table;
                 None
             }
-            Some(Document::Text(t)) => {
-                let info = t.file_info;
-                if r.view.options.format == Format::Auto
-                    && !t.is_hex()
-                    && (info.table.is_some() || info.format == Format::Image)
-                {
-                    r.view.options.format = Format::Text;
-                }
-                Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start))
-            }
+            Some(Document::Text(t)) => Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start)),
             _ => Some(Jump::Start),
         }
         .map(Into::into);

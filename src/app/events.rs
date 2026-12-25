@@ -98,9 +98,9 @@ impl App {
                 changes,
                 tree_changed,
                 findings,
-                commits,
+                since,
             } => {
-                self.commits_arrived(&s, commits);
+                self.follow_commits(&s, since);
                 if self.session.location.preview() {
                     self.session.tracking.next = None;
                     self.session.moves = None;

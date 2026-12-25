@@ -207,6 +207,10 @@ A decoder can panic on a file that nobody has tried before. A worker runs
 such code through [caught](../src/work.rs), which turns the panic into an error
 for whatever waits, so it costs that one result.
 
+A folder is watched only after it was read. [Whoever watches it](../repo/src/watch.rs)
+passes the time that reading started, and what was written in between counts as
+a change.
+
 Keep blocking I/O off the UI thread. Only the block of a
 [delimited file](../src/table/delimited.rs) that comes into view is read in
 place, which takes less than drawing it. [Filtering](../src/table/filter.rs)
