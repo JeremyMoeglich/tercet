@@ -59,7 +59,7 @@ pub(super) fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: Counts, ink:
 impl Session {
     pub(super) fn empty_list(&self) -> (String, Option<(String, commands::Action)>) {
         use commands::Action::*;
-        let hidden = &self.list.tree.hidden;
+        let hidden = &self.list.tree().hidden;
         if hidden.count > 0 {
             let n = hidden.count;
             let file = if n == 1 { "file" } else { "files" };
@@ -91,13 +91,13 @@ impl Session {
             };
             return (title, Some((button.into(), ShowMatches)));
         }
-        let title = if self.list.tree.warning.is_some() {
+        let title = if self.list.tree().warning.is_some() {
             "Some files could not be listed"
-        } else if self.list.filter.active() {
+        } else if self.list.filter().active() {
             "No matching files"
         } else if self.disk_list() {
             "This folder is empty"
-        } else if self.list.filter.all {
+        } else if self.list.all() {
             "This snapshot is empty"
         } else if let Some(s) = &self.s {
             use crate::git::INDEX;
@@ -175,10 +175,10 @@ impl App {
     }
 
     fn filter_menu(&mut self, ui: &mut Ui) {
-        if !self.session.list.filter.all
+        if !self.session.list.all()
             && let Some(s) = &self.session.s
         {
-            let f = &mut self.session.list.filter;
+            let mut f = self.session.list.filter().clone();
             let mut changed = false;
             let mut order = self.preferences.order;
             if s.statuses.len() > 1 || f.kind.is_some() {
@@ -229,14 +229,14 @@ impl App {
             if order != self.preferences.order {
                 self.sort(order);
             } else if changed {
-                self.refilter();
+                self.refilter(|old| *old = f);
             }
             ui.separator();
         }
-        if self.session.list.tree.has_folders() {
+        if self.session.list.tree().has_folders() {
             for (open, name) in [(false, "Collapse all"), (true, "Expand all")] {
                 if ui.button(name).clicked() {
-                    self.fold(None, open);
+                    self.refold(|f| f.set_all(open));
                     ui.close();
                 }
             }
@@ -249,10 +249,10 @@ impl App {
             self.mark_listed();
             ui.close();
         }
-        if !self.session.list.tree.files.is_empty()
+        if !self.session.list.tree().files.is_empty()
             && ui
                 .button(
-                    if self.session.disk_list() && !self.session.list.filter.active() {
+                    if self.session.disk_list() && !self.session.list.filter().active() {
                         "Copy visible file paths"
                     } else {
                         "Copy listed paths"
@@ -261,7 +261,7 @@ impl App {
                 .clicked()
         {
             let mut list = String::new();
-            for p in &self.session.list.tree.files {
+            for p in &self.session.list.tree().files {
                 if !list.is_empty() {
                     list.push('\n');
                 }
@@ -275,7 +275,7 @@ impl App {
     fn filter_field(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(7.);
-            let border = if self.session.list.filter.active() {
+            let border = if self.session.list.filter().active() {
                 ACCENT
             } else {
                 BORDER
@@ -296,12 +296,17 @@ impl App {
     fn filter_input(&mut self, ui: &mut Ui) {
         let r = &self.session;
         let actions =
-            (!r.list.filter.all && r.s.is_some()) || r.current.is_some() || !r.list.rows.is_empty();
+            (!r.list.all() && r.s.is_some()) || r.current.is_some() || !r.list.rows().is_empty();
         let menu = ui
             .add_enabled_ui(actions, |ui| {
                 self.icons
-                    .button(ui, Icon::ListFilter, "", r.list.filter.restricts_changes())
-                    .on_hover_text(if r.list.filter.all {
+                    .button(
+                        ui,
+                        Icon::ListFilter,
+                        "",
+                        r.list.filter().restricts_changes(),
+                    )
+                    .on_hover_text(if r.list.all() {
                         "Organize files"
                     } else {
                         "Filter changes and organize the tree"
@@ -311,7 +316,9 @@ impl App {
         if actions {
             menu_at(&menu, 204., |ui| self.filter_menu(ui));
         }
-        let f = &mut self.session.list.filter;
+        let f = self.session.list.filter();
+        let mut query = f.query.clone();
+        let restricted = f.restricts_changes();
         let hint_text = if f.all {
             "Filter paths"
         } else if f.unreviewed {
@@ -329,9 +336,9 @@ impl App {
         };
         let id = Id::unique("filter");
         if !self.focus_filter && ui.memory(|m| m.has_focus(id)) {
-            self.tree_nav.capture(ui);
+            self.session.list.cursor.capture(ui);
         }
-        let edit = query_field(&mut f.query)
+        let edit = query_field(&mut query)
             .margin(0)
             .frame(Frame::NONE)
             .id(id)
@@ -345,8 +352,8 @@ impl App {
                 keys::TREE_FILTER,
             ))
         });
-        let text = !f.query.is_empty();
-        let clear = (text || f.restricts_changes())
+        let text = !query.is_empty();
+        let clear = (text || restricted)
             && ui
                 .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
                 .on_hover_text(if text {
@@ -356,14 +363,9 @@ impl App {
                 })
                 .clicked();
         if clear {
-            if text {
-                f.query.clear();
-            } else {
-                f.clear();
-            }
-        }
-        if clear || response.changed() {
-            self.refilter();
+            self.refilter(|f| if text { f.query.clear() } else { f.clear() });
+        } else if response.changed() {
+            self.refilter(|f| f.query = query);
         }
         self.tree_input(&response);
     }
@@ -397,7 +399,7 @@ impl App {
         let tabs = self.session.has_comparison();
         if tabs {
             for (all, name) in [(false, "Changes"), (true, full)] {
-                let tab = self.foil.tab(ui, name, self.session.list.filter.all == all);
+                let tab = self.foil.tab(ui, name, self.session.list.all() == all);
                 if all && snapshot {
                     if let Some(rev) = self.session.s.as_ref().and_then(|s| s.right.as_deref()) {
                         tab.clone().on_hover_text(format!(
@@ -416,7 +418,7 @@ impl App {
                         ui.label(change_summary(s, &self.session.stats));
                     });
                 }
-                if tab.clicked() && all != self.session.list.filter.all {
+                if tab.clicked() && all != self.session.list.all() {
                     self.show_all(all);
                 }
             }
@@ -437,8 +439,8 @@ impl App {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.);
-            if (self.busy && !self.session.disk_list()) || self.session.list.filtering {
-                let task = if self.session.list.filtering {
+            if (self.busy && !self.session.disk_list()) || self.session.list.filtering() {
+                let task = if self.session.list.filtering() {
                     "Filtering files"
                 } else {
                     "Reading changes"
@@ -461,13 +463,13 @@ impl App {
                 return;
             }
             let r = &self.session;
-            let listed = r.list.tree.files.len();
+            let listed = r.list.tree().files.len();
             let count = |variants: Vec<String>| {
                 (variants.into_iter()).find(|text| measure(ui, text) <= ui.available_width())
             };
-            if !r.list.filter.all
+            if !r.list.all()
                 && let Some(s) = &r.s
-                && (!r.marks.active.is_empty() || r.list.filter.unreviewed)
+                && (!r.marks.active.is_empty() || r.list.filter().unreviewed)
             {
                 let reviewed = r.marks.active.len();
                 let total = s.changes.len();
@@ -488,10 +490,9 @@ impl App {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
-                    self.session.list.filter.unreviewed ^= true;
-                    self.refilter();
+                    self.refilter(|f| f.unreviewed ^= true);
                 }
-            } else if listed > 0 && (!r.list.filter.all || r.list.filter.active()) {
+            } else if listed > 0 && (!r.list.all() || r.list.filter().active()) {
                 let long = if listed == 1 {
                     "1 file".into()
                 } else {
@@ -520,7 +521,7 @@ impl App {
             })
             .inner
         }
-        if !self.session.list.filter.all
+        if !self.session.list.all()
             && let Some(s) = &self.session.s
             && !s.indexed()
             && !s.partial.is_empty()
@@ -560,14 +561,14 @@ impl App {
                 return;
             }
         }
-        if !self.session.list.filter.all
+        if !self.session.list.all()
             && let Some(conflicts) = self
                 .session
                 .s
                 .as_ref()
                 .and_then(|s| s.statuses.get(&'U').copied())
         {
-            let active = self.session.list.filter.kind == Some('U');
+            let active = self.session.list.filter().kind == Some('U');
             let text = if conflicts == 1 {
                 "1 unresolved conflict".into()
             } else {
@@ -581,11 +582,10 @@ impl App {
             if note(ui, "conflicts", button, |ui| {
                 ui.label("Toggle unresolved conflicts");
             }) {
-                let f = &mut self.session.list.filter;
-                f.clear();
-                f.all = false;
-                f.kind = (!active).then_some('U');
-                self.refilter();
+                self.refilter(|f| {
+                    f.clear();
+                    f.kind = (!active).then_some('U');
+                });
             }
         }
     }
@@ -593,14 +593,14 @@ impl App {
     fn file_list(&mut self, ui: &mut Ui) {
         ui.add_space(5.);
         ui.spacing_mut().item_spacing.y = 0.;
-        if self.session.list.rows.is_empty()
-            && ((self.busy && self.session.s.is_none()) || self.session.list.filtering)
+        if self.session.list.rows().is_empty()
+            && ((self.busy && self.session.s.is_none()) || self.session.list.filtering())
         {
             ui.add_space(12.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.label(label(
-                    if self.session.list.filtering {
+                    if self.session.list.filtering() {
                         "Filtering files…"
                     } else {
                         "Loading files…"
@@ -610,11 +610,11 @@ impl App {
             });
             return;
         }
-        let all = self.session.list.filter.all;
+        let all = self.session.list.all();
         if !all && self.session.s.is_none() {
             return;
         }
-        if self.session.list.rows.is_empty() && self.session.current.is_some() {
+        if self.session.list.rows().is_empty() && self.session.current.is_some() {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
@@ -636,29 +636,14 @@ impl App {
         let salt = (
             "tree",
             self.session.location.root(),
-            self.session.list.filter.all,
-            self.session.list.filter.active(),
+            self.session.list.all(),
+            self.session.list.filter().active(),
         );
         let mut area = ScrollArea::vertical().id_salt(salt);
         let top = scroll_top(ui, salt);
-        let moved = std::mem::take(&mut self.session.list.top_moved) as f32 * ROW;
-        let reset = self.session.list.reset_scroll && !self.session.list.filtering;
-        self.session.list.reset_scroll &= !reset;
-        // New files appear at the top of a list that is there, unless the
-        // pointer is about to click one of the others.
-        let still = top > 0. || ui.rect_contains_pointer(ui.available_rect_before_wrap());
-        let mut offset = if !reset && still {
-            (top + moved).max(0.)
-        } else {
-            0.
-        };
-        if let Some(i) = self.session.list.scroll_to.take() {
-            let y = i as f32 * ROW;
-            let height = ui.available_height().max(ROW);
-            if y < offset || y + ROW > offset + height {
-                offset = (y - height * 0.4).max(0.);
-            }
-        }
+        let height = ui.available_height();
+        let still = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        let offset = self.session.list.scroll(top, height, still);
         if offset != top {
             area = area.vertical_scroll_offset(offset);
         }
@@ -666,7 +651,7 @@ impl App {
         area.auto_shrink([false, false]).show_rows(
             ui,
             ROW,
-            self.session.list.rows.len(),
+            self.session.list.rows().len(),
             |ui, range| {
                 self.session.list.top_row = range.start;
                 for i in range {
@@ -677,7 +662,7 @@ impl App {
             },
         );
         if let Some((i, action)) = selected {
-            let row = &self.session.list.rows[i];
+            let row = &self.session.list.rows()[i];
             let p = row.path.to_string();
             match action {
                 Action::History => self.file_history(p, false),
@@ -695,10 +680,10 @@ impl App {
                     self.dialog(Dialog::Content);
                 }
                 Action::OnlyFolder => self.filter_folder(&p),
-                Action::Toggle => self.fold(Some(p), false),
+                Action::Toggle => self.refold(|f| f.toggle(p)),
                 Action::Follow => self.follow_row(&p),
                 Action::Mark(on) => {
-                    let files = self.session.list.tree.files[row.files.clone()].to_vec();
+                    let files = self.session.list.tree().files[row.files.clone()].to_vec();
                     self.mark(&files, on);
                 }
             }
@@ -706,8 +691,8 @@ impl App {
     }
 
     fn tree_row(&self, ui: &mut Ui, i: usize) -> Option<Action> {
-        let row = &self.session.list.rows[i];
-        let all = self.session.list.filter.all;
+        let row = &self.session.list.rows()[i];
+        let all = self.session.list.all();
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         let hover = self.hover_rows && ui.rect_contains_pointer(r);
         let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
@@ -717,7 +702,7 @@ impl App {
             .as_ref()
             .filter(|_| !all && !row.folder)
             .and_then(|s| s.changes.get(row.path.as_ref()));
-        let files = &self.session.list.tree.files[row.files.clone()];
+        let files = &self.session.list.tree().files[row.files.clone()];
         let marks = &self.session.marks;
         let reviewed = self.session.s.as_ref().filter(|_| !all);
         let reviewed = reviewed.and_then(|s| marks.reviewed(s, files));
@@ -756,7 +741,7 @@ impl App {
             }
         }
         let muted = row.ignored && !active && !hover;
-        if self.tree_nav.row == Some(i) {
+        if self.session.list.cursor.row == Some(i) {
             paint.rect_stroke(
                 r.shrink(1.),
                 4.,
@@ -822,7 +807,7 @@ impl App {
                 };
                 self.icons.paint(paint, icon, mark.center(), 15., color);
             }
-            if (!all || self.session.list.filter.active()) && !files.is_empty() {
+            if (!all || self.session.list.filter().active()) && !files.is_empty() {
                 end = paint
                     .text(
                         pos2(end, r.center().y),
@@ -1070,8 +1055,8 @@ impl Session {
         counted: bool,
     ) -> Vec<String> {
         let mut info = Vec::new();
-        if row.folder && !self.list.filter.all {
-            let (known, counts) = self.list.tree.counts(row, &self.stats);
+        if row.folder && !self.list.all() {
+            let (known, counts) = self.list.tree().counts(row, &self.stats);
             // Files that only moved have no lines to count.
             if row.group.is_none() || counts != Counts::default() {
                 info.push(line_summary(row.files.len(), known, counts));

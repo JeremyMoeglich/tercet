@@ -387,7 +387,7 @@ impl App {
                     } else if r.marks.changed(&hit.path) {
                         ui.label(label("Changed since reviewed", ACCENT));
                     }
-                    if r.list.filter.all {
+                    if r.list.all() {
                         ui.weak("Continues through unreviewed files in Changes");
                     } else if let Some(next) = r.neighbor(false, Next::Unreviewed) {
                         ui.label(label(format!("Then open {next}"), DIM));

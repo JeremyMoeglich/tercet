@@ -56,7 +56,9 @@ impl App {
         };
         let regroup = !repeats.same_files(&r.repeats);
         let sort = self.preferences.order == tree::Order::Size && *r.stats != stats;
-        r.list.reset_scroll |= sort && first && !r.list.filter.all;
+        if sort && first && !r.list.all() {
+            r.list.start_at_top();
+        }
         r.stats = Arc::new(stats);
         r.repeats = Arc::new(repeats);
         regroup || sort
@@ -87,7 +89,7 @@ impl App {
         }
         if tree_changed {
             r.follow_gap(&s);
-            r.list.change_order = Default::default();
+            r.list.changes_outdated();
         }
         let old = r.s.as_deref();
         let reload = renamed
@@ -119,13 +121,15 @@ impl App {
             // The folder stood in for it until now.
             self.picker.growing = true;
             let r = &mut self.session;
-            r.search.disk &= r.list.filter.all || r.search.named();
+            r.search.disk &= r.list.all() || r.search.named();
         }
         self.session.s = Some(s.clone());
-        if self.session.snapshot_only() && !self.session.list.filter.all {
+        if self.session.snapshot_only() && !self.session.list.all() {
             self.show_all(true);
-        } else if tree_changed || (marks_changed && self.session.list.filter.hides_reviewed()) {
-            self.filter();
+        } else if tree_changed {
+            self.list_files();
+        } else if marks_changed {
+            self.marks_changed();
         }
         self.refresh_results(false, tree_changed, text_changed);
         // Whatever a scan opens, the reader may be waiting for another place.

@@ -254,7 +254,7 @@ impl Expansion {
 
 // Keep the reasons for missing matches with the filtered result. The UI
 // can show those files without clearing unrelated choices or the query.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Hidden {
     pub count: u32,
     pub reviewed: bool,

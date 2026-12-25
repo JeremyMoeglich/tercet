@@ -270,13 +270,15 @@ impl App {
         self.compare_to(ctx, Location::local(root, cmp), Switch::Compare);
         self.sidebar_hidden = false;
         let clear = file.as_ref().is_some_and(|v| {
-            !tree::PathFilter::new(&self.session.list.filter.query).matches(&v.hit.path, None)
+            !tree::PathFilter::new(&self.session.list.filter().query).matches(&v.hit.path, None)
         });
-        if clear {
-            self.session.list.filter.query.clear();
-        }
-        if clear || !self.session.list.filter.all {
-            self.show_all(true);
+        if clear || !self.session.list.all() {
+            self.refilter(|f| {
+                f.all = true;
+                if clear {
+                    f.query.clear();
+                }
+            });
         }
         if let Some(mut visit) = file {
             visit.hit.disk = true;
@@ -425,14 +427,13 @@ impl App {
         }
         self.focus_after_scan = None;
         self.focus_filter = false;
-        self.tree_nav = Default::default();
         self.loading = None;
         let r = &self.session;
-        if !r.list.filter.all && r.list.tree.order != self.preferences.order {
+        if !r.list.all() && r.list.tree().order != self.preferences.order {
             // It was left before the reader chose another order.
             self.sort(self.preferences.order);
-        } else if r.list.filtering && !r.disk_list() {
-            self.filter();
+        } else if r.list.filtering() && !r.disk_list() {
+            self.list_files();
         }
         if let Some(Document::Text(t)) = &self.session.doc
             && t.comparison.outdated(self.preferences.ignore_space)

@@ -46,7 +46,6 @@ use eframe::egui::{Frame, *};
 use places::Switch;
 use review::Next;
 use session::{Recent, Session};
-
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -421,7 +420,6 @@ pub struct App {
     foil: Foil,
     jobs: Jobs,
     focus_filter: bool,
-    tree_nav: file_list::TreeNav,
     sidebar_hidden: bool,
     busy: bool,
     notice: Option<(Instant, status::Notice)>,
@@ -485,7 +483,6 @@ impl App {
             frames,
             foil,
             focus_filter: false,
-            tree_nav: Default::default(),
             sidebar_hidden: false,
             busy: false,
             notice: None,
@@ -563,7 +560,7 @@ impl App {
         // Refresh the disk immediately. Even with All files open, an
         // explicit refresh should retry a failed comparison as well.
         if self.session.disk_list() {
-            self.filter();
+            self.list_files();
         }
         if self.session.disk() {
             self.load(None);
@@ -717,7 +714,7 @@ impl eframe::App for App {
         let action = edit::order(&mut raw.events, &mut self.pending_input, typing);
         if action {
             self.picker.keys.enter = false;
-            self.tree_nav.cancel_open();
+            self.session.list.cursor.cancel_open();
             if raw.events.iter().any(|e| keys::matches(e, keys::ESCAPE)) {
                 self.queued_changes = 0;
             }
@@ -813,7 +810,7 @@ impl eframe::App for App {
         self.receive(&ctx);
         self.exchange_places(&ctx);
         let queued = self.queued_changes != 0;
-        if self.session.list.filter.all && (queued || self.follows_changes()) {
+        if self.session.list.all() && (queued || self.follows_changes()) {
             self.session.prepare_changes(&ctx, self.preferences.order);
         }
         if queued && self.can_step_now() {

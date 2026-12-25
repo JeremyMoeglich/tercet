@@ -131,7 +131,7 @@ impl App {
                 self.dialog(Dialog::Places);
             }
         } else if (self.busy && !r.disk_list() && r.s.is_none())
-            || (r.list.rows.is_empty() && r.list.filtering)
+            || (r.list.rows().is_empty() && r.list.filtering())
             || self.beginning()
         {
             spinner(ui, 18.);
@@ -144,7 +144,7 @@ impl App {
                 DIM,
             ));
         } else {
-            let empty = r.list.rows.is_empty();
+            let empty = r.list.rows().is_empty();
             let (title, other) = if empty {
                 r.empty_list()
             } else {
@@ -159,12 +159,11 @@ impl App {
                 self.run(ui.ctx(), *action);
                 return;
             }
-            if empty && r.list.filter.active() {
+            if empty && r.list.filter().active() {
                 if button(ui, "Clear filters", other.is_none()).clicked() {
-                    self.session.list.filter.clear();
-                    self.refilter();
+                    self.refilter(tree::Filter::clear);
                 }
-            } else if empty && r.list.filter.all {
+            } else if empty && r.list.all() {
                 if button(ui, hint(ui, "Refresh folder", keys::REFRESH), true).clicked() {
                     self.refresh();
                 }

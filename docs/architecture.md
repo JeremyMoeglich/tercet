@@ -36,11 +36,12 @@ survive new features, with no promise of compatibility for outside callers.
    [waits briefly](../src/app/events.rs) for the result, so files that load
    quickly replace each other without an empty page in between.
 3. **Display and navigate.** [Session](../src/app/session.rs) holds the state
-   that travels together when switching comparisons. [Viewer](../src/app/viewer.rs)
-   connects that state to the active format. A viewer can move within a file.
-   [Review navigation](../src/app/review.rs) decides when to cross into an
-   archive member or another file and when to wrap. A step through text starts
-   from what the window shows, so it waits until the last one was drawn.
+   that travels together when switching comparisons. Its
+   [list of files](../src/app/file_list.rs) alone changes the filter, the folds
+   and the rows, which the sidebar draws. [Viewer](../src/app/viewer.rs)
+   connects the session to the active format. A viewer can move within a file.
+   [Review](../src/app/review.rs) marks files and decides when to cross into an
+   archive member or another file and when to wrap.
 
 ## Sharing a computer with other windows
 

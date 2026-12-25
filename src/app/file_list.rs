@@ -1,27 +1,30 @@
-//! The list of files beside the page.
+//! The list of files beside the page. The filter, the folds and the order
+//! decide what is listed. They change only here, where the rows follow.
 use super::*;
+use crate::work::Work;
 use sidebar::ROW;
 use std::collections::VecDeque;
 use tree::Order;
 
+/// The row that the arrow keys have reached from the filter field.
 #[derive(Default)]
-pub(super) struct TreeNav {
+pub(super) struct Cursor {
     pub row: Option<usize>,
     // Select this folder as soon as it is listed.
-    pub folder: Option<String>,
+    folder: Option<String>,
     // Expanding a directory can require another disk listing. Preserve the
     // order of Left/Right and vertical movement across that boundary.
     pending: VecDeque<Key>,
 }
 
-impl TreeNav {
+impl Cursor {
     pub fn cancel_open(&mut self) {
         if self.pending.back() == Some(&Key::Enter) {
             self.pending.pop_back();
         }
     }
 
-    pub fn reanchor(&mut self, ctx: &Context, old: &[tree::Row], rows: &[tree::Row]) {
+    fn reanchor(&mut self, ctx: &Context, old: &[tree::Row], rows: &[tree::Row]) {
         if let Some(folder) = self.folder.take() {
             self.row = (rows.iter()).position(|row| row.folder && *row.path == *folder);
         } else if let Some(old) = self.row.and_then(|i| old.get(i)) {
@@ -58,19 +61,22 @@ impl TreeNav {
 }
 
 pub(super) struct FileList {
-    pub filter: tree::Filter,
-    pub tree: Tree,
-    pub rows: Vec<tree::Row>,
-    // Preserve the review order while the sidebar shows disk or a snapshot.
-    pub change_order: crate::work::Work<Box<Tree>>,
-    pub expansions: [tree::Expansion; 3],
-    pub filtering: bool,
-    pub reveal: bool,
-    pub scroll_to: Option<usize>,
-    pub reset_scroll: bool,
+    filter: tree::Filter,
+    tree: Tree,
+    rows: Vec<tree::Row>,
+    // The rows for the last choice are on their way.
+    filtering: bool,
+    // The order of a review while the sidebar shows disk or a snapshot.
+    changes: Work<Box<Tree>>,
+    expansions: [tree::Expansion; 3],
+    pub cursor: Cursor,
+    // Scroll to the open file once it is listed.
+    reveal: bool,
+    scroll_to: Option<usize>,
+    reset_scroll: bool,
     // The first row in view, and how far a new listing moved it.
     pub top_row: usize,
-    pub top_moved: isize,
+    top_moved: isize,
 }
 
 impl FileList {
@@ -82,15 +88,37 @@ impl FileList {
             },
             tree: Default::default(),
             rows: vec![],
-            change_order: Default::default(),
-            expansions: Default::default(),
             filtering: false,
+            changes: Default::default(),
+            expansions: Default::default(),
+            cursor: Default::default(),
             reveal: false,
             scroll_to: None,
             reset_scroll: true,
             top_row: 0,
             top_moved: 0,
         }
+    }
+
+    pub fn filter(&self) -> &tree::Filter {
+        &self.filter
+    }
+
+    /// Whether this is every file and not only the changed ones.
+    pub fn all(&self) -> bool {
+        self.filter.all
+    }
+
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    pub fn rows(&self) -> &[tree::Row] {
+        &self.rows
+    }
+
+    pub fn filtering(&self) -> bool {
+        self.filtering
     }
 
     fn folds(&self) -> usize {
@@ -103,9 +131,111 @@ impl FileList {
         }
     }
 
+    /// The changed files in the order of a review, once that is known.
+    pub fn changes(&self) -> Option<&Tree> {
+        if self.filter.all {
+            self.changes.get().map(Box::as_ref)
+        } else {
+            Some(&self.tree)
+        }
+    }
+
+    pub fn changes_outdated(&mut self) {
+        self.changes = Default::default();
+    }
+
+    /// The next listing brings the open file into view.
+    pub fn reveal_next(&mut self) {
+        self.reveal = true;
+    }
+
+    /// Show the top of the next listing.
+    pub fn start_at_top(&mut self) {
+        self.reset_scroll = true;
+    }
+
+    pub fn suspend(&mut self, disk: bool) {
+        self.changes_outdated();
+        self.cursor = Default::default();
+        // Disk results are rebuilt from the filesystem on return.
+        if disk {
+            self.tree = Default::default();
+            self.rows = vec![];
+        }
+    }
+
+    // Everything that belonged to the previous choice of files.
+    fn start_over(&mut self) {
+        self.changes_outdated();
+        self.cursor = Default::default();
+        self.expansions[1] = Default::default();
+        self.reset_scroll = true;
+        self.reveal = !self.filter.active();
+    }
+
+    /// Whether it turned from the changed files to all of them or back.
+    pub fn refilter(
+        &mut self,
+        s: Option<&Snapshot>,
+        change: impl FnOnce(&mut tree::Filter),
+    ) -> bool {
+        let all = self.filter.all;
+        change(&mut self.filter);
+        self.start_over();
+        if self.filter.all == all {
+            return false;
+        }
+        self.rows.clear();
+        let old = std::mem::take(&mut self.tree);
+        let complete = s.is_some_and(|s| s.changes.len() == old.files.len());
+        if !all && complete && !self.filtering && !self.filter.active() {
+            self.changes = Work::Ready(Box::new(old));
+        }
+        true
+    }
+
+    pub fn receive(&mut self, ctx: &Context, tree: Tree, rows: Vec<tree::Row>) {
+        self.cursor.reanchor(ctx, &self.rows, &rows);
+        self.tree = tree;
+        self.replace_rows(rows);
+        self.filtering = false;
+    }
+
+    /// Git says so once the rows are there.
+    pub fn ignored(&mut self, paths: Vec<(usize, Arc<str>)>) {
+        for (i, path) in paths {
+            if let Some(row) = self.rows.get_mut(i)
+                && row.path == path
+            {
+                row.ignored = true;
+            }
+        }
+    }
+
+    /// Where to scroll before drawing, from where it is now. New files appear
+    /// at the top of a list that is there, unless it has to keep still.
+    pub fn scroll(&mut self, top: f32, height: f32, still: bool) -> f32 {
+        let moved = std::mem::take(&mut self.top_moved) as f32 * ROW;
+        let reset = self.reset_scroll && !self.filtering;
+        self.reset_scroll &= !reset;
+        let offset = if !reset && (top > 0. || still) {
+            (top + moved).max(0.)
+        } else {
+            0.
+        };
+        if let Some(i) = self.scroll_to.take() {
+            let y = i as f32 * ROW;
+            let height = height.max(ROW);
+            if y < offset || y + ROW > offset + height {
+                return (y - height * 0.4).max(0.);
+            }
+        }
+        offset
+    }
+
     // Files can join or leave the list at any time. What is in view stays
     // where it is, as far as it is still listed.
-    pub(super) fn replace_rows(&mut self, rows: Vec<tree::Row>) {
+    fn replace_rows(&mut self, rows: Vec<tree::Row>) {
         let place = |old: &tree::Row| {
             let same = |row: &tree::Row| row.path == old.path && row.folder == old.folder;
             rows.iter().position(same)
@@ -131,38 +261,56 @@ impl FileList {
 }
 
 impl Session {
-    pub(super) fn reveal_file(&mut self) {
-        if self.list.filtering || !std::mem::take(&mut self.list.reveal) {
-            return;
+    // Whether the open file is in the list and in view from the next frame.
+    fn reveal_listed(&mut self) -> bool {
+        let list = &mut self.list;
+        if list.filtering || !std::mem::take(&mut list.reveal) {
+            return false;
         }
-        let Some(hit) = &self.current else { return };
-        let idx = self.list.folds();
-        if self.list.tree.reveal(
-            &hit.path,
-            &mut self.list.expansions[idx],
-            self.list.filter.all,
-        ) {
-            self.list.rows = self
-                .list
-                .tree
-                .rows(&self.list.expansions[idx], self.list.filter.all);
+        let Some(hit) = &self.current else {
+            return false;
+        };
+        let folds = &mut list.expansions[list.folds()];
+        if list.tree.reveal(&hit.path, folds, list.filter.all) {
+            list.rows = list.tree.rows(folds, list.filter.all);
         }
         // A group of repeated edits stands for its files while it is folded.
-        let file = self.list.tree.position(&hit.path);
-        self.list.scroll_to = file.and_then(|i| {
-            self.list.rows.iter().position(|row| {
+        let file = list.tree.position(&hit.path);
+        list.scroll_to = file.and_then(|i| {
+            list.rows.iter().position(|row| {
                 row.files.contains(&i) && !row.open && (!row.folder || row.group.is_some())
             })
         });
+        list.scroll_to.is_some()
     }
 
-    pub(super) fn expand_disk_path(&mut self) -> bool {
+    fn expand_disk_path(&mut self) -> bool {
         self.disk_list()
             && !self.list.filter.active()
-            && self
-                .current
-                .as_ref()
+            && (self.current.as_ref())
                 .is_some_and(|hit| self.list.expansions[2].expand_to(&hit.path))
+    }
+
+    // A disk listing must never wait for Git. Only prepare the other
+    // order when the open file actually has review actions.
+    pub(super) fn prepare_changes(&mut self, ctx: &Context, order: Order) {
+        if !matches!(self.list.changes, Work::Empty) {
+            return;
+        }
+        let Some(s) = &self.s else { return };
+        let mut filter = self.list.filter.clone();
+        filter.all = false;
+        let small = s.changes.len() <= 512;
+        let s = s.clone();
+        let stats = self.stats.clone();
+        let repeats = self.repeats.clone();
+        let build =
+            move || Box::new(filter.build(&s, &Default::default(), &stats, &repeats, order));
+        self.list.changes = if small {
+            Work::Ready(build())
+        } else {
+            Work::background(ctx, move |_| build())
+        };
     }
 
     pub(super) fn tree_hit(&self, path: &str) -> Hit {
@@ -175,14 +323,15 @@ impl Session {
 
 impl App {
     pub(super) fn list_mode(&self) -> Mode {
-        if self.session.list.filter.all {
+        if self.session.list.all() {
             Mode::Current
         } else {
             Mode::Compare
         }
     }
 
-    pub(super) fn filter(&mut self) {
+    /// Ask for the rows again. The ones on screen stay until they are there.
+    pub(super) fn list_files(&mut self) {
         let r = &mut self.session;
         if let Some(files) = r.files(r.disk_list()) {
             if r.list.reveal {
@@ -208,84 +357,96 @@ impl App {
         }
     }
 
-    // The same files, in another order.
-    pub(super) fn relist(&mut self) {
-        if self.session.list.filter.all {
-            self.session.list.change_order = Default::default();
+    pub(super) fn files_listed(&mut self, ctx: &Context, tree: Tree, rows: Vec<tree::Row>) {
+        self.session.list.receive(ctx, tree, rows);
+        self.session.reveal_listed();
+        self.begin();
+        let list = &mut self.session.list;
+        list.scroll_to = list.cursor.row.or(list.scroll_to);
+    }
+
+    /// The changes are the same, but not their order or groups.
+    pub(super) fn changes_reordered(&mut self) {
+        if self.session.list.all() {
+            self.session.list.changes_outdated();
         } else {
-            self.filter();
+            self.list_files();
         }
     }
 
-    pub(super) fn refilter(&mut self) {
-        self.session.list.change_order = Default::default();
-        self.tree_nav = Default::default();
-        self.session.list.expansions[1] = Default::default();
-        self.session.list.reset_scroll = true;
-        self.session.list.reveal = !self.session.list.filter.active();
-        self.filter();
+    pub(super) fn marks_changed(&mut self) {
+        if self.session.list.filter.hides_reviewed() {
+            self.list_files();
+        }
+    }
+
+    /// List other files, from the top.
+    pub(super) fn refilter(&mut self, change: impl FnOnce(&mut tree::Filter)) {
+        let r = &mut self.session;
+        if r.list.refilter(r.s.as_deref(), change) {
+            r.leave_text();
+            // F4 follows the previous search, even if Reveal switches lists.
+            // Disk results may need rechecking once we stop watching the tree.
+            if r.search.disk && !r.disk_list() {
+                r.search.changed();
+            }
+        }
+        self.list_files();
+    }
+
+    pub(super) fn show_all(&mut self, all: bool) {
+        self.refilter(|f| f.all = all);
+    }
+
+    pub(super) fn filter_folder(&mut self, path: &str) {
+        self.refilter(|f| f.query = format!("./{path}/"));
     }
 
     pub(super) fn sort(&mut self, order: Order) {
         self.preferences.order = order;
-        self.refilter();
+        self.session.list.start_over();
+        self.list_files();
         // The largest changes are at the top, wherever the open file is.
         self.session.list.reveal &= order != Order::Size;
     }
 
-    pub(super) fn filter_folder(&mut self, path: &str) {
-        self.session.list.filter.query = format!("./{path}/");
-        self.refilter();
+    pub(super) fn refold(&mut self, change: impl FnOnce(&mut tree::Expansion)) {
+        let disk = self.session.disk_list();
+        let list = &mut self.session.list;
+        let folds = &mut list.expansions[list.folds()];
+        change(folds);
+        if list.filtering || disk {
+            self.list_files();
+        } else {
+            list.rows = list.tree.rows(folds, list.filter.all);
+        }
     }
 
-    pub(super) fn show_all(&mut self, all: bool) {
+    /// Scroll to the open file as soon as it is listed. False if it isn't yet.
+    pub(super) fn reveal_file(&mut self) -> bool {
         let r = &mut self.session;
-        r.leave_text();
-        // A pasted folder link or Reveal may have changed the query before
-        // switching tabs. Only reuse a complete, unfiltered Changes order.
-        let reuse = all
-            && !r.list.filter.all
-            && !r.list.filtering
-            && !r.list.filter.active()
-            && r.s
-                .as_ref()
-                .is_some_and(|s| s.changes.len() == r.list.tree.files.len());
-        let old = std::mem::take(&mut r.list.tree);
-        r.list.filter.all = all;
-        r.list.rows.clear();
-        // F4 follows the previous search, even if Reveal switches lists.
-        // Disk results may need rechecking once we stop watching the tree.
-        if r.search.disk && !r.disk_list() {
-            r.search.changed();
+        r.list.reveal = true;
+        if r.expand_disk_path() {
+            self.list_files();
+            return false;
         }
-        self.refilter();
-        if reuse {
-            self.session.list.change_order = crate::work::Work::Ready(Box::new(old));
-        }
+        r.reveal_listed()
     }
 
     pub(super) fn reveal_current(&mut self) {
         self.sidebar_hidden = false;
-        let r = &mut self.session;
-        r.list.reveal = true;
-        if !r.list.filtering {
-            r.reveal_file();
-            if r.list.scroll_to.is_some() {
-                return;
-            }
+        if self.reveal_file() {
+            return;
         }
         // Unchanged paths live only in the full list and deletions only
         // in Changes. Clear filters in the list that needs to reveal it.
-        let all = r
-            .change()
-            .is_none_or(|c| r.list.filter.all && c.kind != 'D');
-        if r.list.filter.all != all {
-            r.list.filter.all = all;
-            r.list.filter.clear();
-            self.show_all(all);
-        } else if r.list.filter.active() || r.expand_disk_path() {
-            r.list.filter.clear();
-            self.refilter();
+        let r = &self.session;
+        let all = r.change().is_none_or(|c| r.list.all() && c.kind != 'D');
+        if r.list.all() != all || r.list.filter.active() {
+            self.refilter(|f| {
+                f.all = all;
+                f.clear();
+            });
         }
     }
 
@@ -294,44 +455,29 @@ impl App {
         self.sidebar_hidden = false;
         let r = &mut self.session;
         r.leave_text();
-        r.list.filter.query.clear();
         r.list.expansions[2].expand_to(&format!("{path}/"));
-        self.show_all(true);
+        self.refilter(|f| {
+            f.all = true;
+            f.query.clear();
+        });
         self.session.list.reveal = false;
-        self.tree_nav.folder = Some(path.to_owned());
+        self.session.list.cursor.folder = Some(path.to_owned());
         self.focus_filter = true;
-    }
-
-    pub(super) fn fold(&mut self, path: Option<String>, open: bool) {
-        let r = &mut self.session;
-        let disk = r.disk_list();
-        let idx = r.list.folds();
-        let folds = &mut r.list.expansions[idx];
-        if let Some(path) = path {
-            folds.toggle(path);
-        } else {
-            folds.set_all(open);
-        }
-        if r.list.filtering || disk {
-            self.filter();
-        } else {
-            r.list.rows = r.list.tree.rows(folds, r.list.filter.all);
-        }
     }
 
     pub(super) fn tree_input(&mut self, field: &Response) {
         if !field.has_focus() || field.clicked() {
-            self.tree_nav = Default::default();
+            self.session.list.cursor = Default::default();
             return;
         }
         while !self.session.list.filtering
-            && let Some(key) = self.tree_nav.pending.pop_front()
+            && let Some(key) = self.session.list.cursor.pending.pop_front()
         {
             let rows = &self.session.list.rows;
             let Some(last) = rows.len().checked_sub(1) else {
                 continue;
             };
-            let current = self.tree_nav.row.filter(|i| *i <= last);
+            let current = self.session.list.cursor.row.filter(|i| *i <= last);
             let i = match current {
                 Some(i) => i,
                 None if key == Key::Enter => rows.iter().position(|r| !r.folder).unwrap_or(0),
@@ -357,7 +503,7 @@ impl App {
                 Key::Enter if !row.folder => {
                     field.surrender_focus();
                     self.open(self.session.tree_hit(&row.path), self.list_mode());
-                    self.tree_nav = Default::default();
+                    self.session.list.cursor = Default::default();
                     return;
                 }
                 _ if row.link.is_some() => {
@@ -366,12 +512,76 @@ impl App {
                     return;
                 }
                 _ => {
-                    self.fold(Some(row.path.to_string()), false);
+                    let path = row.path.to_string();
+                    self.refold(|f| f.toggle(path));
                     i
                 }
             };
-            self.tree_nav.row = Some(next);
+            self.session.list.cursor.row = Some(next);
             self.session.list.scroll_to = Some(next);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receive(list: &mut FileList, files: &[&str], order: Order) {
+        let mut s = Snapshot::default();
+        let mut stats = Stats::default();
+        for (i, path) in files.iter().enumerate() {
+            let path = format!("{path}.rs");
+            s.changes.insert(path.clone(), Default::default());
+            let minus = files.len() - i;
+            stats.insert(path, crate::git::Counts { plus: 0, minus });
+        }
+        let none = Default::default();
+        let tree = (list.filter).build(&s, &none, &stats, &Default::default(), order);
+        let rows = tree.rows(&list.expansions[0], false);
+        list.receive(&Context::default(), tree, rows);
+    }
+
+    #[test]
+    fn rows_in_view_stay_while_files_come_go_and_grow() {
+        let mut list = FileList::new(false);
+        receive(&mut list, &["b", "c", "d", "e", "f"], Order::Size);
+        assert_eq!(list.scroll(ROW, 100., true), 0.);
+        list.top_row = 1;
+        // The first row in view leaves for the top, before anything is drawn.
+        receive(&mut list, &["c", "b", "d", "e", "f"], Order::Size);
+        assert_eq!(list.top_row, 1);
+        receive(&mut list, &["f", "c", "b", "d", "e"], Order::Size);
+        receive(&mut list, &["f", "c", "b", "d", "e"], Order::Size);
+        assert_eq!(list.top_row, 2);
+        assert_eq!(list.scroll(ROW, 100., true), 2. * ROW);
+        // Another choice of files starts at the top once it is there.
+        list.refilter(None, |f| f.query = "f".into());
+        list.filtering = true;
+        assert_eq!(list.scroll(2. * ROW, 100., true), 2. * ROW);
+        receive(&mut list, &["f"], Order::Size);
+        assert_eq!(list.scroll(2. * ROW, 100., true), 0.);
+    }
+
+    #[test]
+    fn only_a_complete_list_of_changes_is_kept_beside_all_files() {
+        let mut s = Snapshot::default();
+        for path in ["a", "b"] {
+            s.changes.insert(format!("{path}.rs"), Default::default());
+        }
+        for (listed, query, kept) in [
+            (&["a", "b"][..], "", true),
+            (&["a"], "", false),
+            (&["a", "b"], "a", false),
+        ] {
+            let mut list = FileList::new(false);
+            receive(&mut list, listed, Order::Folders);
+            let turned = list.refilter(Some(&s), |f| {
+                f.all = true;
+                f.query = query.into();
+            });
+            assert!(turned && list.rows().is_empty());
+            assert_eq!(list.changes().is_some(), kept);
         }
     }
 }

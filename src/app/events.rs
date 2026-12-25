@@ -82,7 +82,7 @@ impl App {
                 let paths = r.disk_list() && changes.structural();
                 self.refresh_results(true, paths, r.search.disk);
                 if paths {
-                    self.filter();
+                    self.list_files();
                 }
                 if self.session.disk() {
                     self.sources_changed(changes);
@@ -91,29 +91,13 @@ impl App {
                     self.load(None);
                 }
             }
-            Event::Ignored(paths) => {
-                for (i, path) in paths {
-                    if let Some(row) = self.session.list.rows.get_mut(i)
-                        && row.path == path
-                    {
-                        row.ignored = true;
-                    }
-                }
-            }
+            Event::Ignored(paths) => self.session.list.ignored(paths),
             Event::Filtered(tree, rows) => {
                 if !self.session.location.scanned() && (tree.warning.is_none() || !rows.is_empty())
                 {
                     self.activate_place();
                 }
-                self.tree_nav.reanchor(ctx, &self.session.list.rows, &rows);
-                self.session.list.tree = tree;
-                self.session.list.replace_rows(rows);
-                self.session.list.filtering = false;
-                self.session.reveal_file();
-                self.begin();
-                if let Some(cursor) = self.tree_nav.row {
-                    self.session.list.scroll_to = Some(cursor);
-                }
+                self.files_listed(ctx, tree, rows);
             }
             Event::Snapshot {
                 snapshot: s,
@@ -131,7 +115,7 @@ impl App {
             }
             Event::Compared(findings) => {
                 if self.compared(findings) {
-                    self.relist();
+                    self.changes_reordered();
                 }
                 self.begin();
             }
@@ -143,8 +127,8 @@ impl App {
                 }
             }
             Event::Marks(check) => {
-                if self.session.marks.checked(check) && self.session.list.filter.hides_reviewed() {
-                    self.filter();
+                if self.session.marks.checked(check) {
+                    self.marks_changed();
                 }
                 self.begin();
             }
@@ -154,7 +138,7 @@ impl App {
             Event::Done(issue) => {
                 if matches!(issue, Some((crate::jobs::Issue::Program, _)))
                     && self.session.s.is_none()
-                    && !self.session.list.filter.all
+                    && !self.session.list.all()
                     && self.session.comparison().is_some_and(Compare::live)
                 {
                     self.show_all(true);

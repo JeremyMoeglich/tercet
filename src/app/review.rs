@@ -47,22 +47,14 @@ impl Session {
     /// Whether every change a filter lists is reviewed. None without a
     /// filter, or if nothing can be marked.
     pub(super) fn listed_reviewed(&self) -> Option<bool> {
-        let listed = self.list.filter.active() && !self.list.filter.all && !self.list.filtering;
+        let listed = self.list.filter().active() && !self.list.all() && !self.list.filtering();
         let s = self.s.as_ref().filter(|_| listed)?;
-        self.marks.reviewed(s, &self.list.tree.files)
-    }
-
-    fn change_tree(&self) -> Option<&Tree> {
-        if self.list.filter.all {
-            self.list.change_order.get().map(Box::as_ref)
-        } else {
-            Some(&self.list.tree)
-        }
+        self.marks.reviewed(s, &self.list.tree().files)
     }
 
     // The files listed with the open one because they repeat its edit.
     fn repeated(&self) -> Option<(&Group, &[Arc<str>])> {
-        self.change_tree()?.repeated(&self.current.as_ref()?.path)
+        self.list.changes()?.repeated(&self.current.as_ref()?.path)
     }
 
     pub(super) fn unreviewed_repeats(&self) -> usize {
@@ -72,35 +64,11 @@ impl Session {
     }
 
     pub(super) fn filtering_changes(&self) -> bool {
-        if self.list.filter.all {
-            self.list.change_order.get().is_none()
-                && self.s.as_ref().is_some_and(|s| !s.changes.is_empty())
+        if self.list.all() {
+            self.list.changes().is_none() && self.s.as_ref().is_some_and(|s| !s.changes.is_empty())
         } else {
-            self.list.filtering
+            self.list.filtering()
         }
-    }
-
-    // A disk listing must never wait for Git. Only prepare the other
-    // order when the open file actually has review actions.
-    pub(super) fn prepare_changes(&mut self, ctx: &Context, order: Order) {
-        use crate::work::Work;
-        if !matches!(self.list.change_order, Work::Empty) {
-            return;
-        }
-        let Some(s) = &self.s else { return };
-        let mut filter = self.list.filter.clone();
-        filter.all = false;
-        let small = s.changes.len() <= 512;
-        let s = s.clone();
-        let stats = self.stats.clone();
-        let repeats = self.repeats.clone();
-        let build =
-            move || Box::new(filter.build(&s, &Default::default(), &stats, &repeats, order));
-        self.list.change_order = if small {
-            Work::Ready(build())
-        } else {
-            Work::background(ctx, move |_| build())
-        };
     }
 
     pub(super) fn follow_gap(&mut self, next: &Snapshot) {
@@ -111,7 +79,8 @@ impl Session {
             }
         } else if self.route == Route::File && self.change().is_some() {
             let index = self
-                .change_tree()
+                .list
+                .changes()
                 .into_iter()
                 .flat_map(|t| &t.files)
                 .take_while(|p| p.as_ref() != hit.path)
@@ -137,12 +106,12 @@ impl Session {
     pub(super) fn neighbor(&self, back: bool, next: Next) -> Option<String> {
         let listed = next == Next::Listed;
         let tree = if listed {
-            &self.list.tree
+            self.list.tree()
         } else {
-            self.change_tree()?
+            self.list.changes()?
         };
         let gap = match self.route {
-            Route::Gap(at) if !listed || !self.list.filter.all => Some(at),
+            Route::Gap(at) if !listed || !self.list.all() => Some(at),
             _ => None,
         };
         let current = self.current.as_ref().map(|h| h.path.as_str());
@@ -186,13 +155,13 @@ impl App {
     pub(super) fn beginning(&self) -> bool {
         let r = &self.session;
         let unsorted = !r.counted && self.preferences.order == Order::Size;
-        !r.list.filter.all && r.s.is_some() && (r.list.filtering || r.marks.checking() || unsorted)
+        !r.list.all() && r.s.is_some() && (r.list.filtering() || r.marks.checking() || unsorted)
     }
 
     // A review begins at the top of the list, or where it was left.
     pub(super) fn begin(&mut self) {
         let r = &self.session;
-        if r.current.is_some() || r.list.filter.all || self.beginning() {
+        if r.current.is_some() || r.list.all() || self.beginning() {
             return;
         }
         let first = r.neighbor(false, Next::Unreviewed);
@@ -219,7 +188,7 @@ impl App {
 
     pub(super) fn mark_listed(&mut self) {
         if let Some(done) = self.session.listed_reviewed() {
-            let files = self.session.list.tree.files.clone();
+            let files = self.session.list.tree().files.clone();
             self.mark(&files, !done);
         }
     }
@@ -249,9 +218,7 @@ impl App {
         if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
             self.jobs.check_marks(s.clone(), check);
         }
-        if r.list.filter.hides_reviewed() {
-            self.filter();
-        }
+        self.marks_changed();
     }
 
     fn advance(&mut self, ctx: &Context) {
@@ -449,21 +416,14 @@ impl App {
 }
 
 #[test]
-fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
+fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() {
     let mut r = Session::new(Location::worktree("shop".into()));
-    r.list.filter.all = false;
+    r.list.refilter(None, |f| f.all = false);
     let mut s = Snapshot::default();
-    let mut stats = crate::git::Stats::default();
-    for (path, plus) in [
-        ("a.rs", 3),
-        ("b.rs", 9),
-        ("c.rs", 0),
-        ("d.rs", 5),
-        ("e.rs", 2),
-        ("f.rs", 1),
-    ] {
+    let mut stats = Stats::default();
+    for (path, plus) in [("a.rs", 3), ("b.rs", 9), ("c.rs", 0), ("d.rs", 5)] {
         // Renamed with its lines in another order.
-        let renamed = path == "e.rs";
+        let renamed = path == "d.rs";
         let change = crate::git::Change {
             kind: if renamed { 'R' } else { 'A' },
             similarity: renamed.then_some(100),
@@ -472,31 +432,15 @@ fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
         s.changes.insert(path.into(), change);
         stats.insert(path.into(), Counts { plus, minus: 0 });
     }
-    let s = Arc::new(s);
-    r.s = Some(s.clone());
-    let list = |r: &mut Session, stats: &crate::git::Stats| {
-        let reviewed = &r.marks.active;
-        r.list.tree = (r.list.filter).build(&s, reviewed, stats, &r.repeats, Order::Size);
-        r.stats = Arc::new(stats.clone());
-        r.list
-            .replace_rows(r.list.tree.rows(&r.list.expansions[0], false));
-    };
-    list(&mut r, &stats);
+    let none = Default::default();
+    let tree = (r.list.filter()).build(&s, &none, &stats, &r.repeats, Order::Size);
+    r.list.receive(&Context::default(), tree, vec![]);
+    r.stats = Arc::new(stats);
+    r.s = Some(Arc::new(s));
     let mut read = vec![];
     while let Some(path) = r.neighbor(false, Next::Unreviewed) {
         r.marks.active.insert(path.clone());
         read.push(path);
     }
-    assert_eq!(read, ["b.rs", "d.rs", "a.rs", "e.rs", "f.rs", "c.rs"]);
-
-    // The first row in view leaves for the top, before anything is drawn.
-    (r.list.reset_scroll, r.list.top_row) = (false, 1);
-    stats.get_mut("d.rs").unwrap().plus = 20;
-    list(&mut r, &stats);
-    list(&mut r, &stats);
-    assert_eq!((r.list.top_moved, r.list.top_row), (0, 1));
-    stats.get_mut("f.rs").unwrap().plus = 30;
-    list(&mut r, &stats);
-    list(&mut r, &stats);
-    assert_eq!((r.list.top_moved, r.list.top_row), (1, 2));
+    assert_eq!(read, ["b.rs", "d.rs", "a.rs", "c.rs"]);
 }

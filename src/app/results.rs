@@ -200,7 +200,7 @@ impl Session {
 
     // The words of a name are looked up everywhere.
     pub(super) fn search_filtered(&self) -> bool {
-        !self.search.named() && !self.list.filter.query.trim().is_empty()
+        !self.search.named() && !self.list.filter().query.trim().is_empty()
     }
 
     fn turn_to_search(&mut self, named: bool) {
@@ -484,7 +484,7 @@ impl App {
             saved.list.hits.clear();
         }
         // The dialog can close before the places of its results arrive.
-        let stale = saved.outdated(&r.list.filter) || !saved.placed;
+        let stale = saved.outdated(r.list.filter()) || !saved.placed;
         let list = &mut saved.list;
         if let Some(text) = seed {
             if text != list.query || base != saved.base {
@@ -505,7 +505,7 @@ impl App {
             saved.options.word = find.word;
             saved.base = base;
         } else if list.hits.is_empty() {
-            saved.base = !r.list.filter.all && base;
+            saved.base = !r.list.all() && base;
         }
         if list.hits.is_empty() {
             self.search_after(Duration::ZERO);
@@ -518,7 +518,7 @@ impl App {
         let r = &mut self.session;
         // The words of a name are looked up everywhere.
         let (query, paths) = match r.search.origin {
-            Origin::Search => (&r.search.list.query, r.list.filter.query.clone()),
+            Origin::Search => (&r.search.list.query, r.list.filter().query.clone()),
             _ => (&r.search.symbol, String::new()),
         };
         let query = query.clone();
@@ -609,7 +609,7 @@ impl App {
                 .take(20)
                 .map(|v| v.hit.path.clone())
                 .collect();
-            let changes = !self.session.list.filter.all;
+            let changes = !self.session.list.all();
             Query::Paths(query, changes, recent, self.disk_paths(disk))
         } else {
             if query.is_empty() && !self.session.search.named() {
@@ -890,7 +890,7 @@ impl App {
             } else {
                 Dialog::Content
             });
-        } else if self.session.search.outdated(&self.session.list.filter) {
+        } else if self.session.search.outdated(self.session.list.filter()) {
             self.look_up(Lookup::Step(step));
             self.update_step();
         } else {

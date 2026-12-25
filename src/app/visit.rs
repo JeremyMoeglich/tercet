@@ -28,7 +28,7 @@ impl History {
             location: session.location.clone(),
             inspection: session.inspection.clone(),
             current,
-            all: session.list.filter.all,
+            all: session.list.all(),
             files: std::mem::take(&mut self.files),
         });
         self.trim();
@@ -172,7 +172,7 @@ impl Session {
         }
         self.view.selection = None;
         self.pending = None;
-        self.list.reveal = true;
+        self.list.reveal_next();
         true
     }
 
@@ -346,7 +346,7 @@ impl App {
                 self.change_mode(mode);
             } else if shown == mode
                 || self.session.only().is_some()
-                || (self.session.list.filter.all && shown == Mode::Compare && mode == Mode::Current)
+                || (self.session.list.all() && shown == Mode::Compare && mode == Mode::Current)
             {
                 self.interrupt();
             } else if let Some(previous) = previous {
@@ -505,12 +505,7 @@ impl App {
         }
         self.session.bookmark = visit.bookmark;
         self.session.archive = visit.archive;
-        self.session.list.reveal = true;
-        if self.session.expand_disk_path() {
-            self.filter();
-        } else {
-            self.session.reveal_file();
-        }
+        self.reveal_file();
         let r = &mut self.session;
         r.view.zoom = Default::default();
         r.view.updates.clear();
@@ -601,7 +596,7 @@ impl App {
     }
 
     fn restore_comparison(&mut self, all: bool, file: Option<Visit>) {
-        if self.session.list.filter.all != all {
+        if self.session.list.all() != all {
             self.show_all(all);
         }
         if let Some(visit) = file

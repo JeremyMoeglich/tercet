@@ -50,7 +50,7 @@ impl App {
         let r = &self.session;
         let (issue, detail) = match &r.issue {
             Some((cause, detail)) => (cause, detail),
-            None if let Some(detail) = &r.list.tree.warning => (&Issue::Folder, detail),
+            None if let Some(detail) = &r.list.tree().warning => (&Issue::Folder, detail),
             None => (&Issue::Watch, r.disk_warning.as_ref()?),
         };
         let title = if r.s.is_some() {
