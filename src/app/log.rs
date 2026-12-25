@@ -305,7 +305,11 @@ impl Session {
         };
         ui.set_max_width(MESSAGE);
         ui.strong(&commit.subject);
-        ui.weak(format!("{}    ·    {}", commit.author, commit.date.full));
+        let id = crate::git::ref_label(&commit.id);
+        ui.weak(format!(
+            "{id}    ·    {}    ·    {}",
+            commit.author, commit.date.full
+        ));
         let message = commit.message();
         let end = message.match_indices('\n').nth(LINES);
         if !message.is_empty() {
@@ -627,33 +631,33 @@ impl App {
         let original = self.recent.iter().find(|r| r.location == i.original);
         let view = original.map_or(i.original.comparison(), Session::comparison);
         let destination = match (i.original.remote(), view) {
-            (Some(remote), _) => remote.label(),
+            (Some(remote), _) => remote.label().into(),
             (_, Some(c)) if compact && c.live() && crate::git::branch_ref(&c.base) => {
-                "Branch changes".into()
+                "Branch changes".to_owned().into()
             }
-            (_, Some(c)) if i.original.one_commit().is_none() => c.label(),
-            _ => self.subjects.label(&i.original),
+            (_, Some(c)) if i.original.one_commit().is_none() => c.label().into(),
+            _ => self.subjects.name(&i.original),
         };
-        let title = fit(
-            ui,
-            &destination,
-            (ui.available_width() - 255.).clamp(74., 210.),
-        );
+        let room = (ui.available_width() - 255.).clamp(74., 210.);
+        let title = fit(ui, &destination.text, room);
+        let title = (&*title, destination.note(ui, room));
         let back = self
             .icons
-            .button(ui, Icon::ArrowLeft, &title, false)
+            .button(ui, Icon::ArrowLeft, title, false)
             .on_hover_ui(|ui| {
                 ui.label(i.return_to());
-                ui.label(self.subjects.label(&i.original));
+                ui.label(self.subjects.name(&i.original).to_string());
                 ui.weak(i.original.address().as_ref());
             })
             .clicked();
+        let name = self.subjects.name(&self.session.location);
+        let room = ui.available_width() - Icons::around_title(ui);
         let button = self
             .icons
             .dropdown(
                 ui,
                 Icon::GitCommitHorizontal,
-                &self.subjects.label(&self.session.location),
+                (&*name.text, name.note(ui, room)),
                 matches!(self.dialog, Some(Dialog::Revisions(_))),
             )
             .on_hover_ui(|ui| self.session.about_commit(ui));

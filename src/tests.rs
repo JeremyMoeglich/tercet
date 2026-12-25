@@ -2298,6 +2298,25 @@ fn a_removed_line_leads_to_the_next_line_of_the_new_version() {
 }
 
 #[test]
+fn the_reader_is_at_a_caret_in_view_or_else_at_the_top_of_the_window() {
+    use crate::{selection::Selection, view::HEIGHT, wrap::Flow};
+    use eframe::egui::vec2;
+    let t = Text::new("", &"line\n".repeat(60), "txt");
+    let (flow, scroll) = (Flow::default(), vec2(0., 20.5 * HEIGHT));
+    for (caret, line) in [(None, 20), (Some(25), 25), (Some(5), 20)] {
+        let at = caret.and_then(|row| flow.caret_anchor(scroll, 10. * HEIGHT, row, 1, 0));
+        let view = crate::view::View {
+            anchor: flow.anchor(scroll),
+            reading: at.unwrap_or_else(|| flow.center_anchor(scroll, 10. * HEIGHT, &t.unified)),
+            selection: caret.map(|row| Selection::caret(0, None, (row, 0))),
+            focus: caret,
+            ..Default::default()
+        };
+        assert_eq!(view.here(&t), Some((1, line)));
+    }
+}
+
+#[test]
 fn two_folders_can_be_searched_and_patched_like_revisions() -> Result<()> {
     use search::{Area, Options};
     let dir = tempfile::tempdir()?;

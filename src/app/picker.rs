@@ -245,7 +245,7 @@ impl Picker {
                 return (
                     format!(
                         "Start after the split at {}   ·   {}",
-                        &at.oid[..8],
+                        crate::git::ref_label(&at.oid),
                         at.title()
                     ),
                     BLUE,
@@ -422,7 +422,7 @@ impl List<'_> {
             p.text(
                 pos2(right, y),
                 Align2::RIGHT_CENTER,
-                &row.oid[..8],
+                crate::git::ref_label(&row.oid),
                 FontId::monospace(12.),
                 dim,
             );

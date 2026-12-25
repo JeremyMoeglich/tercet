@@ -39,13 +39,13 @@ impl Symbol {
     }
 }
 
-/// The symbol that a line declares, or else the innermost one around it.
+/// The symbol that starts on a line, or else the innermost one around it. One
+/// that ends where it starts is nothing to be in.
 pub fn around(symbols: &[Symbol], line: usize) -> Option<usize> {
     let first = symbols.partition_point(|s| s.line < line);
     let next = symbols.partition_point(|s| s.line <= line);
-    let known = |s: &Symbol| !s.within.is_empty();
-    let here = symbols[first..next].iter().position(known);
-    let holds = |s: &Symbol| known(s) && s.end >= line;
+    let holds = |s: &Symbol| !s.within.is_empty() && s.end > s.line && s.end >= line;
+    let here = symbols[first..next].iter().position(holds);
     here.map(|i| first + i)
         .or_else(|| symbols[..first].iter().rposition(holds))
 }
@@ -271,7 +271,8 @@ mod tests {
     let source = Source::parse(Language("Rust"), text).unwrap();
     let symbols = read(&source);
     let within = |line| around(&symbols, line).map(|i| symbols[i].within.as_str());
-    assert_eq!(within(2), Some("S::go"));
+    assert_eq!(within(0), Some("S"));
+    assert_eq!(within(2), Some("S"));
     assert_eq!(within(3), Some("S"));
     assert_eq!(within(8), Some("tests"));
     assert_eq!(within(9), None);

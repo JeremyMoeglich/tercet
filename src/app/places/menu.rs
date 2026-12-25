@@ -336,7 +336,12 @@ impl App {
                         .chain(self.recent.iter())
                         .find(|r| s.matches(r))
                 });
-                Row::new(s, tree, session, self.subjects.label(&s.location))
+                Row::new(
+                    s,
+                    tree,
+                    session,
+                    self.subjects.name(&s.location).to_string(),
+                )
             })
             .filter(|row| row.matches(&words))
             .collect();
@@ -499,7 +504,7 @@ impl App {
                         "{}    {}\n{}\n{address}",
                         item.name,
                         item.target,
-                        self.subjects.label(&entry.location)
+                        self.subjects.name(&entry.location)
                     ));
                 }
                 let action = |offset, icon, title| {

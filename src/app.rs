@@ -43,7 +43,7 @@ use crate::{
     words::Words,
 };
 use eframe::egui::{Frame, *};
-use places::Switch;
+use places::{Name, Switch};
 use review::Next;
 use session::{Recent, Session};
 use std::{

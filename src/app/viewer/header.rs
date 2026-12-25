@@ -449,7 +449,7 @@ impl App {
                 .add(Button::new(subject).frame_when_inactive(false))
                 .on_hover_ui(|ui| {
                     ui.label("Show this change in its commit");
-                    ui.weak(&commit.subject);
+                    ui.weak(Name::commit(&commit.subject, &commit.id).to_string());
                 })
                 .clicked()
                 .then_some(Committed);

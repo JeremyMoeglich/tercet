@@ -336,10 +336,13 @@ impl App {
         let pr = self.session.pull_request();
         let current = !self.session.tracking.outdated(&self.session.location);
         let commit = self.session.s.as_ref().and_then(|s| s.commit.as_ref());
-        let target = commit.map_or_else(|| remote.label(), |c| c.subject.clone());
+        let target = commit.map_or_else(
+            || remote.label().into(),
+            |c| Name::commit(&c.subject, &c.id),
+        );
         let room = ui.available_width() - 70.;
         let name = if let Some(pr) = pr {
-            let title = format!("{target}  {}", pr.title);
+            let title = format!("{}  {}", target.text, pr.title);
             // Whether it landed matters more than all of a long title.
             let state = match pr.state {
                 State::Open => String::new(),
@@ -352,8 +355,9 @@ impl App {
                 fit(ui, &title, room - measure(ui, &state)) + &state
             }
         } else {
-            fit(ui, &target, room)
+            fit(ui, &target.text, room)
         };
+        let title = (&*name, target.note(ui, room));
         let icon = if matches!(remote.target, Target::Review(_)) {
             Icon::GitPullRequest
         } else {
@@ -361,7 +365,7 @@ impl App {
         };
         let browse = self
             .icons
-            .dropdown(ui, icon, &name, self.dialog == Some(Dialog::Server))
+            .dropdown(ui, icon, title, self.dialog == Some(Dialog::Server))
             .on_hover_ui(|ui| {
                 if let Some(pr) = pr {
                     ui.strong(&pr.title);

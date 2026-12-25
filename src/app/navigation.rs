@@ -116,16 +116,14 @@ impl App {
         let cmp = self.session.comparison();
         let commit = self.session.s.as_ref().and_then(|s| s.commit.as_ref());
         let comparison = match (cmp, commit) {
-            (_, Some(commit)) if !hosted => commit.subject.clone(),
-            (Some(cmp), _) if !hosted => cmp.label(),
-            _ => String::new(),
+            (_, Some(commit)) if !hosted => Name::commit(&commit.subject, &commit.id),
+            (Some(cmp), _) if !hosted => cmp.label().into(),
+            _ => String::new().into(),
         };
         let name = location.name();
-        let comparison_width = measure(ui, &comparison);
+        let comparison_width = measure(ui, &comparison.text);
         let room = ui.available_width();
-        // Icon, chevron and their spacing share room with the two labels.
-        let spacing = ui.spacing();
-        let dropdown = 46. + 2. * spacing.button_padding.x + spacing.item_spacing.x;
+        let dropdown = Icons::around_title(ui);
         let branch = self.session.worktree_label();
         let labels = room - 2. * dropdown;
         let width = if self.session.inspection.is_some() {
@@ -222,9 +220,9 @@ impl App {
         };
         let space = ui.available_width() - dropdown;
         let title = if commit.is_some() {
-            comparison.clone()
+            comparison.text.clone()
         } else if comparison_width <= space || cmp.snapshot_only() || cmp.automatic() {
-            fit(ui, &comparison, space)
+            fit(ui, &comparison.text, space)
         } else if crate::git::branch_ref(&cmp.target) && crate::git::branch_ref(&cmp.base) {
             fit_pair(
                 ui,
@@ -233,7 +231,7 @@ impl App {
                 crate::git::ref_label(&cmp.base),
                 space,
             )
-        } else if let Some(layer) = comparison.strip_suffix(" changes") {
+        } else if let Some(layer) = comparison.text.strip_suffix(" changes") {
             fit(ui, layer, space)
         } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
             fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
@@ -258,14 +256,14 @@ impl App {
                 } else {
                     Icon::GitCompare
                 },
-                &title,
+                (&*title, comparison.note(ui, space)),
                 popup,
             )
             .on_hover_ui(|ui| {
                 if commit.is_some() {
                     return self.session.about_commit(ui);
                 }
-                ui.label(&comparison);
+                ui.label(&comparison.text);
                 self.session.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Choose start", keys::BASE));
                 ui.label(hint(ui, "Choose end", keys::TARGET));
@@ -390,13 +388,18 @@ impl App {
         let mut separate = false;
         for (i, view) in self.places.saved(&self.session).iter().enumerate() {
             let current = view.same_view(location);
-            let title = match view.remote() {
+            let name = match view.remote() {
                 Some(_) if current => continue,
-                Some(remote) => format!("Back to {} · {}", remote.project.name(), remote.label()),
-                None => self.subjects.label(view),
+                Some(remote) => {
+                    format!("Back to {} · {}", remote.project.name(), remote.label()).into()
+                }
+                None => self.subjects.name(view),
             };
-            let button = Button::new(fit(ui, &title, 326.)).selected(current);
-            if ui.add(button).on_hover_text(title).clicked() {
+            let room = 326. - measure(ui, &name.id);
+            let button = Button::new(fit(ui, &name.text, room))
+                .shortcut_text(&*name.id)
+                .selected(current);
+            if ui.add(button).on_hover_text(name.to_string()).clicked() {
                 picked = Some(Saved(i));
             }
             separate = true;

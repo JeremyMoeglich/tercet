@@ -116,6 +116,10 @@ impl Session {
                 position = (view.reading, Some(view.reading.row));
             }
         }
+        let within = (hit.line.filter(|_| pending.is_none()))
+            .and_then(|line| self.symbol_around(usize::from(!hit.base), line))
+            .map(|symbol| symbol.within.clone())
+            .unwrap_or_default();
         Some(Visit {
             hit,
             route: self.route,
@@ -123,10 +127,7 @@ impl Session {
             context,
             bookmark: self.bookmark.clone(),
             archive: self.archive.clone(),
-            within: (self.within())
-                .filter(|_| pending.is_none())
-                .map(|(_, symbol)| symbol.within.clone())
-                .unwrap_or_default(),
+            within,
             viewport: matches!(pending, None | Some(Jump::Restore { .. })).then_some(position),
             mode: self.file_mode,
             split: view.split,
@@ -669,7 +670,7 @@ impl App {
             if let Some(v) = visits.back() {
                 ui.label(label(v.archive.location(v, r.s.as_deref()), FG));
             } else if let Some(c) = comparison {
-                ui.label(self.subjects.label(&c.location));
+                ui.label(self.subjects.name(&c.location).to_string());
             } else if let Some(i) = &self.session.inspection {
                 ui.label(i.return_to());
             }
@@ -680,8 +681,9 @@ impl App {
             button.context_menu(|ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 24.).min(450.));
                 if let Some(c) = comparison {
-                    let title = self.subjects.label(&c.location);
-                    if ui.add(Button::new(title).truncate()).clicked() {
+                    let name = self.subjects.name(&c.location);
+                    let button = Button::new(name.text).truncate().shortcut_text(name.id);
+                    if ui.add(button).clicked() {
                         steps = Some(visits.len() + 1);
                         ui.close();
                     }

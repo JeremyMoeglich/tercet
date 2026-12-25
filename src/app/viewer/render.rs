@@ -225,7 +225,7 @@ impl App {
             self.hover_rows = false;
         }
         let names = self.session.project().is_some();
-        let was = self.session.view.reading_position(t).map(|p| (p.0, p.1));
+        let was = self.session.view.here(t);
         let action = self.session.view.show(
             ui,
             t,
@@ -251,8 +251,8 @@ impl App {
             },
             &mut self.preferences,
         );
-        // The header above names the place that was read before.
-        if was != self.session.view.reading_position(t).map(|p| (p.0, p.1)) {
+        // The header above names the place from before this frame.
+        if was != self.session.view.here(t) {
             ui.ctx().request_repaint();
         }
         if let Some(action) = action {

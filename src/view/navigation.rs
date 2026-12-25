@@ -33,12 +33,34 @@ impl View {
         self.nearest(text, row, side, if pane == side { column } else { 0 })
     }
 
-    // The same for the caret if it is in view, or else the middle of the screen.
-    pub fn reading_on(&self, t: &Arc<Text>, side: usize) -> Option<(usize, usize)> {
-        let reading = self.capture_reading(t)?;
-        let at = reading.point;
+    /// The version and line of the caret or change that is in view, or else of
+    /// the top of the window, as with a heading that sticks there.
+    pub fn here(&self, t: &Text) -> Option<(usize, usize)> {
+        let (t, at) = self.spot(t);
+        let row = self.rows(t).get(at.row)?;
+        let line = |side| Some((side, t.source_position(side, row.line(side)?, 0).0));
+        line(at.side).or_else(|| line(1 - at.side))
+    }
+
+    /// The nearest place to that in one version.
+    pub fn here_on(&self, t: &Text, side: usize) -> Option<(usize, usize)> {
+        let (t, at) = self.spot(t);
         let column = if at.side == side { at.column } else { 0 };
-        self.nearest(&reading.text, at.row, side, column)
+        self.nearest(t, at.row, side, column)
+    }
+
+    fn spot<'a>(&'a self, t: &'a Text) -> (&'a Text, crate::wrap::Anchor) {
+        let point = match self.selection {
+            Some(s) => Some((s.head_page, s.head.0)),
+            None => self.focus.map(|row| (t.page, row)),
+        };
+        // What is out of view isn't read either.
+        let pages = self.paging.neighbors.iter().flatten().map(|t| &**t);
+        let read = std::iter::once(t)
+            .chain(pages)
+            .find(|t| t.page == self.reading_page);
+        read.filter(|t| point == Some((t.page, self.reading.row)))
+            .map_or((t, self.anchor), |t| (t, self.reading))
     }
 
     fn nearest(&self, t: &Text, row: usize, side: usize, column: usize) -> Option<(usize, usize)> {

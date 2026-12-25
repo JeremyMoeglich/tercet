@@ -38,10 +38,16 @@ impl Session {
         let Some(Document::Text(t)) = self.doc.as_ref() else {
             return None;
         };
+        let (side, line) = self.view.here(t)?;
+        Some((side, self.symbol_around(side, line)?))
+    }
+
+    pub(super) fn symbol_around(&self, side: usize, line: usize) -> Option<&Symbol> {
+        let Some(Document::Text(t)) = self.doc.as_ref() else {
+            return None;
+        };
         let language = self.view.options.language_of(t.file_info);
-        let (side, line, _) = self.view.reading_position(t)?;
-        let symbol = self.view.symbols.around(language, side, line)?;
-        Some((side, symbol))
+        self.view.symbols.around(language, side, line)
     }
 
     /// Whether the caret is on the name that this symbol declares.
@@ -172,7 +178,7 @@ impl App {
         let r = &self.session;
         let here = match &r.doc {
             Some(Document::Markdown(page)) => Some(page.heading_here()),
-            Some(Document::Text(t)) => (r.view.reading_on(t, usize::from(!self.picker.base)))
+            Some(Document::Text(t)) => (r.view.here_on(t, usize::from(!self.picker.base)))
                 .map(|(line, column)| self.picker.outline.at(line, column)),
             _ => None,
         };

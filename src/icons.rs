@@ -1,7 +1,7 @@
 use crate::{
     document::media::Texture,
     git::Change,
-    theme::{ACCENT, FG, beside, label, measure},
+    theme::{ACCENT, DIM, FG, beside, label, measure},
 };
 use anyhow::Context as _;
 use eframe::{egui::*, egui_wgpu::RenderState};
@@ -239,7 +239,13 @@ impl Icons {
         beside(&response, r).show(|ui| ui.label(title));
         response.clicked()
     }
-    pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
+    pub fn button<'a>(
+        &self,
+        ui: &mut Ui,
+        icon: Icon,
+        title: impl Into<Title<'a>>,
+        active: bool,
+    ) -> Response {
         let color = if active { ACCENT } else { FG };
         let image = self.image(icon, color);
         Self::control(ui, named(image, title, color), active)
@@ -258,12 +264,24 @@ impl Icons {
         Self::control(ui, Button::new(content).gap(0.), false)
     }
 
-    pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
+    pub fn dropdown<'a>(
+        &self,
+        ui: &mut Ui,
+        icon: Icon,
+        title: impl Into<Title<'a>>,
+        active: bool,
+    ) -> Response {
         let color = if active { ACCENT } else { FG };
         let btn = named(self.image(icon, color), title, color)
             .truncate()
             .right_text(self.image(Icon::ChevronDown, color));
         Self::control(ui, btn, active)
+    }
+
+    /// What a dropdown needs beside its title.
+    pub fn around_title(ui: &Ui) -> f32 {
+        let spacing = ui.spacing();
+        46. + 2. * spacing.button_padding.x + spacing.item_spacing.x
     }
 
     fn control(ui: &mut Ui, btn: Button<'_>, active: bool) -> Response {
@@ -276,12 +294,30 @@ impl Icons {
     }
 }
 
+/// The name on a button, and what follows it in dim text.
+pub struct Title<'a>(&'a str, &'a str);
+
+impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for Title<'a> {
+    fn from(text: &'a T) -> Self {
+        Self(text.as_ref(), "")
+    }
+}
+
+impl<'a> From<(&'a str, &'a str)> for Title<'a> {
+    fn from((text, note): (&'a str, &'a str)) -> Self {
+        Self(text, note)
+    }
+}
+
 // Where nothing is left of a name, the icon says as much alone.
-fn named<'a>(image: Image<'a>, title: &str, color: Color32) -> Button<'a> {
-    if matches!(title, "" | "…") {
+fn named<'a, 'b>(image: Image<'a>, title: impl Into<Title<'b>>, color: Color32) -> Button<'a> {
+    let Title(text, note) = title.into();
+    if matches!(text, "" | "…") {
         Button::new(image)
+    } else if note.is_empty() {
+        Button::new((image, label(text, color)))
     } else {
-        Button::new((image, label(title, color)))
+        Button::new((image, label(text, color), label(format!(" {note}"), DIM)))
     }
 }
 

@@ -29,9 +29,47 @@ impl Subjects {
         self.0.extend(subjects);
     }
 
-    pub fn label(&self, view: &Location) -> String {
-        let subject = view.one_commit().and_then(|id| self.0.get(id));
-        subject.cloned().unwrap_or_else(|| view.label())
+    pub fn name(&self, view: &Location) -> Name {
+        let commit = view.one_commit();
+        let commit = commit.and_then(|id| Some(Name::commit(self.0.get(id)?, id)));
+        commit.unwrap_or_else(|| view.label().into())
+    }
+}
+
+/// What a view is called. Commits can share a subject, so the start of the ID
+/// comes with it.
+pub(super) struct Name {
+    pub text: String,
+    pub id: String,
+}
+
+impl Name {
+    pub fn commit(subject: &str, id: &str) -> Self {
+        Self {
+            text: subject.into(),
+            id: crate::git::ref_label(id).into(),
+        }
+    }
+
+    /// The ID, if a button with this much room can hold it after all of the
+    /// subject.
+    pub fn note(&self, ui: &Ui, room: f32) -> &str {
+        let all = measure(ui, &self.text) + 2. * ui.spacing().icon_spacing + measure(ui, &self.id);
+        if all <= room { &self.id } else { "" }
+    }
+}
+
+impl From<String> for Name {
+    fn from(text: String) -> Self {
+        let id = String::new();
+        Self { text, id }
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let gap = if self.id.is_empty() { "" } else { "   " };
+        write!(f, "{}{gap}{}", self.text, self.id)
     }
 }
 
