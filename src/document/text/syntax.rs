@@ -52,6 +52,8 @@ struct Draft {
 struct Source {
     rows: Vec<Option<usize>>,
     blocks: Blocks,
+    // Every row of that text has its colors.
+    finished: bool,
 }
 
 fn blocks(rows: usize) -> Blocks {
@@ -75,6 +77,21 @@ fn state(blocks: &Blocks, n: usize) -> Option<&Arc<Highlighter>> {
 fn save(blocks: &Blocks, n: usize, lexer: &Arc<Highlighter>) {
     let block = blocks[n / STEP].get_or_init(Arc::default);
     let _ = block.state.set((n % STEP, lexer.clone()));
+}
+
+// The colors of a line for what it was edited into.
+fn stretch(spans: &Spans, old: &str, new: &str) -> Spans {
+    let same = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let delta = new.len() as isize - old.len() as isize;
+    let mut spans = spans.clone();
+    for (end, _) in spans.iter_mut().filter(|(end, _)| *end >= same) {
+        *end = new.floor_char_boundary(end.saturating_add_signed(delta).max(same));
+    }
+    spans
 }
 
 impl Text {
@@ -109,7 +126,13 @@ impl Text {
                 rows[0][a] = Some(b);
             }
         }
-        let draft = Some(rows.map(|rows| Draft::new(rows, sides[1].clone())));
+        let draft = Some(rows.map(|rows| {
+            Draft::new(Source {
+                rows,
+                blocks: sides[1].clone(),
+                finished: false,
+            })
+        }));
         *self.styles.write().unwrap() = Some(Arc::new(Styles {
             language,
             sides,
@@ -138,58 +161,27 @@ impl Text {
         *self.styles.get_mut().unwrap() = Some(styles.into());
     }
 
+    fn raw(&self) -> [Vec<&str>; 2] {
+        self.lines
+            .each_ref()
+            .map(|lines| lines.iter().map(|l| l.raw.as_str()).collect())
+    }
+
     /// Keep the colors of this text in the one it turns into, before the
     /// old lines are gone. Autosave doesn't change the base.
     pub(super) fn edited_styles(&self, data: &str) -> Option<Arc<Styles>> {
         let styles = self.styles.read().unwrap().clone()?;
-        let lines = &self.lines[1];
-        let mut raw: Vec<_> = data
+        let [base, before] = self.raw();
+        let mut after: Vec<_> = data
             .split_inclusive('\n')
             .map(|s| split_ending(s).0)
             .collect();
         // Include the empty insertion row at EOF, just like allow_input.
         if data.is_empty() || data.ends_with('\n') {
-            raw.push("");
+            after.push("");
         }
-        let first = lines
-            .iter()
-            .zip(&raw)
-            .take_while(|(a, b)| a.raw == **b)
-            .count();
-        let same = lines[first..]
-            .iter()
-            .rev()
-            .zip(raw[first..].iter().rev())
-            .take_while(|(a, b)| a.raw == **b)
-            .count();
-        let end = raw.len() - same;
-        let moved = |n| (n >= end).then(|| n + lines.len() - raw.len());
-        let next = styles.carry([
-            (0..self.lines[0].len()).map(Some).collect(),
-            (0..raw.len())
-                .map(|n| if n < first { Some(n) } else { moved(n) })
-                .collect(),
-        ]);
-        // Let the token under the caret grow or shrink with the edit.
-        if first < end
-            && let Some(old) = lines.get(first)
-            && let Some(spans) = styles.get(1, first)
-            && let Some(draft) = &next.draft
-        {
-            let (old, raw) = (&old.raw, raw[first]);
-            let same = old
-                .bytes()
-                .zip(raw.bytes())
-                .take_while(|(a, b)| a == b)
-                .count();
-            let delta = raw.len() as isize - old.len() as isize;
-            let mut spans = spans.clone();
-            for (end, _) in spans.iter_mut().filter(|(end, _)| *end >= same) {
-                *end = raw.floor_char_boundary(end.saturating_add_signed(delta).max(same));
-            }
-            store(&draft[1].guess, first, spans);
-        }
-        Some(Arc::new(next))
+        let edits = [vec![], crate::diff::changes(&before, &after)];
+        Some(Arc::new(styles.carry(self, [base, after], &edits)))
     }
 
     /// Keep the colors of a file that another program just wrote.
@@ -197,29 +189,10 @@ impl Text {
         let Some(styles) = old.styles.read().unwrap().clone() else {
             return;
         };
-        let rows = [0, 1].map(|side| {
-            let (before, after) = (&old.lines[side], &self.lines[side]);
-            let mut edits = edits[side].iter().peekable();
-            let mut from = 0;
-            (0..after.len())
-                .map(|n| {
-                    while let Some(edit) = edits.next_if(|e| e.after.end as usize <= n) {
-                        from = edit.before.end as usize + n - edit.after.end as usize;
-                    }
-                    if edits.peek().is_some_and(|e| e.after.start as usize <= n) {
-                        return None;
-                    }
-                    from += 1;
-                    // The alignment ignores indentation.
-                    before.get(from - 1).filter(|l| l.raw == after[n].raw)?;
-                    Some(from - 1)
-                })
-                .collect()
-        });
         self.styles
             .write()
             .unwrap()
-            .get_or_insert_with(|| Arc::new(styles.carry(rows)));
+            .get_or_insert_with(|| Arc::new(styles.carry(old, self.raw(), edits)));
     }
 
     // Only the syntax worker writes spans. Readers can finish a frame with
@@ -254,16 +227,20 @@ impl Text {
 }
 
 impl Draft {
-    fn new(rows: Vec<Option<usize>>, from: Blocks) -> Self {
+    fn new(source: Source) -> Self {
         Self {
-            guess: blocks(rows.len()),
+            guess: blocks(source.rows.len()),
             wanted: AtomicUsize::new(usize::MAX),
-            source: Source { rows, blocks: from },
+            source,
         }
     }
 }
 
 impl Source {
+    fn spans(&self, n: usize) -> Option<&Spans> {
+        spans(&self.blocks, self.rows[n]?)
+    }
+
     // Once the lexer is in the state it had before the same row, what
     // follows has the same colors until the next edit. The lexer can only
     // go on from a checkpoint, so stop at the last one.
@@ -296,27 +273,56 @@ impl Source {
 }
 
 impl Styles {
-    fn carry(&self, rows: [Vec<Option<usize>>; 2]) -> Self {
-        let sides = rows.each_ref().map(|rows| blocks(rows.len()));
-        let [left, right] = rows;
-        let draft = [(0, left), (1, right)].map(|(side, rows)| {
-            let draft = Draft::new(rows, self.sides[side].clone());
-            // Another edit can arrive before the worker is done.
-            if self.draft.is_some() {
-                for (n, from) in draft.source.rows.iter().enumerate() {
-                    if let Some(from) = *from
-                        && spans(&self.sides[side], from).is_none()
-                        && let Some(spans) = self.get(side, from)
-                    {
-                        store(&draft.guess, n, spans.clone());
-                    }
+    fn carry(&self, old: &Text, new: [Vec<&str>; 2], edits: &[Vec<Hunk>; 2]) -> Self {
+        let draft = [0, 1].map(|side| {
+            let (before, after, edits) = (&old.lines[side], &new[side], &edits[side]);
+            // Another edit can arrive before the worker is done with the
+            // last one. Go on from the same finished version then, so only
+            // the lines edited since are lexed again.
+            let earlier = self.draft.as_ref().map(|draft| &draft[side].source);
+            let finished = earlier.filter(|source| source.finished);
+            let mut draft = Draft::new(Source {
+                rows: vec![None; after.len()],
+                blocks: finished.map_or(&self.sides[side], |s| &s.blocks).clone(),
+                finished: self.complete() || finished.is_some(),
+            });
+            let mut next = edits.iter().peekable();
+            let mut from = 0;
+            for (n, raw) in after.iter().enumerate() {
+                while let Some(edit) = next.next_if(|e| e.after.end as usize <= n) {
+                    from = edit.before.end as usize + n - edit.after.end as usize;
+                }
+                if next.peek().is_some_and(|e| e.after.start as usize <= n) {
+                    continue;
+                }
+                from += 1;
+                // The alignment can ignore indentation.
+                if before.get(from - 1).is_none_or(|l| l.raw != *raw) {
+                    continue;
+                }
+                let source = &mut draft.source;
+                source.rows[n] = finished.map_or(Some(from - 1), |s| s.rows[from - 1]);
+                if source.spans(n).is_none()
+                    && let Some(spans) = self.get(side, from - 1)
+                {
+                    store(&draft.guess, n, spans.clone());
+                }
+            }
+            // Let the token under the caret grow or shrink with the edit.
+            for edit in edits.iter().filter(|e| !e.after.is_empty()) {
+                let (from, to) = (edit.before.start as usize, edit.after.start as usize);
+                if !edit.before.is_empty()
+                    && let Some(spans) = self.get(side, from)
+                {
+                    let spans = stretch(spans, &before[from].raw, after[to]);
+                    store(&draft.guess, to, spans);
                 }
             }
             draft
         });
         Self {
             language: self.language,
-            sides,
+            sides: new.map(|rows| blocks(rows.len())),
             draft: Some(draft),
             patience: None,
         }
@@ -325,10 +331,7 @@ impl Styles {
     pub fn get(&self, side: usize, n: usize) -> Option<&Spans> {
         spans(&self.sides[side], n).or_else(|| {
             let draft = &self.draft.as_ref()?[side];
-            let source = &draft.source;
-            source.rows[n]
-                .and_then(|from| spans(&source.blocks, from))
-                .or_else(|| spans(&draft.guess, n))
+            draft.source.spans(n).or_else(|| spans(&draft.guess, n))
         })
     }
 
@@ -551,7 +554,9 @@ mod tests {
             for text in [typed, loaded] {
                 let before = text.styles(RUST).unwrap();
                 let last = text.lines[1].len() - 2;
-                assert!(before.get(1, last).is_some_and(|s| !s.is_empty()));
+                for row in [last / 2, last] {
+                    assert!(before.get(1, row).is_some_and(|s| !s.is_empty()));
+                }
                 text.colorize(RUST, || false, || {});
                 assert_exact(&text);
             }
@@ -571,11 +576,19 @@ mod tests {
     }
 
     #[test]
-    fn a_new_line_only_colors_its_surroundings_again() {
+    fn edits_only_color_their_surroundings_again() {
         let base = code(0..2000);
-        let text = Arc::new(colored(&base, &base));
-        let data = base.replacen('\n', "\n\n", 40);
-        let text = text.edited(&data, Mode::Compare, false, 1);
+        let mut text = Arc::new(colored(&base, &base));
+        let mut data = base.clone();
+        // The next key can arrive before the last one has its colors.
+        for i in 0..40 {
+            data.insert(
+                data.find("f9()").unwrap(),
+                if i % 8 == 0 { '\n' } else { 'x' },
+            );
+            text = Arc::new(text.edited(&data, Mode::Compare, false, i));
+            text.colorize(RUST, || true, || {});
+        }
         let steps = Cell::new(0);
         text.colorize(
             RUST,

@@ -7,7 +7,7 @@ use crate::{
     view::View,
 };
 use anyhow::Result;
-use imara_diff::{Hunk, InternedInput};
+use imara_diff::Hunk;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -192,7 +192,9 @@ impl View {
         crate::document::set_lines(&mut disk.lines[1], fresh);
         disk.allow_input(Mode::Current); // include the same final insertion row
         let lines = &disk.lines[1];
-        self.mark_updates(old, lines, &edits(old, lines));
+        let edits = edits(old, lines);
+        self.mark_updates(old, lines, &edits);
+        self.follow_folds(&edits, lines.len());
         lines.len()
     }
 
@@ -239,6 +241,11 @@ impl View {
                 );
             }
         }
+    }
+
+    fn follow_folds(&mut self, edits: &[Hunk], len: usize) {
+        self.layouts
+            .follow(|line| Some(Remap::mapped(edits, line, len)?.0));
     }
 
     pub fn track(&mut self, after: &Text, map: &Remap) {
@@ -302,8 +309,7 @@ impl View {
             self.anchor.row = self.anchor.row.min(new.len().saturating_sub(1));
             self.anchor.restore();
         }
-        self.layouts
-            .follow(|line| Some(Remap::mapped(&map.edits[1], line, after.lines[1].len())?.0));
+        self.follow_folds(&map.edits[1], after.lines[1].len());
         let selection = self.selection.and_then(|mut s| {
             if s.head_page != before.page || s.anchor_page != before.page {
                 // Select All refers to the source, independent of the page.
@@ -390,13 +396,8 @@ fn remap_column(a: &str, b: &str, col: usize) -> usize {
 }
 
 pub(crate) fn edits(a: &[Line], b: &[Line]) -> Vec<Hunk> {
-    if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.raw == b.raw) {
-        return vec![];
-    }
-    let mut input = InternedInput::default();
-    input.update_before(a.iter().map(|l| l.raw.trim()));
-    input.update_after(b.iter().map(|l| l.raw.trim()));
-    crate::diff::compute(&input).hunks().collect()
+    let [a, b] = [a, b].map(|lines| lines.iter().map(|l| l.raw.trim()).collect::<Vec<_>>());
+    crate::diff::changes(&a, &b)
 }
 
 impl Remap {

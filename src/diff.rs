@@ -5,7 +5,7 @@ use crate::{
     selection::columns,
 };
 use imara_diff::{Algorithm, Diff, Hunk, InternedInput, Token};
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, hash::Hash, ops::Range};
 
 // Histogram gives good anchors in source code but repeatedly scans the
 // remaining text when small edits alternate with short common runs. Count
@@ -39,6 +39,26 @@ pub fn compute<T>(input: &InternedInput<T>) -> Diff {
     Diff::compute(algorithm(input), input)
 }
 
+// Where two versions of a list differ. Only what lies between the first and
+// the last difference takes time, which is next to nothing while typing.
+pub fn changes<T: Copy + Default + Eq + Hash>(mut old: &[T], mut new: &[T]) -> Vec<Hunk> {
+    let first = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    (old, new) = (&old[first..], &new[first..]);
+    let ends = old.iter().rev().zip(new.iter().rev());
+    let same = ends.take_while(|(a, b)| a == b).count();
+    let mut input = InternedInput::default();
+    input.update_before(old[..old.len() - same].iter().copied());
+    input.update_after(new[..new.len() - same].iter().copied());
+    let moved = |r: Range<u32>| r.start + first as u32..r.end + first as u32;
+    compute(&input)
+        .hunks()
+        .map(|h| Hunk {
+            before: moved(h.before),
+            after: moved(h.after),
+        })
+        .collect()
+}
+
 // Whether most lines end in CRLF, unless there are no line endings.
 fn crlf(data: &[u8]) -> Option<bool> {
     let lines = data.iter().filter(|&&b| b == b'\n').count();
@@ -59,7 +79,7 @@ impl Comparison {
     // when an unterminated last line consists entirely of whitespace.
     pub fn diff(self, old: &[u8], new: &[u8]) -> Diff {
         type Token<'a> = Cow<'a, [u8]>;
-        fn lines<T: AsRef<[u8]> + Eq + std::hash::Hash>(input: &InternedInput<T>) -> Diff {
+        fn lines<T: AsRef<[u8]> + Eq + Hash>(input: &InternedInput<T>) -> Diff {
             let mut diff = compute(input);
             diff.postprocess_lines(input);
             diff
