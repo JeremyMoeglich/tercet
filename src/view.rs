@@ -595,7 +595,7 @@ impl View {
                     });
                     let known = mark == Mark::Known;
                     // Its words were compared with a line that stayed here.
-                    let moved = link.is_some_and(|(l, n)| !l.edited_at(n));
+                    let moved = link.is_some_and(|(l, n)| l.moved_at(n));
                     let fill = match mark {
                         Mark::Same => (n.is_none() && row.changed).then_some(PANEL),
                         Mark::Known => Some(KNOWN),
@@ -755,8 +755,7 @@ impl View {
                                 ));
                             } else if hover {
                                 response.clone().on_hover_text_at_pointer(format!(
-                                    "{} {}\nGo to line {}",
-                                    link.verb(),
+                                    "{}\nGo to line {}",
                                     link.label(),
                                     link.destination(number) + 1
                                 ));

@@ -1,6 +1,8 @@
 // Git pairs files. Independently pair distinctive runs of lines, within a file
 // or across those identities. Index both whole sides, including the parts that
 // stayed put: a retained copy makes an anchor ambiguous and must not imply a move.
+// What didn't move can still be a copy, which takes many identical lines.
+use crate::language::Purpose;
 use imara_diff::{Diff, InternedInput};
 use std::{
     collections::HashMap,
@@ -9,9 +11,19 @@ use std::{
     sync::Arc,
 };
 
+mod copies;
+
 pub type Links = HashMap<String, Vec<Link>>;
 // Each line that isn't blank, with its counterpart unless it was edited.
 type Counterparts = Vec<(u32, Option<u32>)>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Move,
+    /// Only the code around it changed how far it is indented.
+    InPlace,
+    /// It is new, and the same as other code that is still there.
+    Copy,
+}
 #[derive(Clone, Debug)]
 pub struct Link {
     pub side: usize,
@@ -22,11 +34,15 @@ pub struct Link {
     pub reindented: bool,
     /// Both ends are in the same file.
     pub within: bool,
-    /// Only the code around it changed how far it is indented.
-    pub in_place: bool,
+    pub kind: Kind,
     rows: Arc<[(u32, Option<u32>)]>,
 }
 impl Link {
+    /// Whether the line was there before, somewhere else.
+    pub fn moved_at(&self, line: usize) -> bool {
+        self.kind != Kind::Copy && !self.edited_at(line)
+    }
+
     // Blank lines are deliberately absent from the correspondence.
     pub fn edited_at(&self, line: usize) -> bool {
         self.edited
@@ -36,8 +52,45 @@ impl Link {
                 .is_ok_and(|i| self.rows[i].1.is_none())
     }
 
-    pub fn direction(&self) -> &'static str {
-        if self.side == 0 { "to" } else { "from" }
+    /// Where the other end is.
+    pub fn relation(&self) -> &'static str {
+        match (self.kind, self.side) {
+            (Kind::Move, 0) => "Moved to",
+            (Kind::Move, _) => "Moved from",
+            (Kind::InPlace, 0) => "Reindented to",
+            (Kind::InPlace, _) => "Reindented from",
+            (Kind::Copy, _) => "Same as",
+        }
+    }
+
+    /// Whether the other end is in the old version.
+    pub fn base(&self) -> bool {
+        self.side == 1 && self.kind != Kind::Copy
+    }
+
+    /// Goes along with an edit of the new version of its file, given where that
+    /// put each line. False if it took away an end of the link.
+    pub fn follow(&mut self, to: impl Fn(usize) -> Option<usize>) -> bool {
+        let line = |new: bool, line: u32| match new {
+            true => to(line as usize).map(|n| n as u32),
+            false => Some(line),
+        };
+        let range = |new: bool, r: &Range<usize>| match new {
+            true => Some(to(r.start)?..to(r.end - 1)? + 1).filter(|r| !r.is_empty()),
+            false => Some(r.clone()),
+        };
+        let (here, there) = (self.side == 1, self.within && !self.base());
+        let ends = (range(here, &self.here), range(there, &self.there));
+        let (Some(a), Some(b)) = ends else {
+            return false;
+        };
+        (self.here, self.there) = (a, b);
+        let rows = self.rows.iter();
+        let rows = rows.filter_map(|r| Some((line(here, r.0)?, r.1.and_then(|n| line(there, n)))));
+        let mut rows: Vec<_> = rows.collect();
+        rows.sort_unstable();
+        self.rows = rows.into();
+        true
     }
 
     pub fn destination(&self, line: usize) -> usize {
@@ -57,20 +110,17 @@ impl Link {
             &format!("{}:", self.path)
         };
         format!(
-            "L{}–{}   {}   {file}{}–{}{}",
+            "L{}–{}   {} {file}{}–{}{}",
             self.here.start + 1,
             self.here.end,
-            self.direction(),
+            self.relation(),
             self.there.start + 1,
             self.there.end,
             self.notes()
         )
     }
-    pub fn verb(&self) -> &'static str {
-        if self.in_place { "Reindented" } else { "Moved" }
-    }
     pub fn notes(&self) -> &'static str {
-        match (self.reindented && !self.in_place, self.edited) {
+        match (self.reindented && self.kind == Kind::Move, self.edited) {
             (true, true) => " · reindented · edited",
             (true, false) => " · reindented",
             (false, true) => " · edited",
@@ -79,11 +129,15 @@ impl Link {
     }
 }
 
-/// The moves to name for a whole file. One within it is named once, by where it went.
+/// What to name for a whole file. Two places within it that lead to each other
+/// are named once, going by where moved code went.
 pub fn listed(links: &[Link]) -> impl Iterator<Item = &Link> {
-    links
-        .iter()
-        .filter(|l| !l.within || l.side == 0 && !l.in_place)
+    links.iter().filter(|l| {
+        let end = (usize::from(!l.base()), l.there.start);
+        let back = |o: &Link| o.within && l.here.contains(&o.there.start);
+        let named = l.within && end < (l.side, l.here.start);
+        l.kind != Kind::InPlace && !(named && at(links, end.0, end.1).is_some_and(back))
+    })
 }
 
 pub fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
@@ -97,6 +151,7 @@ pub fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
 pub struct File<'a> {
     key: &'a str,
     path: [&'a str; 2],
+    code: bool,
     lines: [Vec<Line>; 2],
 }
 
@@ -127,7 +182,12 @@ impl<'a> File<'a> {
                 }
             }
         }
-        Self { key, path, lines }
+        Self {
+            key,
+            path,
+            code: Purpose::of(key) == Purpose::Code,
+            lines,
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -142,9 +202,12 @@ struct Line {
     weight: u16,
     // The change it belongs to, unless it stayed the same.
     hunk: Option<usize>,
+    // Whether it counts towards a copy.
+    statement: bool,
 }
 
 fn lines(text: &str, hash: &RandomState, limit: usize) -> Vec<Line> {
+    let mut comment = false;
     let lines = text.lines().enumerate();
     lines
         .map(|(i, line)| (i, line.len() - line.trim_start().len(), line.trim()))
@@ -152,16 +215,17 @@ fn lines(text: &str, hash: &RandomState, limit: usize) -> Vec<Line> {
         .take(limit + 1)
         .map(|(i, indent, line)| {
             let words = line.chars().filter(|c| c.is_alphanumeric());
+            let text = words.take(3).count() == 3;
+            comment |= line.starts_with("/*");
+            let statement = text && !comment && copies::statement(line);
+            comment &= !line.contains("*/");
             Line {
                 indent: indent as u32,
                 hash: hash.hash_one(line),
                 number: i as u32,
-                weight: if words.take(3).count() == 3 {
-                    line.len().min(80) as u16
-                } else {
-                    0
-                },
+                weight: if text { line.len().min(80) as u16 } else { 0 },
                 hunk: None,
+                statement,
             }
         })
         .collect()
@@ -398,10 +462,14 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
                     edited,
                     reindented,
                     within,
-                    in_place,
+                    kind: if in_place { Kind::InPlace } else { Kind::Move },
                     rows: map.into(),
                 });
         }
+    }
+    for (file, link) in copies::find(files, &used) {
+        let key = files[file].key.to_owned();
+        result.entry(key).or_default().push(link);
     }
     result
         .into_iter()

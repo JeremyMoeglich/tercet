@@ -1,12 +1,12 @@
 //! Compare the contents of all changed files: how much each one changed, code
-//! that moved between or within them and edits that many of them repeat. Read
-//! each file once for all of it.
+//! that moved or was copied between or within them and edits that many of them
+//! repeat. Read each file once for all of it.
 use crate::{
     document::Comparison,
     format,
     git::{COMPARED, Change, Counts, Snapshot, Stats},
     marks,
-    moves::{self, Link},
+    moves::{self, Kind, Link},
     pages::Versions,
     repeats::{self, Repeated, Repeats},
 };
@@ -43,7 +43,7 @@ pub type Overlaps = HashMap<String, Arc<Overlap>>;
 /// Where the lines of one changed file come from, as far as that is known.
 #[derive(Clone, Default)]
 pub struct Overlap {
-    pub moves: Vec<Link>,
+    pub links: Vec<Link>,
     // Those on each side to which nothing happened but a repeated edit.
     repeated: [Vec<u32>; 2],
     // Whether the file was added or deleted.
@@ -66,6 +66,8 @@ impl Overlap {
             self.repeated[1] = lines.collect();
             // A block can change its place.
             self.repeated[1].sort_unstable();
+            self.links.retain_mut(|l| l.follow(&to));
+            self.links.sort_by_key(|l| (l.side, l.here.start));
         }
     }
 }
@@ -87,14 +89,14 @@ pub fn mark(
     line: usize,
     diff: Option<bool>,
 ) -> (Mark, Option<&Link>) {
-    let link = overlap.and_then(|o| moves::at(&o.moves, side, line));
-    let link = link.filter(|l| diff.unwrap_or(!l.within));
+    let link = overlap.and_then(|o| moves::at(&o.links, side, line));
+    let link = link.filter(|l| diff.unwrap_or(!l.within || l.kind == Kind::Copy));
     // Next to code from elsewhere, what is new in a new file stands out.
-    let whole = overlap.is_some_and(|o| o.whole && !o.moves.is_empty());
+    let whole = overlap.is_some_and(|o| o.whole && o.links.iter().any(|l| l.kind != Kind::Copy));
     let changed = diff.unwrap_or(whole);
     let repeated =
         || overlap.is_some_and(|o| o.repeated[side].binary_search(&(line as u32)).is_ok());
-    let mark = match link {
+    let mark = match link.filter(|l| l.kind != Kind::Copy) {
         Some(link) if !link.edited_at(line) => Mark::Known,
         None if !changed => Mark::Same,
         _ if repeated() => Mark::Known,
@@ -142,7 +144,7 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
     };
     for ((path, change, version, counts, hunks), edits) in seen.into_iter().zip(&edits) {
         let overlap = Overlap {
-            moves: links.remove(path).unwrap_or_default(),
+            links: links.remove(path).unwrap_or_default(),
             repeated: repeated.lines(edits),
             whole: matches!(change.kind, 'A' | 'D'),
             version,
@@ -159,7 +161,7 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
             found.remaining.insert(path.to_owned(), remaining);
             found.stats.insert(path.to_owned(), counts);
         }
-        if !overlap.moves.is_empty() || overlap.repeated.iter().any(|r| !r.is_empty()) {
+        if !overlap.links.is_empty() || overlap.repeated.iter().any(|r| !r.is_empty()) {
             found.overlaps.insert(path.to_owned(), Arc::new(overlap));
         }
     }

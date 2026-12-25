@@ -1258,7 +1258,7 @@ fn moves(s: &git::Snapshot) -> crate::moves::Links {
     let found = crate::overlap::find(s, || false).unwrap().overlaps;
     let moves = found
         .iter()
-        .map(|(path, o)| (path.clone(), o.moves.clone()));
+        .map(|(path, o)| (path.clone(), o.links.clone()));
     moves.filter(|(_, links)| !links.is_empty()).collect()
 }
 
@@ -1393,6 +1393,77 @@ fn copies_and_ambiguous_origins_are_not_moves() -> Result<()> {
 }
 
 #[test]
+fn new_code_names_the_same_code_that_is_still_there() -> Result<()> {
+    use crate::overlap::{Mark, mark};
+    let dir = init();
+    let root = dir.path();
+    let long = |name| format!("fn {name}() {{\n{}}}\n", routine("a") + &routine("b"));
+    let [one, two] = ["one", "two"].map(long);
+    let indented = |text: &str| text.lines().map(|l| format!("  {l}\n")).collect::<String>();
+    let names: String = (0..12).map(|n| format!("    name_{n},\n")).collect();
+    let imports = format!("use other::{{\n{names}}};\n");
+    let write = |files: [&str; 3]| -> Result<_> {
+        for (name, text) in ["a.rs", "b.rs", "c.rs"].iter().zip(files) {
+            fs::write(root.join(name), text)?;
+        }
+        let s = git::index(root, &Compare::branch())?;
+        let overlaps = crate::overlap::find(&s, || false)?.overlaps;
+        let mut found: Vec<_> = (overlaps.iter())
+            .flat_map(|(file, o)| o.links.iter().map(move |l| (file, l)))
+            .map(|(file, l)| {
+                let (here, there) = (l.here.start + 1, l.there.start + 1);
+                format!("{file}:{here} {} {}:{there}", l.relation(), l.path)
+            })
+            .collect();
+        found.sort();
+        Ok((overlaps, found))
+    };
+    write([&one, "", ""])?;
+    commit(root);
+
+    // Next to the original, even if it is further away than another copy.
+    let (overlaps, found) = write([
+        &format!("// Changed.\n{one}"),
+        &indented(&one),
+        &format!("{imports}\n{two}"),
+    ])?;
+    assert_eq!(found, ["b.rs:1 Same as a.rs:2", "c.rs:17 Same as a.rs:3"]);
+    // It is as new as any other code.
+    let overlap = overlaps.get("b.rs").map(|o| o.as_ref());
+    assert_eq!(mark(overlap, 1, 3, Some(true)).0, Mark::Changed);
+    assert_eq!(mark(overlap, 1, 3, None).0, Mark::Same);
+
+    // Both can be new, in the same file as well.
+    let (overlaps, found) = write(["", &format!("{two}{two}"), ""])?;
+    assert_eq!(found, ["b.rs:1 Same as b.rs:15", "b.rs:15 Same as b.rs:1"]);
+    let listed = crate::moves::listed(&overlaps["b.rs"].links);
+    assert_eq!(listed.count(), 1);
+
+    // Both ends keep their places while someone types above and between them.
+    let mut link = overlaps["b.rs"].links[1].clone();
+    assert!(link.follow(|line| Some(line + if line < 14 { 1 } else { 3 })));
+    assert_eq!((link.here.start, link.there.start), (17, 1));
+    assert_eq!(link.destination(18), 2);
+    assert!(!link.follow(|line| (line != 17).then_some(line)));
+
+    // Each of three is named, though two of them lead to the same one.
+    let (overlaps, _) = write(["", &format!("{two}mod x;\n{two}mod y;\n{two}"), ""])?;
+    let listed = crate::moves::listed(&overlaps["b.rs"].links);
+    assert_eq!(listed.count(), 2);
+
+    // Moving what was already there twice adds nothing, and neither do
+    // imports, a license or a few lines.
+    write([&one, &one, ""])?;
+    commit(root);
+    let license = format!("/*\n{}*/\n{imports}", routine("a") + &routine("b"));
+    let (_, found) = write([&license, &license, &format!("{one}{one}")])?;
+    assert_eq!(found, [""; 0]);
+    let (_, found) = write([&one, &one, &routine("a")])?;
+    assert_eq!(found, [""; 0]);
+    Ok(())
+}
+
+#[test]
 fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<()> {
     let dir = init();
     let root = dir.path();
@@ -1410,7 +1481,14 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
     let s = git::index(root, &Compare::branch())?;
     let links = &moves(&s)["a.rs"];
     let ends: Vec<_> = (links.iter())
-        .map(|l| (l.side, l.here.start, l.there.start, l.in_place))
+        .map(|l| {
+            (
+                l.side,
+                l.here.start,
+                l.there.start,
+                l.kind == crate::moves::Kind::InPlace,
+            )
+        })
         .collect();
     assert_eq!(
         ends,
@@ -1484,7 +1562,10 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
     fs::write(root.join("b.rs"), new)?;
     let s = git::index(root, &Compare::branch())?;
     let links = &moves(&s)["b.rs"];
-    let moved: Vec<_> = links.iter().map(|l| (l.side, l.in_place)).collect();
+    let moved: Vec<_> = links
+        .iter()
+        .map(|l| (l.side, l.kind == crate::moves::Kind::InPlace))
+        .collect();
     assert_eq!(moved, [(0, false), (0, true), (1, true), (1, false)]);
     Ok(())
 }

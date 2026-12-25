@@ -201,9 +201,8 @@ impl Strip {
             &format!("{}:", hit.other_name(&link.path))
         };
         let text = format!(
-            "{} {} {place}{}{}",
-            link.verb(),
-            link.direction(),
+            "{} {place}{}{}",
+            link.relation(),
             link.there.start + 1,
             link.notes()
         );

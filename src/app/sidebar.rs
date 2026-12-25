@@ -854,7 +854,7 @@ impl App {
                     .session
                     .overlaps
                     .get(row.path.as_ref())
-                    .is_some_and(|o| crate::moves::listed(&o.moves).next().is_some())
+                    .is_some_and(|o| crate::moves::listed(&o.links).next().is_some())
             {
                 self.icons.paint(
                     paint,
@@ -1090,8 +1090,8 @@ impl Session {
         }
         info.extend(viewer::git_info(c));
         if let Some(overlap) = self.overlaps.get(row.path.as_ref()) {
-            let mut links = crate::moves::listed(&overlap.moves);
-            info.extend((links.by_ref().take(6)).map(|link| format!("Moved {}", link.label())));
+            let mut links = crate::moves::listed(&overlap.links);
+            info.extend((links.by_ref().take(6)).map(crate::moves::Link::label));
             let more = links.count();
             if more > 0 {
                 info.push(format!("+ {more} more"));

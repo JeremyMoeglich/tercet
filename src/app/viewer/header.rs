@@ -180,10 +180,10 @@ impl App {
                 response.context_menu(|ui| {
                     let links: Vec<_> = overlap
                         .into_iter()
-                        .flat_map(|overlap| crate::moves::listed(&overlap.moves))
+                        .flat_map(|overlap| crate::moves::listed(&overlap.links))
                         .collect();
                     if !links.is_empty() {
-                        ui.menu_button(format!("Moved code ({})", links.len()), |ui| {
+                        ui.menu_button(format!("Moved or copied ({})", links.len()), |ui| {
                             follow = move_list(ui, &links);
                         });
                     }
@@ -699,7 +699,7 @@ impl App {
 
 fn move_list(ui: &mut Ui, links: &[&crate::moves::Link]) -> Option<crate::moves::Link> {
     let mut follow = None;
-    let width = links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 220.;
+    let width = links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 280.;
     ui.set_width(
         width
             .clamp(290., 620.)

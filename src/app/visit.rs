@@ -414,7 +414,7 @@ impl App {
         self.open_lookup(
             Hit {
                 line: Some(line),
-                base: link.side == 1,
+                base: link.base(),
                 ..Hit::file(link.path)
             },
             Mode::Compare,
