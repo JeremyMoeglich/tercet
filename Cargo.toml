@@ -60,9 +60,6 @@ tempfile.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 indexmap = "2"
-# Oxfmt 0.58.0. Its native JSON formatter is not published to crates.io.
-oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
-oxc_formatter_json = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 regex = "1"
 regex-syntax = "0.8"
 url.workspace = true

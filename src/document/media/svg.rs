@@ -1,4 +1,5 @@
 use super::{Bitmap, Picture, Pixels, Textures, difference::Difference, egui, worker::Task};
+use crate::work::caught;
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
 use std::sync::{
@@ -102,7 +103,7 @@ pub fn refine(picture: &Arc<Picture>, scale: f32) -> Option<Task> {
             return;
         }
         // Without a better one, keep what there is.
-        if let Ok(pixels) = parse(&shown.bytes).and_then(|tree| render(&tree, edge)) {
+        if let Ok(pixels) = caught(|| render(&parse(&shown.bytes)?, edge)).flatten() {
             *shown.bitmap.lock().unwrap() = Arc::new(raster(textures, pixels));
         }
         shown.rendered.store(edge, Ordering::Release);

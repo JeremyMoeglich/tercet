@@ -6,7 +6,7 @@ use crate::{
     language::Language,
     pages::Book,
     usage::{Source, function, reads},
-    work::Work,
+    work::{Work, answer},
 };
 use anyhow::Result;
 use eframe::egui::Context;
@@ -191,9 +191,11 @@ impl Symbols {
             version.of = Some((language, Arc::downgrade(text), book));
             let text = text.clone();
             version.found = Work::thread(ctx, move |cancel| {
-                let data = contents(&text, side, &cancel).map_err(|e| e.to_string())?;
-                let source = Source::parse_until(language, &data, cancel);
-                Ok(source.map(|s| read(&s)).unwrap_or_default().into())
+                answer(|| {
+                    let data = contents(&text, side, &cancel)?;
+                    let source = Source::parse_until(language, &data, cancel);
+                    Ok(source.map(|s| read(&s)).unwrap_or_default().into())
+                })
             });
         }
         version.found.get()

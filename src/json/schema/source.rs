@@ -208,7 +208,7 @@ impl Location {
             }
         };
         let raw = std::str::from_utf8(&bytes)?.trim_start_matches('\u{feff}');
-        let value: Value = serde_json::from_str(&input::clean(raw)?)?;
+        let value: Value = serde_json::from_str(&input::clean(raw, &|| false)?)?;
         ensure!(
             value.is_object() || value.is_boolean(),
             "Expected a JSON schema"

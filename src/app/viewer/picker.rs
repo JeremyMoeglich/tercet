@@ -270,7 +270,6 @@ mod tests {
         assert_eq!(json[2].format, Format::JsonExplorer);
         assert_eq!(json[3].format, Format::JsonFormatted);
         assert_eq!(list("data.json", "pretty")[0], json[3]);
-        assert_eq!(list("foo", "oxc")[0].format, Format::JsonFormatted);
         assert_eq!(list("data.json", "json")[0].format, Format::Text);
         assert_eq!(list("foo", "pdf")[0].format, Format::Pdf);
         assert_eq!(list("foo", ".tsx")[0].language, Some(Language("TSX")));

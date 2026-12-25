@@ -296,7 +296,7 @@ impl Place {
                 ui.ctx().request_repaint();
             }
         }
-        let pending = !matches!(listing.filter, Work::Empty);
+        let pending = listing.filter.pending();
         if !keyboard {
             listing.keys.enter = false;
         }

@@ -8,7 +8,7 @@ use crate::{
     lsp::{self, Position, Target},
     search::{self, Origin},
     watch::Changes,
-    work::Ticket,
+    work::{Ticket, answer, caught},
 };
 use eframe::egui;
 use std::{
@@ -42,8 +42,11 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        match job {
-            Language::Shutdown => break,
+        if matches!(job, Language::Shutdown) {
+            break;
+        }
+        let _ = caught(|| match job {
+            Language::Shutdown => {}
             Language::Changed(root, changes) => {
                 let _ = session.changed(&root, changes);
             }
@@ -67,22 +70,21 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
             }
             Language::Outline(ticket, source, language, text, base) => {
                 if !ticket.stale() {
-                    let result = session.outline(source, language, &text, base, || ticket.stale());
-                    emit(
-                        Some(&ticket),
-                        Event::Outline(result.map_err(|e| e.to_string())),
-                    );
+                    let stale = || ticket.stale();
+                    let result = answer(|| session.outline(source, language, &text, base, stale));
+                    emit(Some(&ticket), Event::Outline(result));
                 }
             }
             Language::Navigate(ticket, files, pos, target) => {
                 if !ticket.stale() {
-                    emit(
-                        Some(&ticket),
-                        navigate(&mut session, files, pos, target, || ticket.stale()),
-                    );
+                    let stale = || ticket.stale();
+                    let event = caught(|| navigate(&mut session, files, pos, target, stale));
+                    let failed =
+                        |e: anyhow::Error| Event::Results(Err(e.to_string()), Origin::Words);
+                    emit(Some(&ticket), event.unwrap_or_else(failed));
                 }
             }
-        }
+        });
     }
 }
 

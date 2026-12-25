@@ -236,6 +236,11 @@ impl Table {
             self.settle();
             return None;
         };
+        if let Some(error) = next.view.error() {
+            let error = error.to_owned();
+            self.next = None;
+            return Some(Action::Missing(error));
+        }
         let view = next.view.get();
         let pager = view.and_then(|view| view.rows.pager());
         if let (Some(pager), Some(reader)) = (pager, &mut self.reader) {

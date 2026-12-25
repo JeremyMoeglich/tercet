@@ -632,21 +632,23 @@ impl Table {
     /// The tables with rows that refer to the selected one, below its cell.
     fn show_uses(&mut self, ui: &Ui, cell: Rect) -> Option<Action> {
         let uses = self.uses.as_mut()?;
-        let Some(found) = uses.found.get() else {
+        if uses.found.pending() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(210));
             return None;
-        };
+        }
+        let found = uses.found.get();
         let missing = match found {
-            Err(error) => Some(error.as_str()),
-            Ok(found) => found.is_empty().then_some("No row refers to this one"),
+            None => uses.found.error(),
+            Some(Err(error)) => Some(error.as_str()),
+            Some(Ok(found)) => found.is_empty().then_some("No row refers to this one"),
         };
         if let Some(missing) = missing {
             let missing = missing.to_owned();
             self.uses = None;
             return Some(Action::Missing(missing));
         }
-        let found = found.as_ref().ok()?;
+        let found = found?.as_ref().ok()?;
         if found.len() == 1 {
             self.open_use(ui.ctx(), 0);
             return None;

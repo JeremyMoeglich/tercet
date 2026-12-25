@@ -1,6 +1,7 @@
 //! Which pages changed. Pages are compared by what they draw, because writing a
 //! PDF again moves and renumbers everything in it.
 use super::{Files, Pair};
+use crate::work::caught;
 use eframe::egui::Context;
 use hayro_svg::RenderCache;
 use imara_diff::{Algorithm, Diff, Hunk, InternedInput};
@@ -87,7 +88,14 @@ fn run(files: &Files, cancelled: &(dyn Fn() -> bool + Sync), report: &(dyn Fn(Fi
             for (side, cache) in caches.iter().enumerate() {
                 if let Some(slot) = hashes[side].get(page) {
                     let mut hash = DefaultHasher::new();
-                    files.svg(side, page, cache).hash(&mut hash);
+                    let drawn = files.svg(side, page, cache).ok();
+                    drawn.hash(&mut hash);
+                    // Two pages that cannot be drawn can still differ.
+                    if drawn.is_none() {
+                        let page = files.page(side, page);
+                        let content = caught(|| page.and_then(|page| page.page_stream()));
+                        content.ok().hash(&mut hash);
+                    }
                     let _ = slot.set(hash.finish());
                 }
             }

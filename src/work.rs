@@ -1,8 +1,10 @@
 //! Small CPU jobs should be visible in the frame that requested them. Do
 //! bounded work here, or resume a scan on a worker between batches. Keep
 //! blocking I/O off these workers. Dropping the result cancels the job.
+use anyhow::{Result, anyhow};
 use eframe::egui::Context;
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -49,6 +51,21 @@ impl Ticket {
     }
 }
 
+/// Decoders panic on some files that nobody has tried before. Whoever waits
+/// for the result gets this error, and the thread goes on to the next job.
+pub fn caught<T>(run: impl FnOnce() -> T) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(run)).map_err(|panic| {
+        let reason = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied());
+        anyhow!("Internal error: {}", reason.unwrap_or("panic"))
+    })
+}
+
+/// For a result that somebody waits for.
+pub fn answer<T>(run: impl FnOnce() -> Result<T>) -> Result<T, String> {
+    caught(run).flatten().map_err(|e| format!("{e:#}"))
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 static POOL: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
     let (send, rx) = mpsc::channel::<Job>();
@@ -71,7 +88,7 @@ pub enum Work<T> {
     #[default]
     Empty,
     Ready(T),
-    Pending(Arc<OnceLock<T>>),
+    Pending(Arc<OnceLock<Result<T, String>>>),
 }
 
 impl<T: Send + Sync + 'static> Work<T> {
@@ -79,7 +96,19 @@ impl<T: Send + Sync + 'static> Work<T> {
         match self {
             Self::Empty => None,
             Self::Ready(value) => Some(value),
-            Self::Pending(result) => result.get(),
+            Self::Pending(result) => result.get()?.as_ref().ok(),
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        matches!(self, Self::Pending(result) if result.get().is_none())
+    }
+
+    /// Why the job ended without a result.
+    pub fn error(&self) -> Option<&str> {
+        match self {
+            Self::Pending(result) => result.get()?.as_ref().err().map(String::as_str),
+            _ => None,
         }
     }
 
@@ -90,7 +119,7 @@ impl<T: Send + Sync + 'static> Work<T> {
             Self::Empty => None,
             Self::Ready(value) => Some(value),
             Self::Pending(result) => match Arc::try_unwrap(result) {
-                Ok(result) => result.into_inner(),
+                Ok(result) => result.into_inner()?.ok(),
                 Err(result) => {
                     *self = Self::Pending(result);
                     None
@@ -130,7 +159,7 @@ impl<T: Send + Sync + 'static> Work<T> {
             if cancelled() {
                 return;
             }
-            let value = run(&cancelled);
+            let value = caught(|| run(&cancelled)).map_err(|e| e.to_string());
             if let Some(target) = target.upgrade() {
                 let _ = target.set(value);
                 // The frame that this asks for may want to take the value.
@@ -204,4 +233,18 @@ fn a_result_can_be_taken_in_the_frame_that_it_asks_for() {
     assert_eq!(work.take(), Some(false));
     assert!(matches!(work, Work::Empty));
     drop(drawn);
+}
+
+#[test]
+fn a_panic_costs_only_its_own_job() {
+    let ctx = Context::default();
+    let failed = [(); 3].map(|()| Work::<()>::background(&ctx, |_| panic!("broken {}", "file")));
+    let next = Work::background(&ctx, |_| 1);
+    while next.pending() || failed.iter().any(Work::pending) {
+        std::thread::yield_now();
+    }
+    assert_eq!(next.get(), Some(&1));
+    for work in failed {
+        assert_eq!(work.error(), Some("Internal error: broken file"));
+    }
 }

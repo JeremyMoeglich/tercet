@@ -111,7 +111,7 @@ pub(super) struct Uses {
 
 impl Uses {
     pub fn slow(&self) -> bool {
-        self.found.get().is_none() && self.start.elapsed().as_millis() > 200
+        self.found.pending() && self.start.elapsed().as_millis() > 200
     }
 }
 

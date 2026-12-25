@@ -7,6 +7,7 @@ use crate::{
     git::Snapshot,
     pages::{Book, archive::Stack},
     track::Remap,
+    work::caught,
 };
 use anyhow::Result;
 use std::{
@@ -24,6 +25,20 @@ pub struct Loaded {
     // of the window can be showing that one.
     pub above: Option<Arc<Text>>,
     pub link: Option<Link>,
+}
+
+impl Loaded {
+    fn new(doc: Document, request: &mut Request) -> Self {
+        Self {
+            doc,
+            remap: None,
+            jump: request.jump,
+            archives: std::mem::take(&mut request.archives),
+            bookmark: request.bookmark.take(),
+            above: None,
+            link: request.link.take(),
+        }
+    }
 }
 
 pub(super) struct Job {
@@ -67,12 +82,13 @@ pub(super) fn run(mut loader: Decoder, rx: Receiver<Job>, emit: Emit) {
             _ => None,
         };
         emit(Some(&ticket), Event::File(file));
-        cache.prefetch(center, &ticket, &emit);
+        let _ = caught(|| cache.prefetch(center, &ticket, &emit));
         for (wanted, mut request) in ahead {
             // The decoder keeps the pictures. A problem can wait until the
             // file is opened.
             if !ticket.stale() {
-                let _ = crate::document::open(&mut request, &mut loader, || wanted.stale());
+                let _ =
+                    caught(|| crate::document::open(&mut request, &mut loader, || wanted.stale()));
             }
         }
     }
@@ -112,7 +128,27 @@ impl Cache {
     }
 
     fn load(&mut self, loader: &mut Decoder, mut request: Request, ticket: &Ticket) -> Loaded {
-        let key = self.key(&request);
+        let loaded = caught(|| self.open(loader, &mut request, ticket)).flatten();
+        loaded.unwrap_or_else(|error| {
+            let doc = if request.files.missing(&request.path) {
+                Document::Missing
+            } else {
+                Document::Error {
+                    info: request.detected,
+                    error,
+                }
+            };
+            Loaded::new(doc, &mut request)
+        })
+    }
+
+    fn open(
+        &mut self,
+        loader: &mut Decoder,
+        request: &mut Request,
+        ticket: &Ticket,
+    ) -> Result<Loaded> {
+        let key = self.key(request);
         let cancel = || ticket.stale();
         let result = match &request.page {
             Some(Page(book, page)) => seek(book, *page, request.jump, false, ticket)
@@ -124,58 +160,44 @@ impl Cache {
             {
                 Ok(Document::Text(self.texts.remove(i).unwrap().1))
             }
-            None => crate::document::open(&mut request, loader, cancel),
+            None => crate::document::open(request, loader, cancel),
         };
         if request.page.is_none() {
-            request.link = crate::document::link(&request, result.as_ref().ok());
+            request.link = crate::document::link(request, result.as_ref().ok());
         }
         let linked = request.link.is_some();
         let mut remap = None;
         let mut above = None;
-        let result = result.and_then(|mut doc| {
-            if let Document::Text(text) = &mut doc {
-                remap = self.position(text, &mut request, ticket)?.map(Box::new);
-                if remap.is_some()
-                    && let Some(book) = &text.book
-                    && let Some(page) = text.page.checked_sub(1)
-                {
-                    above = self.page(book, page, ticket).ok();
-                    self.window = above.iter().map(Arc::downgrade).collect();
-                }
-                // The snapshot doesn't cover what is behind a link.
-                if let Some(key) = key
-                    && !linked
-                    && text.cacheable()
-                {
-                    self.texts.push_front((key, text.clone()));
-                    self.texts.truncate(8);
-                }
+        let mut doc = result?;
+        if let Document::Text(text) = &mut doc {
+            remap = self.position(text, request, ticket)?.map(Box::new);
+            if remap.is_some()
+                && let Some(book) = &text.book
+                && let Some(page) = text.page.checked_sub(1)
+            {
+                above = self.page(book, page, ticket).ok();
+                self.window = above.iter().map(Arc::downgrade).collect();
             }
-            Ok(doc)
-        });
-        let mut doc = match result {
-            Ok(doc) => doc,
-            Err(_) if request.files.missing(&request.path) => Document::Missing,
-            Err(error) => Document::Error {
-                info: request.detected,
-                error,
-            },
-        };
+            // The snapshot doesn't cover what is behind a link.
+            if let Some(key) = key
+                && !linked
+                && text.cacheable()
+            {
+                self.texts.push_front((key, text.clone()));
+                self.texts.truncate(8);
+            }
+        }
         let ticket = ticket.clone();
         let stale = Arc::new(move || ticket.stale());
         doc.restore(request.jump, request.bookmark.as_deref(), Some(stale));
         if let Document::Pdf(pages) = &doc {
             pages.prepare(&loader.textures());
         }
-        Loaded {
-            doc,
+        Ok(Loaded {
             remap,
-            jump: request.jump,
-            archives: request.archives,
-            bookmark: request.bookmark,
             above,
-            link: request.link,
-        }
+            ..Loaded::new(doc, request)
+        })
     }
 
     fn position(

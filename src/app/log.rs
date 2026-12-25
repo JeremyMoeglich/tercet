@@ -156,10 +156,6 @@ impl Log {
         self.files.get(id)?.get()?.as_ref()
     }
 
-    fn searching(&self) -> bool {
-        matches!(&self.text, Work::Pending(text) if text.get().is_none())
-    }
-
     fn selected(&self, chosen: usize) -> Option<Start> {
         let row = || (chosen < self.matches.len()).then(|| Start::At(self.row(chosen).id.clone()));
         self.select.clone().or_else(row)
@@ -237,7 +233,7 @@ impl Log {
     // for a whole history would take seconds.
     fn read_files(&mut self, ctx: &Context, rows: impl Iterator<Item = usize>) {
         let reading = self.reading.as_ref().and_then(|id| self.files.get(id));
-        if reading.is_some_and(|files| files.get().is_none()) {
+        if reading.is_some_and(Work::pending) {
             return;
         }
         let Some(root) = self.snapshot.as_ref().map(|s| s.root.clone()) else {
@@ -700,7 +696,7 @@ impl App {
             }
             let failed = match log.text.get() {
                 Some(Err(e)) => e,
-                _ => &self.picker.error,
+                _ => log.text.error().unwrap_or(&self.picker.error),
             };
             if !failed.is_empty() {
                 ui.add(Label::new(label(failed, MINUS)).wrap());
@@ -719,7 +715,7 @@ impl App {
                 key == Key::Enter && m.matches_exact(Modifiers::COMMAND) && !repeat
             };
             let enter = picker_enter(ui, query) || ctx.input(|i| keys::presses(i).any(advance));
-            let searching = self.picker.searching || log.searching();
+            let searching = self.picker.searching || log.text.pending();
             let waiting = count == 0 && searching;
             let keys = self.picker.keys.read(waiting, step, enter);
             reset |= keys.reveal;
@@ -733,7 +729,7 @@ impl App {
                     ui.set_min_height(height + FOOTER);
                 }
                 if !self.picker.searching && failed.is_empty() {
-                    let message = if log.searching() {
+                    let message = if log.text.pending() {
                         "Looking for commits that changed this text…"
                     } else if log.page.more {
                         let changes = match log.text {
@@ -851,7 +847,7 @@ impl App {
                     if !filter || ui.available_width() < 40. {
                         return;
                     }
-                    let limit = if log.searching() {
+                    let limit = if log.text.pending() {
                         "  ·  looking in changes…".into()
                     } else if log.page.more && !self.picker.list.query.is_empty() {
                         format!("  ·  messages of the latest {}", log.page.rows.len())

@@ -41,10 +41,10 @@ impl App {
                     }
                     Ok(None) => self.picker.focus = true,
                     Err(e) if self.dialog.is_some() => {
-                        self.picker.error = e.to_string();
+                        self.picker.error = e;
                         self.picker.focus = true;
                     }
-                    Err(e) => self.warn(format!("{e:#}")),
+                    Err(e) => self.warn(e),
                 }
             }
             Event::Browse(start) => {

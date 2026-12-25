@@ -336,7 +336,9 @@ pub fn paint_picture(
 
 pub fn problem(painter: &Painter, area: Rect, text: &str) {
     let font = FontId::proportional(13.);
-    painter.text(area.center(), Align2::CENTER_CENTER, text, font, MINUS);
+    let text = painter.layout(text.to_owned(), font, MINUS, area.width() - 8.);
+    let place = Align2::CENTER_CENTER.anchor_size(area.center(), text.size());
+    painter.galley(place.min, text, MINUS);
 }
 
 fn ink(difference: &Difference, side: usize) -> Color32 {

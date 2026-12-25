@@ -3,7 +3,7 @@
 mod output;
 
 use super::video;
-use crate::process;
+use crate::{process, work::caught};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
@@ -207,7 +207,7 @@ impl Playback {
         let run = shared.clone();
         std::thread::spawn(move || {
             let mixer = |rate| Mixer::new(sounds, run.clone(), at, rate);
-            if let Err(error) = output::play(mixer, &run.stop) {
+            if let Err(error) = caught(|| output::play(mixer, &run.stop)).flatten() {
                 let _ = run.error.set(format!("{error:#}"));
             }
         });
@@ -377,7 +377,7 @@ impl Wave {
         let target = Arc::downgrade(&wave);
         std::thread::spawn(move || {
             let mut rest = vec![];
-            let result = sound.decode(0., RATE, &|| target.strong_count() == 0, &mut |frames| {
+            let mut draw = |frames| {
                 rest.extend(frames);
                 let whole = rest.len() / size * size;
                 let buckets: Vec<_> = rest[..whole].chunks(size).map(bucket).collect();
@@ -387,7 +387,9 @@ impl Wave {
                 };
                 wave.state.lock().unwrap().buckets.extend(buckets);
                 true
-            });
+            };
+            let stop = || target.strong_count() == 0;
+            let result = caught(|| sound.decode(0., RATE, &stop, &mut draw)).flatten();
             if let Some(wave) = target.upgrade() {
                 let mut state = wave.state.lock().unwrap();
                 state.buckets.extend(rest.chunks(size).map(bucket));

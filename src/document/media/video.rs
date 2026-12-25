@@ -8,6 +8,7 @@ use crate::{
     format::FileInfo,
     pages::Source,
     process::{self, command},
+    work::caught,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -430,7 +431,7 @@ impl Film {
         let worker = std::thread::spawn(move || {
             for request in rx {
                 if request.live.strong_count() > 0
-                    && let Err(e) = request.run(&program, &mut file, info)
+                    && let Err(e) = caught(|| request.run(&program, &mut file, info)).flatten()
                 {
                     let _ = request.output.send(Err(e));
                 }

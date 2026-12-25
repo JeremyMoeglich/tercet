@@ -15,14 +15,17 @@ use crate::{
     format::FileInfo,
     scroll::Paging,
     view::{Flash, Zoom},
+    work::caught,
 };
 use anyhow::{Context, Result, ensure};
 use compare::{Comparison, Finding};
 use eframe::egui::{self, Vec2};
-use hayro_svg::{RenderCache, SvgRenderSettings, hayro_syntax::Pdf};
+use hayro_svg::{
+    RenderCache, SvgRenderSettings,
+    hayro_syntax::{Pdf, page::Page},
+};
 use std::{
     collections::HashMap,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -47,25 +50,24 @@ struct Drawings {
     differences: Mutex<HashMap<[usize; 2], Option<Arc<Difference>>>>,
 }
 
-// The libraries can give up on a damaged page by panicking.
-fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
-    catch_unwind(AssertUnwindSafe(work)).ok()
-}
-
 impl Files {
     fn count(&self, side: usize) -> usize {
         self.0[side].as_ref().map_or(0, |f| f.pages().len())
     }
 
+    fn page(&self, side: usize, page: usize) -> Option<&Page<'_>> {
+        self.0[side].as_ref()?.pages().get(page)
+    }
+
     fn size(&self, side: usize, page: usize) -> Vec2 {
-        let page = self.0[side].as_ref().and_then(|f| f.pages().get(page));
+        let page = self.page(side, page);
         page.map_or(Vec2::ZERO, |page| page.render_dimensions().into())
     }
 
-    fn svg<'a>(&'a self, side: usize, page: usize, cache: &RenderCache<'a>) -> Option<String> {
-        let page = self.0[side].as_ref()?.pages().get(page)?;
+    fn svg<'a>(&'a self, side: usize, page: usize, cache: &RenderCache<'a>) -> Result<String> {
+        let page = self.page(side, page).context("No such page")?;
         let settings = SvgRenderSettings { bg_color: [255; 4] };
-        attempt(|| hayro_svg::convert(page, cache, &Default::default(), &settings))
+        caught(|| hayro_svg::convert(page, cache, &Default::default(), &settings))
     }
 }
 
@@ -80,9 +82,10 @@ impl Drawings {
         }
         let svg = self.files.svg(side, page, &RenderCache::new());
         let picture = svg
-            .and_then(|svg| attempt(|| svg::open(textures, &svg.into_bytes().into(), EDGE)))
+            .and_then(|svg| {
+                caught(|| svg::open(textures, &svg.into_bytes().into(), EDGE)).flatten()
+            })
             .context("Cannot draw this page")
-            .flatten()
             .map(Arc::new)
             .map_err(|e| format!("{e:#}"));
         self.drawn.lock().unwrap().insert((side, page), picture);
@@ -98,7 +101,10 @@ impl Drawings {
         };
         if self.difference(pair).is_none() {
             let difference = match (before, after) {
-                (Ok(before), Ok(after)) => svg::difference([&before, &after]).map(Arc::new),
+                (Ok(before), Ok(after)) => caught(|| svg::difference([&before, &after]))
+                    .ok()
+                    .flatten()
+                    .map(Arc::new),
                 _ => None,
             };
             self.differences.lock().unwrap().insert(pair, difference);

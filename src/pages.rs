@@ -8,6 +8,7 @@ use crate::{
     document::{Comparison, Mode, Text},
     format::{self, ENCODINGS, FileInfo},
     git,
+    work::caught,
 };
 use anyhow::{Result, ensure};
 pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
@@ -414,14 +415,15 @@ impl Side {
         }));
         let weak = Arc::downgrade(&index);
         std::thread::spawn(move || {
-            let result = match (source.input, &mut output) {
+            let result = caught(|| match (source.input, &mut output) {
                 (Input::File(live, _), None) => index_utf8(live, &weak, start),
                 (input, Some(output)) => {
                     let reader = Cursor::new(source.prefix).chain(input);
                     stream(reader, output, &weak, hex, encoding)
                 }
                 (_, None) => unreachable!("only files are read in place"),
-            };
+            })
+            .flatten();
             if let Some(index) = weak.upgrade() {
                 let mut idx = index.lock().unwrap();
                 idx.done = true;
@@ -896,7 +898,7 @@ fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
     let outputs = [Arc::downgrade(&a.index), Arc::downgrade(&b.index)];
     std::thread::spawn(move || {
         let cancel = || outputs[0].strong_count() == 0;
-        let result = (|| -> Result<()> {
+        let result = caught(|| -> Result<()> {
             let mut windows = [Window::default(), Window::default()];
             let mut at_boundary = false;
             while !cancel() {
@@ -942,7 +944,8 @@ fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
                 }
             }
             Ok(())
-        })();
+        })
+        .flatten();
         for output in outputs {
             if let Some(index) = output.upgrade() {
                 let mut idx = index.lock().unwrap();

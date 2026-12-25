@@ -11,7 +11,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     io::{BufReader, Cursor, Read, Seek, SeekFrom},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 const MAX_FILES: usize = 100_000;
@@ -241,7 +241,9 @@ impl Directory {
         };
         ensure!(!info.locked, "Encrypted ZIP entry");
         ensure!(info.size <= limit, "Entry exceeds the preview limit");
-        let mut reader = self.readers[side].as_ref().unwrap().lock().unwrap();
+        // Every member is found anew, also after one that made a decoder panic.
+        let reader = self.readers[side].as_ref().unwrap();
+        let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
         let pos = row.positions[side];
         let source = match &mut *reader {
             Reader::Zip(zip) => collect(zip.by_index(pos as usize)?.take(info.size + 1), cancel)?,

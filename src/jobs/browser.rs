@@ -1,6 +1,6 @@
 use super::*;
 use crate::watch::{MAX_DIRS, Observer};
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
 
 pub(super) enum Task {
     List(Ticket, Instant, Listing),
@@ -101,30 +101,25 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     }
                     let mut visited = HashSet::new();
                     let mut full = false;
-                    let tree = match &f.files {
-                        Files::Comparison(s) => {
-                            f.filter
-                                .build(s, &f.reviewed, &f.stats, &f.repeats, f.order)
+                    // New matches can appear even in directories where the
+                    // current filter found nothing.
+                    let visit = |dir: &Path| {
+                        if visited.len() < MAX_DIRS {
+                            visited.insert(dir.to_owned());
+                        } else {
+                            full = true;
                         }
-                        Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, |dir| {
-                            // New matches can appear even in directories where
-                            // the current filter found nothing.
-                            if visited.len() < MAX_DIRS {
-                                visited.insert(dir.to_owned());
-                            } else {
-                                full = true;
-                            }
-                        }),
                     };
+                    let list = caught(|| list(&f, cancel, visit));
+                    let (tree, rows, groups) = list.unwrap_or_else(|e| {
+                        let mut tree = Tree::default();
+                        tree.warning = Some(e.to_string());
+                        (tree, vec![], vec![])
+                    });
                     if cancel() {
                         continue;
                     }
                     limited = full;
-                    let rows = tree.rows(&f.expansion, f.filter.all);
-                    let groups = match f.files {
-                        Files::Folder(root) => repositories(root, &rows),
-                        _ => vec![],
-                    };
                     dirs = visited;
                     listed = Some((id, tree, rows, groups));
                 }
@@ -156,6 +151,25 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
         }
     });
     send
+}
+
+fn list(
+    f: &Listing,
+    cancel: impl Fn() -> bool,
+    visit: impl FnMut(&Path),
+) -> (Tree, Vec<crate::tree::Row>, Vec<Repository>) {
+    let tree = match &f.files {
+        Files::Comparison(s) => f
+            .filter
+            .build(s, &f.reviewed, &f.stats, &f.repeats, f.order),
+        Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, visit),
+    };
+    let rows = tree.rows(&f.expansion, f.filter.all);
+    let groups = match &f.files {
+        Files::Folder(root) => repositories(root.clone(), &rows),
+        _ => vec![],
+    };
+    (tree, rows, groups)
 }
 
 // A check-ignore batch containing a submodule's files aborts the whole

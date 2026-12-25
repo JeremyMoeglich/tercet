@@ -106,7 +106,7 @@ impl Index {
     ) -> Result<Self> {
         let compare = data.iter().all(Option::is_some);
         let source = data.map(|s| Arc::new(s.unwrap_or_default()));
-        let [a, b] = source.each_ref().map(|s| input::clean(s));
+        let [a, b] = source.each_ref().map(|s| input::clean(s, cancel));
         let clean = [a.context(Side(0))?, b.context(Side(1))?];
         let clean = clean.each_ref().map(|s| s.as_ref());
         let records = lines || clean.into_iter().any(input::looks_like_lines);

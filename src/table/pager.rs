@@ -5,6 +5,7 @@ use super::{
     database::{Cut, Database, Limit, MEMORY, Stop, Stopped, quote, value},
     order::{self, Order},
 };
+use crate::work::caught;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Context;
 use rusqlite::{
@@ -909,7 +910,7 @@ impl Reader {
                     }
                     let left = abandon.clone();
                     let stop: Stop = Arc::new(move || left.load(Ordering::Acquire));
-                    match pager.advance(&stop, slice) {
+                    match caught(|| pager.advance(&stop, slice)).flatten() {
                         Ok(true) => ctx.request_repaint(),
                         Ok(false) => {
                             // Resuming can mean to sort again, so do so less and less.

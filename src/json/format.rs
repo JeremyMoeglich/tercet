@@ -9,48 +9,103 @@ use crate::{
     },
 };
 use anyhow::{Result, ensure};
-use oxc_allocator::Allocator;
-use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
+use std::borrow::Cow;
 
-fn print(arena: &mut Allocator, raw: &str, clean: &str) -> Result<String> {
-    arena.reset();
-    let comments = raw != clean && raw.contains('/');
-    let options = if comments {
-        JsonFormatOptions {
-            variant: JsonVariant::Jsonc,
-            // Force expanded containers just like JsonStringify.
-            line_width: 1u16.try_into().unwrap(),
-            trailing_commas: TrailingCommas::Never,
-            ..Default::default()
+/// Give every field and item its own line. Values keep their spelling and
+/// comments their place. A comma that is masked in `clean` separates nothing.
+fn print(
+    out: &mut String,
+    raw: &str,
+    clean: &str,
+    blank_lines: bool,
+    cancel: &impl Fn() -> bool,
+) -> Result<()> {
+    let (mut depth, mut previous, mut end, mut value_end) = (0, "", 0, 0);
+    for (i, token) in input::tokens(raw).enumerate() {
+        ensure!(i % 4096 != 0 || !cancel(), "Cancelled");
+        let span = input::range(raw, token);
+        let breaks = raw[end..span.start].bytes().filter(|&b| b == b'\n').count();
+        end = span.end;
+        let after_line_comment = previous.starts_with("//");
+        if token == "," {
+            if clean.as_bytes()[span.start] != b',' {
+                continue;
+            }
+            // There it would become part of the comment.
+            if after_line_comment {
+                out.insert(value_end, ',');
+                continue;
+            }
         }
-    } else {
-        JsonFormatOptions {
-            variant: JsonVariant::JsonStringify,
-            ..Default::default()
+        let open = matches!(previous, "{" | "[");
+        let close = matches!(token, "}" | "]");
+        let comment = token.starts_with('/');
+        let starts = open || previous == ",";
+        let line = if comment {
+            // With more behind it on the same line, a comment belongs to that.
+            let rest = raw[end..].trim_start_matches([' ', '\t']);
+            let last = rest.is_empty() || rest.starts_with(['\r', '\n']);
+            breaks > 0 || starts && !last
+        } else {
+            starts || close || token != "," && previous.starts_with('/') && breaks > 0
+        };
+        depth -= usize::from(close);
+        if after_line_comment || line && !(open && close) && !previous.is_empty() {
+            if blank_lines && breaks > 1 && !open && !close {
+                out.push('\n');
+            }
+            new_line(out, depth);
+        } else if !(previous.is_empty() || open && close || matches!(token, "," | ":")) {
+            out.push(' ');
         }
-    };
-    let text = if comments { raw } else { clean };
-    let formatted = oxc_formatter_json::format(arena, text, options)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .print()
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?
-        .into_code();
-    if comments {
-        input::restore_literals(raw, &formatted)
-    } else {
-        Ok(formatted)
+        depth += usize::from(matches!(token, "{" | "["));
+        if comment {
+            push_comment(out, token, depth);
+        } else {
+            out.push_str(token);
+            value_end = out.len();
+        }
+        previous = token;
+    }
+    Ok(())
+}
+
+fn new_line(out: &mut String, depth: usize) {
+    out.push('\n');
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+// Line up the stars of a block. Other text may be aligned in its own way.
+fn push_comment(out: &mut String, comment: &str, depth: usize) {
+    let mut lines = comment.lines();
+    out.push_str(lines.next().unwrap_or_default().trim_end());
+    let stars = lines.clone().all(|line| line.trim_start().starts_with('*'));
+    for line in lines {
+        if stars {
+            new_line(out, depth);
+            out.push(' ');
+            out.push_str(line.trim());
+        } else {
+            out.push('\n');
+            out.push_str(line.trim_end());
+        }
     }
 }
 
 pub(super) fn pretty(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> Result<String> {
-    // Oxc accepts JS expressions. Validate the JSON values first.
-    let clean = input::clean(raw)?;
-    let mut arena = Allocator::new();
+    let clean = input::clean(raw, &cancel)?;
+    // Blank lines group a file kept by hand, which often has comments.
+    let blank_lines = matches!(clean, Cow::Owned(_));
+    let mut output = String::with_capacity(raw.len());
     if !lines && !input::looks_like_lines(&clean) {
         if !clean.trim().is_empty() {
             serde_json::from_str::<&serde_json::value::RawValue>(&clean)?;
         }
-        return print(&mut arena, raw, &clean);
+        print(&mut output, raw, &clean, blank_lines, &cancel)?;
+        output.push('\n');
+        return Ok(output);
     }
 
     // Expand each record independently, keeping inter-record comments and
@@ -65,15 +120,13 @@ pub(super) fn pretty(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> Resul
             output.push_str(&raw[start..end]);
         }
     };
-    let mut output = String::with_capacity(raw.len());
     let mut end = 0;
     for record in input::records(&clean) {
         ensure!(!cancel(), "Cancelled");
         let value = record?.get();
         let span = input::range(&clean, value);
         gap(&mut output, end, span.start);
-        let text = print(&mut arena, &raw[span.clone()], value)?;
-        output.push_str(text.trim_end_matches('\n'));
+        print(&mut output, &raw[span.clone()], value, blank_lines, &cancel)?;
         end = span.end;
     }
     gap(&mut output, end, raw.len());
@@ -301,33 +354,43 @@ impl Lexer {
 mod tests {
     use super::*;
     #[test]
-    fn jsonc_keeps_comments_and_literals_in_expanded_output() -> Result<()> {
+    fn expands_every_level_and_keeps_literals_and_comments() -> Result<()> {
         let text = r#"// header
-{"key":/* 42 */[1.2300e+14, -0, 1234567890123456789012345,], "url":"https://host/\\\"/*,}*/", // hi
-"escape":"\u00ff",/*last*/} // end"#;
-        let output = pretty(text, false, || false)?;
-        for part in [
-            "// header",
-            "/* 42 */",
-            "1.2300e+14",
-            "-0",
-            "1234567890123456789012345",
-            "// hi",
-            "/*last*/",
-            "// end",
-            r#""\u00ff""#,
-        ] {
-            assert!(output.contains(part), "{part} missing in {output}");
+{"key":/* 42 */[1.2300e+14, -0, 12345678901234567890,], "url":"//\\\"/*,}*/", // hi
+
+  /* two
+     lines */
+"escape":"\u00ff" // one
+, "empty":{ }, /* lead */ "last":[ // open
+  null, true /* tail */], /*last*/} // end"#;
+        let expected = r#"// header
+{
+  "key": /* 42 */ [
+    1.2300e+14,
+    -0,
+    12345678901234567890
+  ],
+  "url": "//\\\"/*,}*/", // hi
+
+  /* two
+     lines */
+  "escape": "\u00ff", // one
+  "empty": {},
+  /* lead */ "last": [ // open
+    null,
+    true /* tail */
+  ] /*last*/
+} // end
+"#;
+        assert_eq!(pretty(text, false, || false)?, expected);
+        assert_eq!(pretty(expected, false, || false)?, expected);
+        let spaced = "[1,\n\n\n2]";
+        assert_eq!(pretty(spaced, false, || false)?, "[\n  1,\n  2\n]\n");
+        for value in [r#""\u0061\t""#, "-123", "true", "null", "[]", "{}"] {
+            assert_eq!(pretty(value, false, || false)?.trim(), value);
         }
-        let compact = |s: &str| {
-            input::clean(s)
-                .unwrap()
-                .split_ascii_whitespace()
-                .collect::<String>()
-        };
-        assert_eq!(compact(&output), compact(text));
-        assert!(output.lines().count() > 8, "{output}");
-        assert_eq!(pretty("[1,2,]", false, || false)?, "[\n  1,\n  2\n]\n");
+        assert!(pretty("not_json()", false, || false).is_err());
+        assert!(pretty(text, false, || true).is_err());
         Ok(())
     }
 
@@ -358,20 +421,6 @@ mod tests {
         ] {
             assert!(pretty(invalid, false, || false).is_err(), "{invalid}");
         }
-        Ok(())
-    }
-
-    #[test]
-    fn oxc_expands_without_changing_tokens() -> Result<()> {
-        let text =
-            r#"{"b":[true,null,-0,1.2300e+14,123456789012345678901234567890],"a":"\u00ff\n"}"#;
-        let output = pretty(text, false, || false)?;
-        assert!(output.starts_with("{\n  \"b\": [\n    true,"), "{output:?}");
-        assert_eq!(output.split_ascii_whitespace().collect::<String>(), text);
-        for value in [r#""\u0061\t""#, "-123", "true", "null", "[]", "{}"] {
-            assert_eq!(pretty(value, false, || false)?.trim(), value);
-        }
-        assert!(pretty("not_json()", false, || false).is_err());
         Ok(())
     }
 

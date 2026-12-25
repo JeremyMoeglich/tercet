@@ -8,14 +8,13 @@ use crate::{
     pages::Spool,
     selection::{SMALL_TEXT_LIMIT, Selection},
     theme::{BORDER, DIM, MINUS, POPUP, button, label},
-    work::Work,
+    work::{Work, caught},
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
 use std::{
     fs::File,
     io::{self, Write},
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Instant,
 };
@@ -163,8 +162,7 @@ impl Transfer {
     ) {
         let work = Work::thread(ctx, move |cancel| {
             // Without a result it would seem to go on forever.
-            catch_unwind(AssertUnwindSafe(|| work(cancel)))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Copy worker stopped")))
+            caught(|| work(cancel)).flatten()
         });
         self.task = Some((Instant::now(), work));
     }

@@ -1,7 +1,7 @@
 //! Prepare a strict JSON view without moving any bytes. The index borrows
 //! from this view only while parsing, then reads the same ranges in the source.
 use crate::document::Side;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::value::RawValue;
 use std::{borrow::Cow, ops::Range};
 
@@ -46,7 +46,9 @@ pub fn lines_path(path: &str) -> bool {
 pub fn begins(head: &str) -> bool {
     // Serde calls half a number invalid instead of unfinished.
     let head = head.trim_end_matches(|c| matches!(c, '0'..='9' | '.' | 'e' | 'E' | '+' | '-'));
-    let Ok(head) = clean(head) else { return false };
+    let Ok(head) = clean(head, &|| false) else {
+        return false;
+    };
     head.trim_start().starts_with(['{', '['])
         && serde_json::Deserializer::from_str(&head)
             .into_iter::<serde::de::IgnoredAny>()
@@ -141,12 +143,13 @@ pub(super) fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-pub(super) fn clean(raw: &str) -> Result<Cow<'_, str>> {
+pub(super) fn clean<'a>(raw: &'a str, cancel: &impl Fn() -> bool) -> Result<Cow<'a, str>> {
     let mut masked = None;
     let mut depth = 0usize;
     let mut comma = None;
     let mut previous = "";
-    for token in tokens(raw) {
+    for (i, token) in tokens(raw).enumerate() {
+        ensure!(i % 4096 != 0 || !cancel(), "Cancelled");
         if token.starts_with("//") || token.starts_with("/*") {
             if let Some(body) = token.strip_prefix("/*")
                 && !body.ends_with("*/")
@@ -212,25 +215,4 @@ pub(super) fn records(clean: &str) -> impl Iterator<Item = Result<&RawValue>> {
                 Problem(i + 1, format!("Invalid JSON at column {}", e.column())).into()
             })
         })
-}
-
-// Oxc's JSONC printer normalizes numeric exponents and fractional zeroes.
-// Keep its layout and comments, but show literal changes in code review.
-pub(super) fn restore_literals(raw: &str, formatted: &str) -> Result<String> {
-    let literals = |token: &&str| matches!(token.as_bytes()[0], b'"' | b'-' | b'0'..=b'9');
-    let mut original = tokens(raw).filter(literals);
-    let mut output = String::with_capacity(formatted.len());
-    let mut start = 0;
-    for literal in tokens(formatted).filter(literals) {
-        let span = range(formatted, literal);
-        output.push_str(&formatted[start..span.start]);
-        output.push_str(original.next().context("Extra literal in formatted JSON")?);
-        start = span.end;
-    }
-    ensure!(
-        original.next().is_none(),
-        "Missing literal in formatted JSON"
-    );
-    output.push_str(&formatted[start..]);
-    Ok(output)
 }

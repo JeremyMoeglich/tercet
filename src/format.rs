@@ -70,8 +70,8 @@ formats! {
     Archive: "Archive", "Archive", File, "ZIP, tar", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar"], [];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];
-    JsonFormatted: "Formatted JSON", "Formatted", ListTree, "Oxc", [],
-        ["pretty", "pretty print", "format", "oxfmt", "json format"];
+    JsonFormatted: "Formatted JSON", "Formatted", ListTree, "", [],
+        ["pretty", "pretty print", "format", "json format"];
     Markdown: "Markdown preview", "Preview", FileText, "", [], ["md", "rendered", "readme"];
 }
 

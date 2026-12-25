@@ -12,6 +12,7 @@ use super::{Document, Side};
 use crate::{
     format::{FileInfo, Format, is_svg},
     pages::Source,
+    work::caught,
 };
 use anyhow::{Context, Result, ensure};
 use difference::Difference;
@@ -154,16 +155,12 @@ impl Decoder {
                 Some(scope.spawn(move || {
                     let picture = match cache.find(&data) {
                         Some(picture) => picture,
-                        None => Arc::new(open(textures, &data, cancel)?),
+                        None => Arc::new(caught(|| open(textures, &data, cancel)).flatten()?),
                     };
                     anyhow::Ok((data, picture))
                 }))
             });
-            started.map(|side| {
-                Some(side?.join().unwrap_or_else(|_| {
-                    Err(anyhow::anyhow!("The decoder cannot handle this file"))
-                }))
-            })
+            started.map(|side| Some(side?.join().unwrap()))
         });
         let mut pics = [None, None];
         for (i, side) in opened.into_iter().enumerate() {

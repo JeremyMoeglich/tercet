@@ -68,16 +68,17 @@ impl Scanner {
                     continue;
                 }
                 let id = Arc::downgrade(&snapshot);
-                let links = crate::overlap::find(&snapshot, stale, |repeats| {
+                let repeats = |repeats| {
                     if let Err(mpsc::SendError(repeats)) = early.send(repeats) {
                         send(None, Event::Repeats(id.clone(), repeats));
                     }
-                });
+                };
+                let links = caught(|| crate::overlap::find(&snapshot, stale, repeats));
                 // Nobody receives this. It returns once the snapshot is out,
                 // since the window drops moves of one that it doesn't show yet.
                 let _ = early.send(Repeats::default());
                 if !stale() {
-                    send(None, Event::Moves(id, links));
+                    send(None, Event::Moves(id, links.unwrap_or_default()));
                 }
             }
         });
@@ -99,7 +100,11 @@ impl Scanner {
                         let Ok(job) = rx.recv() else { break };
                         rx.try_iter().last().unwrap_or(job)
                     };
-                    worker.run(scan, cancel);
+                    let id = scan.id.clone();
+                    if let Err(e) = caught(|| worker.run(scan, cancel)) {
+                        let issue = (Issue::Scan, e.to_string());
+                        (worker.emit)(Some(&id), Event::Done(Some(issue)));
+                    }
                 }
             });
         }
@@ -244,7 +249,7 @@ impl Worker {
                         tickets: [id.clone(), analyses.start()],
                         early: send,
                     });
-                    let mut count = || match &mut pair {
+                    let count = || match &mut pair {
                         Some(pair) => Ok(pair.count(&s, crate::diff::counts, &stale)),
                         None => git::scan_stats(&s, &stale),
                     };
@@ -254,7 +259,7 @@ impl Worker {
                     thread::scope(|scope| {
                         let (done, counted) = mpsc::channel();
                         scope.spawn(move || {
-                            emit(Event::Stats(count().map_err(|e| format!("{e:#}"))));
+                            emit(Event::Stats(answer(count)));
                             let _ = done.send(());
                         });
                         let mut repeats = None;

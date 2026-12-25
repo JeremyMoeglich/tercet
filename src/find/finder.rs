@@ -58,6 +58,7 @@ impl<T: Copy + Default + Send + Sync + 'static> Finder<T> {
         let hit = self.update(ui.ctx(), find, input.changed, here, scan);
         if !find.pattern.query.is_empty() {
             let error = self.found.get().and_then(|f| f.error.as_deref());
+            let error = error.or(self.found.error());
             input.status(ui, self.position(), error);
         }
         hit

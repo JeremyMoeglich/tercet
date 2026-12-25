@@ -355,7 +355,7 @@ impl Preview {
         self.rows = Default::default();
 
         // Ordinary selections must be ready for the very first paint. A
-        // JSONL root needs a separate Oxc invocation for each record.
+        // JSONL root can have many small records.
         let records = data.is_records(id);
         for side in sides.clone() {
             let range = data.fragment(id, side);
@@ -408,7 +408,8 @@ impl Preview {
         let node = &data.nodes[id];
         let per_side = if sides.len() == 2 { limit * 0.5 } else { limit };
         for side in sides {
-            let preview = self.output[side].get();
+            let output = &self.output[side];
+            let preview = output.get();
             ui.push_id(("json-fragment", id, side), |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(27.);
@@ -470,6 +471,9 @@ impl Preview {
                                 transfer,
                             ),
                             Some(Err(e)) => {
+                                ui.label(label(e, MINUS));
+                            }
+                            None if let Some(e) = output.error() => {
                                 ui.label(label(e, MINUS));
                             }
                             None => {

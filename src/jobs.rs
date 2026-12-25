@@ -27,7 +27,7 @@ use crate::{
     search::{self, Hit, Origin},
     tree::Tree,
     watch::{Changes, Watch},
-    work::{Generation, Ticket},
+    work::{Generation, Ticket, answer, caught},
 };
 use delivery::{Emit, Inbox};
 use eframe::egui;
@@ -70,7 +70,7 @@ pub enum Event {
     Log(Result<(history::Page, HashSet<String>), String>),
     Revisions(Result<History, String>),
     Range(Result<Choice, String>),
-    Folder(anyhow::Result<Option<Opened>>),
+    Folder(Result<Option<Opened>, String>),
     // There is no system dialog to choose with. Start in this folder.
     Browse(PathBuf),
     Found(Result<Matches, String>),
@@ -123,21 +123,21 @@ pub enum Folder {
     // The project of a single file, at the same line.
     Around(PathBuf, Option<usize>, usize),
 }
-fn choose(start: PathBuf, pick: fn(rfd::FileDialog) -> Option<PathBuf>) -> Event {
+fn choose(start: PathBuf, pick: fn(rfd::FileDialog) -> Option<PathBuf>) -> anyhow::Result<Event> {
     // Over SSH, the desktop's own service would open it on the wrong screen.
     let remote = cfg!(target_os = "linux") && std::env::var_os("SSH_CONNECTION").is_some();
     let asked = Instant::now();
     if !remote {
         if let Some(path) = pick(rfd::FileDialog::new().set_directory(&start)) {
-            return Event::Folder(Name::from(path).open().map(Some));
+            return Ok(Event::Folder(Ok(Some(Name::from(path).open()?))));
         }
         // A missing dialog looks like a cancelled one. Nobody cancels it
         // this quickly.
         if asked.elapsed() > Duration::from_millis(300) {
-            return Event::Folder(Ok(None));
+            return Ok(Event::Folder(Ok(None)));
         }
     }
-    Event::Browse(start)
+    Ok(Event::Browse(start))
 }
 
 pub enum Query {
@@ -199,7 +199,8 @@ impl Jobs {
                 if id.stale() {
                     continue;
                 }
-                doc.colorize(syntax, || id.stale(), || repaint.request_repaint());
+                let _ =
+                    caught(|| doc.colorize(syntax, || id.stale(), || repaint.request_repaint()));
             }
         });
         let (load, rx) = mpsc::channel();
@@ -216,7 +217,8 @@ impl Jobs {
                 if cancel() {
                     continue;
                 }
-                let result = pattern.scan(&t, split, cancel);
+                let result = caught(|| pattern.scan(&t, split, cancel));
+                let result = result.unwrap_or_else(|e| Err(e.to_string()));
                 emit(Some(&id), Event::Found(result));
             }
         });
@@ -239,28 +241,26 @@ impl Jobs {
                 if cancel() {
                     continue;
                 }
-                let readable = |hits: anyhow::Result<_>| hits.map_err(|e| format!("{e:#}"));
                 let partial = |hits| emit(Some(&id), Event::Partial(hits));
                 let hits = match q {
                     Query::Paths(q, changes, recent, disk) => {
-                        let hits =
-                            search::paths::lookup(&s, &q, changes, &recent, &disk, partial, cancel);
-                        emit(Some(&id), Event::Results(readable(hits), Origin::Search));
-                        let hits = search::definitions(&s, &q, &disk, cancel);
-                        emit(Some(&id), Event::Definitions(readable(hits)));
+                        let hits = answer(|| {
+                            search::paths::lookup(&s, &q, changes, &recent, &disk, partial, cancel)
+                        });
+                        emit(Some(&id), Event::Results(hits, Origin::Search));
+                        let hits = answer(|| search::definitions(&s, &q, &disk, cancel));
+                        emit(Some(&id), Event::Definitions(hits));
                         continue;
                     }
                     Query::Content(p, options, base, disk, _) => {
-                        search::content(&s, &p, base, &options, &disk, partial, cancel)
+                        answer(|| search::content(&s, &p, base, &options, &disk, partial, cancel))
                     }
                 };
                 // The places are worth no wait.
                 let places = hits.as_ref().map_or(vec![], Clone::clone);
-                emit(Some(&id), Event::Results(readable(hits), Origin::Search));
-                emit(
-                    Some(&id),
-                    Event::Around(search::around(&s, &places, cancel)),
-                );
+                emit(Some(&id), Event::Results(hits, Origin::Search));
+                let around = caught(|| search::around(&s, &places, cancel));
+                emit(Some(&id), Event::Around(around.unwrap_or_default()));
             }
         });
         let hovers = Generation::default();
@@ -468,7 +468,10 @@ impl Jobs {
         });
     }
     pub fn open_link(&self, origin: links::Origin, candidates: Candidates) {
-        self.lookup(move |stale| Event::Open(candidates.resolve(&origin, stale)));
+        self.lookup(
+            |link| Event::Open(link.ok().flatten()),
+            move |stale| Ok(candidates.resolve(&origin, stale)),
+        );
     }
     pub fn hand_off(
         &self,
@@ -510,13 +513,24 @@ impl Jobs {
         comparison: Option<Arc<Snapshot>>,
         places: Vec<(search::Hit, usize)>,
     ) {
-        self.lookup(move |cancel| {
-            let found = search::follow::follow(&root, comparison.as_deref(), &places, cancel);
-            Event::Followed(found)
+        let event = |found| match found {
+            Ok(found) => Event::Followed(found),
+            Err(e) => Event::Results(Err(e), Origin::References),
+        };
+        self.lookup(event, move |cancel| {
+            let comparison = comparison.as_deref();
+            Ok(search::follow::follow(&root, comparison, &places, cancel))
         });
     }
-    fn lookup(&self, task: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Event + Send + 'static) {
-        self.background(self.query.start(), task);
+    /// Something the reader waits for, so it always gets an answer.
+    fn lookup<T: 'static>(
+        &self,
+        event: fn(Result<T, String>) -> Event,
+        task: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> anyhow::Result<T> + Send + 'static,
+    ) {
+        self.background(self.query.start(), move |stale| {
+            event(answer(|| task(stale)))
+        });
     }
 
     // Always runs, since it may be something the user asked the desktop to do.
@@ -540,9 +554,8 @@ impl Jobs {
         known: Vec<(PathBuf, String)>,
         update: Option<remote::Resolved>,
     ) {
-        self.lookup(move |cancel| {
-            let plan = Plan::prepare(repo, goal, known, update, cancel);
-            Event::Prepared(plan.map(Arc::new).map_err(|e| format!("{e:#}")))
+        self.lookup(Event::Prepared, move |cancel| {
+            Plan::prepare(repo, goal, known, update, cancel).map(Arc::new)
         });
     }
 
@@ -551,30 +564,23 @@ impl Jobs {
         // Once confirmed a checkout owns its result, independent of a
         // cancellable search. Shutdown waits for Git to finish.
         self.checkout = Some(thread::spawn(move || {
-            send(
-                None,
-                Event::CheckedOut(plan.apply(&dest).map_err(|e| format!("{e:#}"))),
-            );
+            send(None, Event::CheckedOut(answer(|| plan.apply(&dest))));
         }));
     }
 
     pub fn check_server(&self, remote: remote::Remote, previous: Option<remote::Resolved>) {
         self.background(self.scan.generation.current(), move |stale| {
             let review = previous.as_ref().and_then(|r| r.review.as_ref());
-            Event::ServerTip(remote.resolve(review, stale).map_err(|e| format!("{e:#}")))
+            Event::ServerTip(answer(|| remote.resolve(review, stale)))
         });
     }
 
     pub fn remotes(&self, root: PathBuf) {
-        self.lookup(move |_| Event::Remotes(remote::remotes(&root).map_err(|e| e.to_string())));
+        self.lookup(Event::Remotes, move |_| remote::remotes(&root));
     }
     pub fn listing(&self, project: remote::Project, page: remote::Page, number: usize) {
-        self.lookup(move |stale| {
-            Event::Listing(
-                project
-                    .list(page, number, stale)
-                    .map_err(|e| format!("{e:#}")),
-            )
+        self.lookup(Event::Listing, move |stale| {
+            project.list(page, number, stale)
         });
     }
     pub fn log(
@@ -587,29 +593,22 @@ impl Jobs {
     ) {
         let request = request.clone();
         let limit = limit.max(history::INITIAL);
-        self.lookup(move |stale| {
-            let load = || {
-                if deepen {
-                    request.deepen(&snapshot, stale)?;
-                }
-                let page = history::load(&snapshot, request, limit, stale)?;
-                let reviewed = marks::reviewed(&marks::dir(), &location, &page.rows);
-                anyhow::Ok((page, reviewed))
-            };
-            Event::Log(load().map_err(|e| e.to_string()))
+        self.lookup(Event::Log, move |stale| {
+            if deepen {
+                request.deepen(&snapshot, stale)?;
+            }
+            let page = history::load(&snapshot, request, limit, stale)?;
+            let reviewed = marks::reviewed(&marks::dir(), &location, &page.rows);
+            Ok((page, reviewed))
         });
     }
     pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: Pick) {
-        self.lookup(move |cancel| {
-            Event::Revisions(
-                History::load(&root, &cmp, pick.range(), cancel).map_err(|e| e.to_string()),
-            )
+        self.lookup(Event::Revisions, move |cancel| {
+            History::load(&root, &cmp, pick.range(), cancel)
         });
     }
     pub fn check_range(&self, root: PathBuf, cmp: Compare, pick: Pick) {
-        self.lookup(move |_| {
-            Event::Range(Choice::check(&root, cmp, pick).map_err(|e| e.to_string()))
-        });
+        self.lookup(Event::Range, move |_| Choice::check(&root, cmp, pick));
     }
     pub fn desktop(&self, action: crate::desktop::Desktop, root: PathBuf, path: PathBuf) {
         self.background(self.scan.generation.current(), move |_| {
@@ -623,29 +622,29 @@ impl Jobs {
         });
     }
     pub fn folder(&self, request: Folder) {
-        self.lookup(move |_| {
-            Event::Folder(
-                match request {
-                    Folder::Choose(start) => {
-                        return choose(start, |d| d.set_title("Open folder").pick_folder());
-                    }
-                    Folder::ChooseFile(start) => {
-                        return choose(start, |d| d.set_title("Open file").pick_file());
-                    }
-                    Folder::Open(name) => Some(name.open()),
-                    Folder::Dropped(paths) => Some(open::dropped(paths)),
-                    Folder::Exact(name) => Some(name.folder()),
-                    Folder::Worktree(root) => {
-                        Some(Ok((crate::location::Location::worktree(root), None)))
-                    }
-                    Folder::Around(file, line, column) => Some(open::around(&file, line, column)),
+        let event = |event: Result<_, _>| event.unwrap_or_else(|e| Event::Folder(Err(e)));
+        self.lookup(event, move |_| {
+            let opened = match request {
+                Folder::Choose(start) => {
+                    return choose(start, |d| d.set_title("Open folder").pick_folder());
                 }
-                .transpose(),
-            )
+                Folder::ChooseFile(start) => {
+                    return choose(start, |d| d.set_title("Open file").pick_file());
+                }
+                Folder::Open(name) => name.open()?,
+                Folder::Dropped(paths) => open::dropped(paths)?,
+                Folder::Exact(name) => name.folder()?,
+                Folder::Worktree(root) => (crate::location::Location::worktree(root), None),
+                Folder::Around(file, line, column) => open::around(&file, line, column)?,
+            };
+            Ok(Event::Folder(Ok(Some(opened))))
         });
     }
     pub fn project_branches(&self, roots: std::collections::BTreeSet<PathBuf>) {
-        self.lookup(move |stale| Event::ProjectBranches(git::project_branches(roots, stale)));
+        self.lookup(
+            |branches| Event::ProjectBranches(branches.unwrap_or_default()),
+            move |stale| Ok(git::project_branches(roots, stale)),
+        );
     }
 
     pub fn worktrees(&self, root: PathBuf) {
@@ -653,7 +652,7 @@ impl Jobs {
         let emit = self.send.clone();
         thread::spawn(move || {
             let stale = || id.stale();
-            let list = git::checkouts(&root, &stale).map_err(|e| e.to_string());
+            let list = answer(|| git::checkouts(&root, &stale));
             let trees = list.as_ref().map(|l| l.trees.clone()).unwrap_or_default();
             emit(Some(&id), Event::Worktrees(list));
             let bases = git::Mainline::read(&root, &stale);
