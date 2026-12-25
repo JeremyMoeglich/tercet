@@ -608,6 +608,10 @@ fn a_marked_change_stays_the_place_being_read_when_the_text_moves() {
         view.offset = Some(vec2(20., view.scroll.y));
         show(&mut view, false);
         assert_eq!(view.here(&t).unwrap().1, 49);
+        if split {
+            view.follow_split(&t, false);
+            assert_eq!(view.focus, Some(view.anchor.row));
+        }
     }
 }
 

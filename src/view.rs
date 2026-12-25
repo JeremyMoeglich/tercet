@@ -139,6 +139,10 @@ impl View {
     }
 
     pub fn restore_reading(&mut self, t: &Text) {
+        // A jump that just landed is ahead of the last reading position.
+        if self.anchor.jumping() {
+            return;
+        }
         if self.reading_page == t.page {
             self.anchor = self.reading;
         }
@@ -160,16 +164,18 @@ impl View {
             let n = row.line(side)?;
             after.iter().position(|r| r.line(side) == Some(n))
         };
-        // A jump that just landed is ahead of the last reading position.
-        if !self.anchor.jumping() {
-            self.restore_reading(t);
-        }
-        self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
-            .or_else(|| remap(self.anchor.row, None))
+        self.restore_reading(t);
+        let read = self.anchor;
+        self.anchor.row = remap(read.row, Some(read.side))
+            .or_else(|| remap(read.row, None))
             .unwrap_or_default();
         let found = self.find.active(t, before);
         self.focus = self.focus.and_then(|i| {
             let found = found.filter(|&(row, ..)| row == i).map(|(_, side, _)| side);
+            if self.selection.is_none() && found.is_none() && read.row == i {
+                // The marked line is the one that keeps its place.
+                return Some(self.anchor.row);
+            }
             remap(i, self.selection.map_or(found, |s| s.pane))
         });
         self.selection = self.selection.and_then(|mut s| {
