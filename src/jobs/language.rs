@@ -124,7 +124,8 @@ fn navigate(
     let find =
         |options| search::content(&files, &pos.word, pos.base, &options, &disk, |_| {}, cancel);
     let mut hits = match target {
-        Target::Definition if pos.prose => {
+        // A name in another case is only the same to its own language.
+        Target::Definition if pos.prose && pos.language.case_sensitive() => {
             search::definitions(&files, &pos.word, pos.base, &disk, cancel)
         }
         Target::Definition => find(search::Options::definition(pos.language)),
@@ -148,6 +149,7 @@ fn a_name_in_prose_can_be_in_any_language() -> anyhow::Result<()> {
         "fn load() {\n    let size = 1;\n}\n",
     )?;
     std::fs::write(dir.path().join("b.py"), "def load():\n")?;
+    std::fs::write(dir.path().join("c.rpgle"), "**free\ndcl-proc getCust;\n")?;
     let mut session = lsp::Session::new(Arc::new(|_, _| {}));
     let mut find = |word: &str, language, prose| {
         let pos = Position {
@@ -165,6 +167,7 @@ fn a_name_in_prose_can_be_in_any_language() -> anyhow::Result<()> {
     assert_eq!(find("load", Syntax::MARKDOWN, true), ["a.rs", "b.py"]);
     assert_eq!(find("load", lua, true), ["a.rs", "b.py"]);
     assert_eq!(find("load", lua, false), [""; 0]);
+    assert_eq!(find("GETCUST", Syntax::RPG, true), ["c.rpgle"]);
     // Prose hardly means a local value.
     assert_eq!(find("size", lua, true), [""; 0]);
     Ok(())

@@ -130,9 +130,10 @@ impl Session {
 }
 
 // The fields of a union belong to several types, and the pattern `{ size }`
-// names both a variable and a field. Overloads are one answer, as are a constructor and its
-// class. Where one of the names is the place asked about, the others are meant,
-// unless they are in the same file and no grammar tells them from overloads.
+// names both a variable and a field. Overloads are one answer, as are a
+// constructor and its class. Where one of the names is the place asked about,
+// the others are meant, unless they are in the same file and no grammar tells
+// them from overloads.
 fn distinguish(root: &Path, mut found: Vec<Hit>, pos: &Position) -> Vec<Hit> {
     found.sort_by_key(|h| !pos.at(h));
     let mut budget = BYTES;

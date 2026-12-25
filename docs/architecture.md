@@ -189,10 +189,10 @@ choices call `close`. Opening a file or changing its mode calls `interrupt`,
 which leaves pickers and messages alone. So does any key or click while a
 definition, a link or the next result is on its way.
 [Messages](../src/app/status.rs) go away with time, Esc or the next command.
-Rows stay on screen until the reply that replaces them. The
-[text search and the uses of a name](../src/app/results.rs)
-are the only lists kept after their picker closes. The session owns both, and
-the dialog and F4 work on the one shown last.
+Rows stay on screen until the reply that replaces them. The [text search and
+the uses of a name](../src/app/results.rs) are the only lists kept after their
+picker closes. The session owns both, and the dialog and F4 work on the one
+shown last.
 
 A decoder can panic on a file that nobody has tried before. A worker runs
 such code through [caught](../src/work.rs), which turns the panic into an error

@@ -115,7 +115,7 @@ In a comparison, a use that the change reached is marked **Modified** or **Added
 
 The list stays while you or an agent edit the files, so you can fix a use, press F4 and go on. Uses move with their code and drop out once the name is gone from there, even if you renamed the definition first. On a use you came to from the list, or where there is no name, **Shift+F12** brings the list back. Click a name first to ask again.
 
-A field belongs to the type its value has where the field is used. Two fields that share a name stay apart. In TypeScript a value can be passed as another type that it satisfies, and what happens to it there is listed under that other type. For a field read through a union, the list covers that field in each type of the union. An object that never gets the type’s name isn't listed as constructed.
+A field belongs to the type its value has where the field is used. Two fields that share a name stay apart. In TypeScript a value can be passed as another type that it satisfies, and what happens to it there is listed under that other type. For a field read through a union, the list covers that field in each type of the union. An object that never gets the type’s name, directly or from what it is passed to, isn't listed as constructed.
 
 This works in working files in Rust, TypeScript and JavaScript. Other languages with a server get a plain list. A change made through another name for the same value counts as a read. TypeScript counts `push`, `set` and similar built-in methods as changes, but it can't tell whether your own methods change a value.
 
