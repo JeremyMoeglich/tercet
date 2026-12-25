@@ -753,6 +753,7 @@ fn a_long_file_is_compared_as_well_as_a_short_one_unless_it_would_take_minutes()
     let side = |s: &str| -> String { (0..60_000).map(|i| format!("{i}\n{s}{i}\n")).collect() };
     let started = std::time::Instant::now();
     assert_eq!(count(&side("a"), &side("b")), (60_000, 60_000));
+    Text::new(&side("a"), &side("b").replace('\n', "\n  "), "txt");
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 

@@ -4,7 +4,7 @@ use super::{Files, Pair};
 use crate::work::caught;
 use eframe::egui::Context;
 use hayro_svg::RenderCache;
-use imara_diff::{Algorithm, Diff, Hunk, InternedInput};
+use imara_diff::{Hunk, InternedInput};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     iter::once,
@@ -128,7 +128,7 @@ fn pair(before: &[u64], after: &[u64]) -> Vec<(Pair, bool)> {
     let mut input = InternedInput::default();
     input.update_before(before.iter().copied());
     input.update_after(after.iter().copied());
-    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let diff = crate::diff::compute(&input);
     let end = Hunk {
         before: before.len() as u32..before.len() as u32,
         after: after.len() as u32..after.len() as u32,

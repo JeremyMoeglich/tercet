@@ -547,7 +547,7 @@ fn passages(
     let mut input = InternedInput::default();
     input.update_before(words[0].iter().copied());
     input.update_after(words[1].iter().copied());
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    let mut diff = compute(&input);
     // Where an addition fits in several places, prefer whole lines.
     diff.postprocess_with_heuristic(&input, |side: &[Token], hunk: Range<u32>, earliest| {
         // This runs for the new side, then for the old one.
