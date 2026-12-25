@@ -306,11 +306,11 @@ impl Strip {
         self.origin.x - self.left + prefix(painter, before, f32::INFINITY, self.advance).1
     }
 
-    pub fn paint(self, code: &Painter, line: &Line, y: f32, spaces: bool, missing: bool) {
+    pub fn paint(&self, code: &Painter, line: &Line, y: f32, spaces: bool, missing: bool) {
         if spaces {
             self.whitespace(code, line, y);
         }
-        if missing && self.bytes.end == line.raw.len() {
+        if missing {
             let at = pos2(self.x(usize::MAX), y);
             let text = code.layout_no_wrap("No newline".into(), FontId::proportional(11.), DIM);
             if at.x + text.size().x + 6. <= code.clip_rect().right() {
@@ -321,7 +321,7 @@ impl Strip {
                 code.hline((center.x - 2.)..=(center.x + 2.), y, Stroke::new(1.25, DIM));
             }
         }
-        code.galley(self.origin, self.galley, CODE);
+        code.galley(self.origin, self.galley.clone(), CODE);
     }
 
     fn whitespace(&self, p: &Painter, line: &Line, y: f32) {

@@ -81,6 +81,16 @@ impl Grid {
     }
 }
 
+pub(super) struct Mouse {
+    pub at: Option<Pos2>,
+    pub pressed: bool,
+    pub down: bool,
+    /// Whether to explain what it rests on.
+    pub hover: bool,
+    /// Whether the key that follows names and links is down.
+    pub follow: bool,
+}
+
 /// What all lines of a frame have in common.
 pub(super) struct Frame<'a> {
     pub hit: &'a Hit,
@@ -100,6 +110,8 @@ pub(super) struct Frame<'a> {
     pub active: bool,
     pub popup_open: bool,
     pub keys: bool,
+    pub mouse: Mouse,
+    /// Whether the caret moved.
     pub moved: bool,
     pub spaces: bool,
     /// Whether the end of the last line can be missing.
@@ -112,12 +124,21 @@ impl View {
         ui: &Ui,
         t: &Arc<Text>,
         (hit, snapshot, leads): (&'a Hit, Option<&'a Snapshot>, &Leads<'a>),
-        active: bool,
+        input: TextInput,
         prefs: &Preferences,
     ) -> Frame<'a> {
+        let active = !matches!(input, TextInput::Blocked);
         let popup_open = Popup::is_any_open(ui.ctx());
         let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
         let language = self.options.language_of(t.file_info);
+        let hover = matches!(input, TextInput::Hover) && !popup_open;
+        let mouse = ui.input(|i| Mouse {
+            at: i.pointer.interact_pos(),
+            pressed: i.pointer.primary_pressed(),
+            down: i.pointer.primary_down(),
+            hover: hover && !i.pointer.primary_down(),
+            follow: active && !popup_open && i.modifiers.command,
+        });
         let grid = self.grid(ui, t, prefs);
         let found = self.find.reveal(t, self.rows(t));
         let collapsed = prefs.collapse && self.mode == Mode::Compare && t.book.is_none();
@@ -207,6 +228,7 @@ impl View {
             active,
             popup_open,
             keys,
+            mouse,
             moved,
             spaces,
             ends,

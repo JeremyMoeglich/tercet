@@ -1,7 +1,7 @@
 //! A source row owns its menu while the pointer moves over the popup.
 //! Return actions only for the current frame, never as state on the file.
 use super::*;
-use crate::{git::Snapshot, links, selection::SMALL_TEXT_LIMIT, text_menu::Action};
+use crate::{git::Snapshot, links, lsp::Target, selection::SMALL_TEXT_LIMIT, text_menu::Action};
 
 pub enum TextAction {
     Copy(Selection),

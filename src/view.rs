@@ -1,20 +1,23 @@
 mod audio;
 mod frame;
 use frame::{Frame, Grid, Page, Pages};
+use paint::Drawn;
 pub mod images;
 mod line;
 mod menu;
 pub use menu::TextAction;
 mod navigation;
+mod paint;
+mod pointer;
 pub use images::{Background, Flash, ImageView, ImageZoom, Zoom};
 
 use crate::{
     document::{Mode, Text},
     find::Place,
     links::Candidates,
-    lsp::{Position, Target},
+    lsp::Position,
     moves::Link,
-    overlap::{self, Mark, Overlap},
+    overlap::Overlap,
     preferences::Preferences,
     search::Hit,
     selection::{Selection, SelectionKind},
@@ -286,666 +289,37 @@ impl View {
             ui.centered_and_justified(|ui| ui.label("Empty file"));
             return None;
         }
-        let active = !matches!(input, TextInput::Blocked);
-        let frame = self.prepare(ui, t, (hit, snapshot, &leads), active, prefs);
+        let frame = self.prepare(ui, t, (hit, snapshot, &leads), input, prefs);
         let Frame {
-            hit,
-            snapshot,
-            active,
-            overlap,
-            names,
-            language,
-            ref pages,
-            grid:
-                Grid {
-                    viewport,
-                    track,
-                    numbers,
-                    gutter,
-                    advance,
-                    wrap,
-                    ..
-                },
+            pages,
+            grid,
             extent,
-            width,
-            found,
-            ref change,
-            popup_open,
-            keys,
-            moved: cursor_moved,
-            spaces,
-            ends: file_text,
             ..
-        } = frame;
-        let split = frame.grid.middle.is_some();
+        } = &frame;
+        let extent = *extent;
+        let Grid {
+            viewport, track, ..
+        } = *grid;
         let flow = &pages.current().flow;
-        let hex = t.is_hex();
-        let mut action = None;
-        let mut pointed = None;
-        let scroll = ScrollArea::new([!wrap, false])
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let scroll = ScrollArea::new([!grid.wrap, false])
             .auto_shrink([false, false])
             .max_width(viewport.width())
             .horizontal_scroll_offset(self.scroll.x)
-            .id_salt(("code", &hit.path, self.mode, wrap));
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let pressing = ui.input(|i| i.pointer.primary_pressed());
-        let down = ui.input(|i| i.pointer.primary_down());
-        let hover = matches!(input, TextInput::Hover) && !down && !popup_open;
-        let cmd = ui.input(|s| s.modifiers.command);
-        let current = t.page;
-        let mut expand = None::<&crate::wrap::Fold>;
-        let mut visible_mark = None;
-        let mut horizontal = None::<(f32, Selection)>;
+            .id_salt(("code", &hit.path, self.mode, grid.wrap));
+        let mut drawn = Drawn::default();
+        let mut expand = None;
         let out = scroll.show_viewport(ui, |ui, area| {
             // Vertical scrolling is ours, so egui clips only horizontally.
             ui.shrink_clip_rect(viewport);
-            ui.set_min_size(vec2(width, viewport.height()));
-            let top = self.scroll.y;
-            let visible = pages.iter().flat_map(|page| {
-                let first = ((top - page.origin) / HEIGHT).floor() as usize;
-                let end = ((top + area.height() - page.origin) / HEIGHT).ceil() as usize;
-                let last = page.flow.start(page.rows().len());
-                (first..end.min(last)).map(move |visual| (page, visual))
-            });
-            let mut occurrences = [Vec::new(), Vec::new()];
-            let mut marks = [Vec::new(), Vec::new()];
-            let mut marked = [None, None];
-            let mut folds = vec![];
-            for (page, visual) in visible {
-                let (t, map) = (&page.text, &page.flow);
-                let i = map.row(visual);
-                let row = page.rows()[i];
-                let part = visual - map.start(i);
-                let painter = ui.painter();
-                let y = viewport.top() + page.origin + visual as f32 * HEIGHT - top;
-                let rect = Rect::from_x_y_ranges(viewport.x_range(), y..=y + HEIGHT);
-                if let Some(fold) = map.hidden(i) {
-                    folds.push((rect, fold));
-                    continue;
-                }
-                let sides = if split {
-                    0..2
-                } else if row.b.is_some() {
-                    1..2
-                } else {
-                    0..1
-                };
-                for side in sides {
-                    let parts = map.pieces(i, side);
-                    let n = row.line(side).filter(|_| part < parts);
-                    let dx = area.left();
-                    let r = frame.grid.pane(rect, side);
-                    // What was read elsewhere is calm, so that the rest stands out.
-                    let (mark, link) = n.map_or((Mark::Same, None), |n| {
-                        let line = t.number(side, n);
-                        let diff = (self.mode == Mode::Compare).then_some(row.changed);
-                        let (mark, link) = overlap::mark(overlap, side, line, diff);
-                        (mark, link.map(|link| (link, line)))
-                    });
-                    let known = mark == Mark::Known;
-                    // Its words were compared with a line that stayed here.
-                    let moved = link.is_some_and(|(l, n)| l.moved_at(n));
-                    let fill = match mark {
-                        Mark::Same => (n.is_none() && row.changed).then_some(PANEL),
-                        Mark::Known => Some(KNOWN),
-                        Mark::Changed => Some(DIFF[side].line),
-                    };
-                    if let Some(fill) = fill {
-                        painter.rect_filled(r, 0, fill);
-                    }
-                    if current == t.page && (change.contains(&i) || self.focus == Some(i)) {
-                        if change.is_empty() {
-                            painter.rect_filled(r, 0, LINE_FOCUS);
-                        }
-                        let width = if change.is_empty() { 2. } else { 3. };
-                        painter.rect_filled(
-                            Rect::from_min_size(r.min, vec2(width, HEIGHT)),
-                            0,
-                            ACCENT,
-                        );
-                    }
-                    let Some(n) = n else { continue };
-                    if let Some(gutter) = &self.gutter {
-                        let number = t.number(1, n);
-                        let first = part == 0 && (n == 0 || t.number(1, n - 1) != number);
-                        let last = n + 1 == t.lines[1].len()
-                            && part + 1 == map.pieces(i, 1)
-                            && t.book.as_ref().is_none_or(|b| {
-                                b.count()
-                                    .is_ok_and(|(count, done)| done && t.page + 1 == count)
-                            });
-                        gutter.paint(painter, r, number, first, last);
-                    }
-                    let at = |x: f32| pos2(r.left() + x, r.center().y);
-                    for (j, m) in [row.a, row.b].into_iter().enumerate() {
-                        if part != 0 || (split && j != side) {
-                            continue;
-                        }
-                        if let (Some(m), Some(numbers)) = (m, numbers) {
-                            painter.text(
-                                at(numbers[j]),
-                                Align2::RIGHT_CENTER,
-                                (t.number(j, m) + 1).to_string(),
-                                FontId::monospace(11.5),
-                                match mark {
-                                    Mark::Same => GUTTER,
-                                    Mark::Known => MOVE_INK,
-                                    Mark::Changed => DIFF[side].number,
-                                },
-                            );
-                        }
-                    }
-                    let signed = row.changed || mark == Mark::Changed;
-                    if signed && part == 0 {
-                        painter.text(
-                            at(gutter - 10.),
-                            Align2::CENTER_CENTER,
-                            if side == 0 { "−" } else { "+" },
-                            FontId::monospace(14.),
-                            DIFF[side].sign,
-                        );
-                    }
-                    let line = &t.lines[side][n];
-                    let piece = map.piece(i, side, part, line.raw.len());
-                    let spans = page.styles.as_ref().and_then(|s| s.show(side, n));
-                    let mut clip = r;
-                    clip.min.x = (clip.left() + gutter).min(clip.right());
-                    let code = painter.with_clip_rect(clip);
-                    let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
-                    let x = |index| strip.x(index);
-                    if side == 1
-                        && active
-                        && !popup_open
-                        && let Some(&column) = self.updates.get(&n)
-                        && (piece.start..piece.end).contains(&column)
-                        && clip.x_range().contains(x(column - piece.start))
-                        && rect.top() >= viewport.top()
-                        && rect.bottom() <= viewport.bottom()
-                    {
-                        self.updates.remove(&n);
-                        ui.ctx().request_repaint();
-                    }
-                    let target = |index| strip.target(&code, &line.raw, index);
-                    if !wrap
-                        && self.anchor.jumping()
-                        && self.selection.is_none()
-                        && (t.page, i, side) == (current, self.anchor.row, self.anchor.side)
-                        && self.anchor.column > 0
-                    {
-                        let at = target(self.anchor.column);
-                        if at < clip.left() || at > clip.right() - 24. {
-                            let context = if self.focus.is_some() {
-                                clip.width() / 3.
-                            } else {
-                                4.
-                            };
-                            self.offset =
-                                Some(vec2((dx + at - clip.left() - context).max(0.), top));
-                            ui.ctx().request_discard("Reveal reading position");
-                        }
-                    }
-                    // If the reader panned sideways, carry the first visible
-                    // column of the nearest actual line into the wrapped view.
-                    if dx > 0. && strip.contains(clip.left() + 4.) {
-                        let distance = (r.center().y - viewport.center().y).abs();
-                        if horizontal.is_none_or(|(best, _)| distance < best) {
-                            let col = strip.hit(clip.left() + 4.).0;
-                            horizontal =
-                                Some((distance, Selection::reading(t.page, Some(side), (i, col))));
-                        }
-                    }
-                    let on_number = |p: Pos2| !hex && p.x < clip.left() - 15.;
-                    let response = ui
-                        .interact(
-                            r,
-                            ui.scope_id().with((t.page, i, part, side)),
-                            Sense::click_and_drag(),
-                        )
-                        .on_hover_cursor(if pointer.is_some_and(on_number) {
-                            CursorIcon::Default
-                        } else {
-                            CursorIcon::Text
-                        });
-                    let mut over_link = false;
-                    if let Some((link, number)) = link {
-                        let bar = if self.gutter.is_some() { 10. } else { 6. };
-                        painter.vline(r.left() + bar, r.y_range(), Stroke::new(2., MOVE_INK));
-                        let first = number == link.here.start && t.position(side, n).1 == 0;
-                        let title = if first && part + 1 == parts {
-                            strip.move_label(&code, hit, link, r.center().y)
-                        } else {
-                            Rect::NOTHING
-                        };
-                        over_link = response.hover_pos().is_some_and(|p| {
-                            p.x < r.left() + bar + 2.
-                                || (p.x >= clip.left() - 15. && p.x < clip.left())
-                                || title.contains(p)
-                        });
-                        if !signed && (first && part == 0 || over_link) {
-                            painter.text(
-                                at(gutter - 10.),
-                                Align2::CENTER_CENTER,
-                                "↗",
-                                FontId::monospace(14.),
-                                MOVE_INK,
-                            );
-                        }
-                        if over_link {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            if response.clicked() {
-                                self.focus = (current == t.page).then_some(i);
-                                self.selection = Some(Selection::reading(
-                                    t.page,
-                                    split.then_some(side),
-                                    (i, piece.start),
-                                ));
-                                action = Some(TextAction::Follow(
-                                    link.clone(),
-                                    link.destination(number),
-                                ));
-                            } else if hover {
-                                response.clone().on_hover_text_at_pointer(format!(
-                                    "{}\nGo to line {}",
-                                    link.label(),
-                                    link.destination(number) + 1
-                                ));
-                            }
-                        }
-                    }
-                    let column = |p: Pos2| piece.start + strip.hit(p.x).0;
-                    let glyph = |p: Pos2| piece.start + strip.hit(p.x).1;
-                    if pressing
-                        && !over_link
-                        && (response.is_pointer_button_down_on() || response.clicked())
-                        && !ui.input(|s| s.modifiers.command)
-                        && let Some(ptr) = ui.input(|s| s.pointer.press_origin()).or(pointer)
-                    {
-                        self.focus = (current == t.page).then_some(i);
-                        self.preferred_column = None;
-                        self.selection = Some(self.clicks.press(
-                            &response,
-                            ptr,
-                            on_number(ptr),
-                            self.selection,
-                            Selection::start(t.page, split.then_some(side), (i, column(ptr))),
-                        ));
-                    }
-                    if let Some(sel) = &mut self.selection
-                        && sel.kind == SelectionKind::Dragging
-                        && sel.pane.is_none_or(|s| s == side)
-                        && let Some(ptr) = pointer
-                    {
-                        let ptr = pos2(ptr.x.clamp(clip.left(), clip.right()), ptr.y);
-                        let y = ptr.y.clamp(viewport.top(), viewport.bottom() - 0.1);
-                        // Dragging through the spacer below a shorter side
-                        // extends to EOL. The spacer itself is not a text row.
-                        let extra = map.pieces(i, 1 - side).saturating_sub(parts);
-                        let past_end = y >= r.bottom()
-                            && part + 1 == parts
-                            && (y < r.bottom() + extra as f32 * HEIGHT
-                                || (t.page + 1 == extent.count && n + 1 == t.lines[side].len()));
-                        if past_end || (r.top() <= y && y < r.bottom()) {
-                            sel.whole = None;
-                            sel.head_page = t.page;
-                            sel.head = (
-                                i,
-                                if past_end {
-                                    crate::selection::columns(&line.raw)
-                                } else {
-                                    column(ptr)
-                                },
-                            );
-                            self.clicks.drag(sel, t, language, &line.raw, glyph(ptr));
-                        }
-                    }
-                    let right_click = active && response.secondary_clicked();
-                    let menu =
-                        right_click || (active && popup_open && response.context_menu_opened());
-                    // The pointer moves over the menu. Keep the original glyph
-                    // as the definition target until the menu closes.
-                    let pointer = if right_click {
-                        response.interact_pointer_pos()
-                    } else if menu {
-                        Popup::position_of_id(ui.ctx(), Popup::default_response_id(&response))
-                    } else if hover || (cmd && active && !popup_open) {
-                        response.hover_pos()
-                    } else {
-                        None
-                    };
-                    let mut symbol = None;
-                    let mut candidates = None;
-                    // Where a followed name or field was, for Back.
-                    let mut source = None;
-                    if let Some(ptr) = pointer {
-                        let col = column(ptr);
-                        let idx = glyph(ptr);
-                        if right_click
-                            && !self.selection.as_ref().is_some_and(|s| {
-                                s.range(t, i, side)
-                                    .is_some_and(|range| range.contains(&idx))
-                            })
-                        {
-                            self.focus = (current == t.page).then_some(i);
-                            self.preferred_column = None;
-                            self.selection =
-                                Some(Selection::reading(t.page, split.then_some(side), (i, col)));
-                        }
-                        if !hex && ptr.x >= clip.left() && strip.contains(ptr.x) {
-                            if cmd || menu {
-                                candidates = self.candidates(t, side, n, idx);
-                            }
-                            if language == crate::language::Language::JSON && !menu {
-                                if cmd {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    if response.clicked() {
-                                        source = Some(Selection::reading(
-                                            t.page,
-                                            split.then_some(side),
-                                            (i, idx),
-                                        ));
-                                        action = Some(TextAction::Explore);
-                                    }
-                                } else if t.book.is_none()
-                                    && spans.is_some_and(|spans| {
-                                        let at = crate::selection::byte_at(&line.raw, idx);
-                                        let i = spans.partition_point(|(end, _)| *end <= at);
-                                        spans.get(i).is_some_and(|&(_, color)| {
-                                            color != DIM && color != CODE
-                                        })
-                                    })
-                                {
-                                    let field = HoverTarget::Field(side, n, idx);
-                                    if let Some(h) = &self.hover
-                                        && h.target == field
-                                    {
-                                        h.schema.tooltip(&response);
-                                    }
-                                    pointed = Some(field);
-                                }
-                            } else if names {
-                                symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
-                            }
-                            if cmd && response.clicked() && symbol.is_some() {
-                                // Back should return to the link, even when
-                                // the caret was somewhere else.
-                                let mut word =
-                                    Selection::reading(t.page, split.then_some(side), (i, idx));
-                                word.word(language, &line.raw);
-                                std::mem::swap(&mut word.head, &mut word.anchor);
-                                source = Some(word);
-                            }
-                        }
-                    }
-                    let candidates = candidates.map(|c| HoverTarget::Links((t.page, side, n), c));
-                    let link = self
-                        .hover
-                        .as_ref()
-                        .filter(|h| candidates.as_ref() == Some(&h.target))
-                        .and_then(|h| h.link.as_ref());
-                    let link_ready = link.is_some();
-                    if menu {
-                        let link = link.map(|l| l.target.clone());
-                        action =
-                            self.line_menu(&response, t, hit, snapshot, (i, side), (symbol, link));
-                    } else if let Some(p) = symbol {
-                        if cmd {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if cmd && response.clicked() {
-                            action = Some(TextAction::Navigate(p, Target::Definition));
-                        } else if !cmd && !p.base && crate::lsp::supported(language) {
-                            let target = HoverTarget::Symbol(p);
-                            if let Some(hover) = &self.hover
-                                && hover.target == target
-                                && let Some(text) = &hover.text
-                            {
-                                Tooltip::for_widget(&response)
-                                    .at_pointer()
-                                    .gap(10.)
-                                    .width(520.)
-                                    .show(|ui| {
-                                        ui.set_max_width(520.);
-                                        ui.add(Label::new(text.clone()).wrap());
-                                    });
-                            }
-                            pointed = Some(target);
-                        }
-                    }
-                    if let Some(target) = candidates {
-                        if link_ready && !menu {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if !menu && response.clicked() {
-                            if let HoverTarget::Links(_, candidates) = target {
-                                let otherwise = action.take().map(|a| (source.take(), Box::new(a)));
-                                action = Some(TextAction::Open(candidates, otherwise));
-                            }
-                        } else {
-                            pointed = Some(target);
-                        }
-                    }
-                    if let Some(source) = source {
-                        self.stand(source, current);
-                    }
-                    if let Some(Hover {
-                        target: HoverTarget::Links(at, _),
-                        link: Some(link),
-                        ..
-                    }) = &self.hover
-                        && *at == (t.page, side, n)
-                    {
-                        let column = |byte| crate::selection::columns(&line.raw[..byte]);
-                        if let Some(span) =
-                            piece.local(column(link.span.start)..column(link.span.end))
-                        {
-                            let (a, b) = strip.span(&span);
-                            code.hline(a..=b, r.bottom() - 3., Stroke::new(1., ACCENT));
-                        }
-                    }
-                    let words = line.highlights.iter().filter(|_| !moved);
-                    for range in words {
-                        let Some(span) = piece.local(range.clone()) else {
-                            continue;
-                        };
-                        let (a, b) = strip.span(&span);
-                        if visible_mark.is_none()
-                            && self.focus == Some(i)
-                            && t.page == current
-                            && clip.x_range().contains(a)
-                        {
-                            visible_mark = Some(Selection::reading(
-                                current,
-                                Some(side),
-                                (i, piece.start + span.start),
-                            ));
-                        }
-                        code.rect_filled(
-                            Rect::from_x_y_ranges(a..=b, r.y_range()),
-                            2,
-                            DIFF[side].word.gamma_multiply(if known { 0.5 } else { 1. }),
-                        );
-                    }
-                    if marked[side] != Some((t.page, i)) {
-                        self.occurrences.ranges(
-                            t,
-                            side,
-                            n,
-                            |p| pages.at(p).map(|page| &*page.text),
-                            &mut occurrences[side],
-                        );
-                        if let Some(s) = &self.selection
-                            && s.kind == SelectionKind::Search
-                        {
-                            marks[side].clear();
-                            if let Some(span) = s.range(t, i, side) {
-                                marks[side].push((span.start, span.end, true));
-                            }
-                        } else {
-                            // Wrapped pieces share one pass. On a jump, include
-                            // the destination even when it is offscreen.
-                            let visible = if wrap || found.is_some_and(|(row, ..)| row == i) {
-                                0..line.raw.len()
-                            } else {
-                                strip.bytes.clone()
-                            };
-                            self.find.ranges(t, i, side, n, visible, &mut marks[side]);
-                        }
-                        marked[side] = Some((t.page, i));
-                    }
-                    let matches = &occurrences[side];
-                    let first = matches.partition_point(|range| range.end <= piece.start);
-                    for range in &matches[first..] {
-                        if range.start >= piece.end {
-                            break;
-                        }
-                        if let Some(span) = piece.local(range.clone()) {
-                            let (a, b) = strip.span(&span);
-                            if a > clip.right() {
-                                break;
-                            }
-                            if b > clip.left() {
-                                code.rect_filled(
-                                    Rect::from_x_y_ranges(a..=b, r.y_range()).shrink2(vec2(0., 1.)),
-                                    2,
-                                    OCCURRENCE,
-                                );
-                            }
-                        }
-                    }
-                    let first_mark = marks[side].partition_point(|&(_, end, _)| end < piece.start);
-                    for &(start, end, active) in &marks[side][first_mark..] {
-                        if start >= piece.end {
-                            break;
-                        }
-                        let Some(span) = piece.local(start..end) else {
-                            continue;
-                        };
-                        let (a, b) = strip.span(&span);
-                        let mark = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range())
-                            .shrink2(vec2(0., 1.));
-                        code.rect_filled(mark, 2, if active { CURRENT_MATCH } else { MATCH });
-                        if active {
-                            code.rect_stroke(
-                                mark,
-                                2,
-                                Stroke::new(1., MATCH_EDGE),
-                                StrokeKind::Inside,
-                            );
-                            // A match in hex can have several marks. Go to the first.
-                            let first = marks[side].iter().find(|mark| mark.2);
-                            let first = first.is_some_and(|mark| mark.0 == start);
-                            if first
-                                && start >= piece.start
-                                && self.focus == Some(i)
-                                && t.page == current
-                                && clip.x_range().contains(a)
-                            {
-                                let at = Selection::reading(current, Some(side), (i, start));
-                                visible_mark = Some(at);
-                            }
-                            let jump = found.is_some_and(|(row, ..)| row == i);
-                            if !wrap
-                                && first
-                                && (jump || self.anchor.jumping() && self.focus == Some(i))
-                                && (a < clip.left() || b > clip.right())
-                            {
-                                let at = target(span.start);
-                                self.offset = Some(vec2(
-                                    (dx + at - clip.left() - 24.).max(0.),
-                                    self.scroll.y,
-                                ));
-                                ui.ctx().request_repaint();
-                            }
-                        }
-                    }
-                    let cursor = self
-                        .selection
-                        .as_ref()
-                        .filter(|s| s.kind != SelectionKind::Search);
-                    if let Some(sel) = cursor
-                        && let Some(span) =
-                            sel.range(t, i, side).and_then(|range| piece.local(range))
-                    {
-                        let fill = if sel.kind == SelectionKind::Reading {
-                            SELECTION.gamma_multiply(0.65)
-                        } else {
-                            SELECTION
-                        };
-                        let (a, b) = strip.span(&span);
-                        code.rect_filled(Rect::from_x_y_ranges(a..=b, r.y_range()), 0, fill);
-                    }
-                    // The picker can still own keyboard focus on the
-                    // frame that positions the caret at a distant column.
-                    if let Some(sel) = cursor
-                        && sel.head_page == t.page
-                        && sel.whole.is_none()
-                        && sel.head.0 == i
-                        && sel.pane.is_none_or(|s| s == side)
-                        && map.visual(i, side, sel.head.1) == map.start(i) + part
-                    {
-                        let cx = x(if sel.head.1 == usize::MAX {
-                            usize::MAX
-                        } else {
-                            sel.head.1 - piece.start
-                        });
-                        self.caret = Some(Rect::from_x_y_ranges(viewport.x_range(), r.y_range()));
-                        // Only promise typing where it works.
-                        let reading = sel.kind == SelectionKind::Reading;
-                        if keys && (reading || sel.edit_points(t).is_none()) {
-                            let y = r.bottom() - 3.;
-                            code.hline(cx..=cx + advance, y, Stroke::new(1.5, DIM));
-                        } else if keys {
-                            code.vline(
-                                cx,
-                                (r.top() + 2.)..=(r.bottom() - 2.),
-                                Stroke::new(1.5, CARET),
-                            );
-                        }
-                        if !wrap
-                            && (cursor_moved
-                                || self.anchor.jumping()
-                                || (sel.kind == SelectionKind::Dragging && !down && sel.empty()))
-                            && (cx < clip.left() + 2. || cx > clip.right() - 8.)
-                        {
-                            let x = dx + target(sel.head.1) - clip.left();
-                            let offset = if x <= clip.width() - 8. {
-                                0.
-                            } else if self.anchor.jumping() {
-                                x - clip.width() / 3.
-                            } else if cx < clip.left() + 2. {
-                                x - 24.
-                            } else {
-                                x - (clip.width() - 28.).max(0.)
-                            };
-                            self.offset = Some(vec2(offset.max(0.), self.scroll.y));
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                    let missing = file_text
-                        && n + 1 == t.lines[side].len()
-                        && t.missing_newline(side)
-                        && (prefs.whitespace
-                            || (self.mode == Mode::Compare
-                                && row.changed
-                                && !t.missing_newline(1 - side)));
-                    if hover
-                        && missing
-                        && strip.bytes.end == line.raw.len()
-                        && response
-                            .hover_pos()
-                            .is_some_and(|p| (-4.0..69.).contains(&(p.x - x(usize::MAX))))
-                    {
-                        response.on_hover_text("No newline at end of file");
-                    }
-                    strip.paint(&code, line, r.center().y, spaces, missing);
-                }
-            }
+            ui.set_min_size(vec2(frame.width, viewport.height()));
+            self.scroll.x = area.left();
+            self.draw(ui, &frame, &mut drawn);
             // A fold reads as one bar across both sides of the divider.
-            if let Some(x) = frame.grid.middle {
+            if let Some(x) = grid.middle {
                 split_divider(ui, viewport, x, &mut prefs.divider);
             }
-            for (rect, fold) in folds {
+            for &(rect, fold) in &drawn.folds {
                 let row = fold.rows.start;
                 let selected = self
                     .selection
@@ -953,7 +327,7 @@ impl View {
                 if fold_button(
                     ui,
                     rect,
-                    rect.left() + gutter + 4.,
+                    rect.left() + grid.gutter + 4.,
                     (t, rows, fold),
                     selected,
                 ) {
@@ -977,7 +351,7 @@ impl View {
                 .unwrap_or_else(|| flow.pin(self.scroll, fold.rows.start, 1, 0));
             self.layouts.reveal(t, fold.rows.start);
             ui.ctx().request_repaint();
-        } else if cursor_moved
+        } else if frame.moved
             && let Some(row) = self.focus
             && flow.hidden(row).is_some()
         {
@@ -994,7 +368,7 @@ impl View {
                     && flow.start(row) as f32 * HEIGHT < self.scroll.y + extent.visible
             });
         }
-        let visible = visible_mark.or_else(|| horizontal.map(|(_, point)| point));
+        let visible = drawn.mark.or(drawn.middle.map(|(_, point)| point));
         self.remember_position(viewport.height(), pages, visible, prefs.wrap);
         let (rail, content) = extent.overview(track, prefs.minimap);
         if prefs.minimap {
@@ -1025,41 +399,23 @@ impl View {
         {
             self.paging.landing = Some(target.position);
         }
-        if let Some(sel) = &mut self.selection
-            && sel.kind == SelectionKind::Dragging
-        {
-            if !down {
-                sel.kind = SelectionKind::Active;
-                ui.ctx().request_repaint();
-            } else if let Some(ptr) = pointer {
-                ui.ctx().set_cursor_icon(CursorIcon::Text);
-                let bounds = sel
-                    .pane
-                    .map_or(viewport, |side| frame.grid.pane(viewport, side));
-                let mut delta = ptr - bounds.clamp(ptr);
-                if wrap || !ui.input(|s| s.pointer.is_decidedly_dragging()) {
-                    delta.x = 0.;
-                }
-                if delta != Vec2::ZERO {
-                    let limit = Vec2::splat(HEIGHT * 3.);
-                    self.offset = Some(self.scroll + delta.clamp(-limit, limit));
-                }
-                ui.ctx().request_repaint();
-            }
-        }
-        if keys && ui.input(text_menu::select_all) {
+        self.end_drag(ui, &frame);
+        if frame.keys && ui.input(text_menu::select_all) {
             self.select_all(ui.ctx());
         }
-        if self.occurrences.update(self.selection, language, |p| {
-            pages.at(p).map(|page| &*page.text)
-        }) {
+        if self
+            .occurrences
+            .update(self.selection, frame.language, |p| {
+                pages.at(p).map(|page| &*page.text)
+            })
+        {
             ui.ctx().request_repaint();
         }
-        if keys && ui.input(|i| i.events.contains(&Event::Copy)) {
-            action = self.copy(t);
+        if frame.keys && ui.input(|i| i.events.contains(&Event::Copy)) {
+            drawn.action = self.copy(t);
         }
-        Hover::follow(&mut self.hover, pointed);
-        action
+        Hover::follow(&mut self.hover, drawn.pointed);
+        drawn.action
     }
 }
 

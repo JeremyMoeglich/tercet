@@ -41,7 +41,10 @@ survive new features, with no promise of compatibility for outside callers.
    that travels together when switching comparisons. Its
    [list of files](../src/app/file_list.rs) alone changes the filter, the folds
    and the rows, which the sidebar draws. [Viewer](../src/app/viewer.rs)
-   connects the session to the active format. A viewer can move within a file.
+   connects the session to the active format. Text is [laid out](../src/view/frame.rs)
+   before any of it is [drawn](../src/view/paint.rs). Hovering, Ctrl+click and
+   the menu share [one answer](../src/view/pointer.rs) to what is under the
+   pointer. A viewer can move within a file.
    [Review](../src/app/review.rs) marks files and decides when to cross into an
    archive member or another file and when to wrap.
 
