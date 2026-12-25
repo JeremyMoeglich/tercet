@@ -2249,6 +2249,29 @@ export const both = (v: A | B) => [v.x];
         x("x: number };")?,
         ("p.ts:3 x Read, p.ts:5 x Read".into(), of("B"))
     );
+    let text = "interface Speaks { speak(): void }
+class Dog implements Speaks { speak() {} }
+class Puppy extends Dog { override speak() {} }
+const talk = (s: Speaks) => s.speak();
+talk({ speak: () => {} });
+";
+    let speak = |word| uses(&[("tsconfig.json", "{}"), ("s.ts", text)], "s.ts", word);
+    assert_eq!(
+        speak("speak(): void")?,
+        [
+            "s.ts:2  Implement",
+            "s.ts:3  Implement",
+            "s.ts:4  Call",
+            "s.ts:5  Implement"
+        ]
+    );
+    let text = "over('a');
+function over(a: string): void;
+function over(a: number): void;
+function over(a: any) {}
+";
+    let over = uses(&[("tsconfig.json", "{}"), ("o.ts", text)], "o.ts", "over")?;
+    assert_eq!(over, ["o.ts:1  Call"]);
     Ok(())
 }
 

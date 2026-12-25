@@ -778,6 +778,16 @@ impl Selection {
         std::str::from_utf8(&buf[..buf.len() - left]).ok()
     }
 
+    fn cuts_word(&self, language: Language, t: &Text, row: usize, column: usize) -> bool {
+        self.rows(t).get(row).is_some_and(|r| {
+            let side = self.pane.unwrap_or(r.side());
+            r.line(side).is_some_and(|n| {
+                let raw = &t.lines[side][n].raw;
+                within_word(language, raw, byte_at(raw, column))
+            })
+        })
+    }
+
     pub fn text(&self, t: &Text) -> String {
         let mut buf = vec![];
         self.write_page(t, &mut buf).unwrap();
@@ -802,6 +812,13 @@ fn fold(language: Language, text: &str) -> Cow<'_, str> {
     }
 }
 
+// Whether a word goes on across this point of a line.
+fn within_word(language: Language, line: &str, at: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let cell = language.cell(line, at);
+    cell.start < at && at < cell.end && line[..at].ends_with(word) && line[at..].starts_with(word)
+}
+
 // Keep only the selected literal when scrolling its page out of memory.
 // Copy and Select all remain independent of this bounded, visual aid.
 #[derive(Default)]
@@ -809,6 +826,8 @@ pub struct Occurrences {
     selection: Option<Selection>,
     language: Language,
     query: String,
+    // The selection cuts through no word, so neither does another occurrence.
+    whole: bool,
 }
 
 impl Occurrences {
@@ -826,9 +845,13 @@ impl Occurrences {
         self.language = language;
         self.query.clear();
         if let Some(s) = selection
-            && let Some(text) = s.small_text(page, &mut [0; SMALL_TEXT_LIMIT])
+            && let Some(text) = s.small_text(&page, &mut [0; SMALL_TEXT_LIMIT])
         {
             self.query = fold(language, text).into_owned();
+            let ends = [(s.anchor_page, s.anchor), (s.head_page, s.head)];
+            self.whole = !ends.into_iter().any(|(n, (row, column))| {
+                page(n).is_some_and(|t| s.cuts_word(language, t, row, column))
+            });
         }
         true
     }
@@ -848,7 +871,8 @@ impl Occurrences {
         let lines = &t.lines[side];
         let raw = &lines[n].raw;
         // A multiline match need only look one selection length to either
-        // side. Empty endings also join segments of very long source lines.
+        // side, which includes the character next to it. Empty endings also
+        // join segments of very long source lines.
         let mut around = String::new();
         let (text, offset) = if self.query.contains('\n')
             || (!t.positions[side].is_empty()
@@ -863,7 +887,7 @@ impl Occurrences {
             let mut preceding = previous.iter().chain(&lines[..n]);
             let mut before = 0;
             let mut count = 0;
-            while before < self.query.len() - 1
+            while before < self.query.len()
                 && let Some(line) = preceding.next_back()
             {
                 before += line.raw.len() + line.ending.len();
@@ -877,7 +901,7 @@ impl Occurrences {
             {
                 around.push_str(&line.raw);
                 around.push_str(line.ending);
-                if around.len() >= before + raw.len() + self.query.len() - 1 {
+                if around.len() >= before + raw.len() + self.query.len() {
                     break;
                 }
             }
@@ -889,7 +913,8 @@ impl Occurrences {
         for (at, hit) in fold(self.language, text).match_indices(&self.query) {
             let left = at.saturating_sub(offset);
             let right = (at + hit.len()).saturating_sub(offset).min(raw.len());
-            if left >= right {
+            let cut = |at| self.whole && within_word(self.language, text, at);
+            if left >= right || cut(at) || cut(at + hit.len()) {
                 continue;
             }
             let start = column + columns(&raw[prev..left]);
@@ -950,6 +975,24 @@ mod tests {
             matches.update(Some(s), language, |_| Some(&t));
             matches.ranges(&t, 0, 0, |_| None, &mut spans);
             assert_eq!(spans.len(), count, "{language:?}");
+        }
+    }
+
+    #[test]
+    fn a_whole_word_is_not_found_inside_others() {
+        let line = "id: void $id (id) idea";
+        let t = Text::new(line, line, "ts");
+        let mut spans = vec![];
+        for (selected, found) in [
+            (0..2, vec![0..2, 10..12, 14..16]),
+            (6..8, vec![0..2, 6..8, 10..12, 14..16, 18..20]),
+        ] {
+            let mut s = Selection::start(0, None, (0, selected.start));
+            s.head.1 = selected.end;
+            let mut matches = Occurrences::default();
+            matches.update(Some(s), Language::detect("a.ts", ""), |_| Some(&t));
+            matches.ranges(&t, 1, 0, |_| None, &mut spans);
+            assert_eq!(spans, found);
         }
     }
 }

@@ -47,12 +47,12 @@ impl Session {
         let end = Instant::now() + patience("textDocument/references");
         server.settle(end, &cancel)?;
         ensure!(!server.failed, FAILED);
-        let declared = self.definitions(root, pos, &cancel)?;
+        let definitions = self.definitions(root, pos, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let mut direct = server.references(root, pos.line, pos.column, &cancel)?;
 
-        let several = declared.len() > 1;
-        let own = declared.first().filter(|h| !h.external);
+        let several = definitions.len() > 1;
+        let own = definitions.first().filter(|h| !h.external);
         let declared = own.and_then(|at| {
             let path = at.relative().into_owned();
             let language = Language::detect(&at.path, "");
@@ -99,6 +99,22 @@ impl Session {
                 && let Some(calls) = self.through_trait(root, pos, own, &cancel)?
             {
                 direct = calls;
+            }
+            // The uses of a method leave out the classes that implement it.
+            let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
+            if kind == Kind::Function && server.name == TS {
+                let method = "textDocument/implementation";
+                let reply = server.query(method, pos.line, pos.column, &cancel)?;
+                let mut versions = places(root, &reply);
+                // A call leads to one overload, a declaration to all of them.
+                for at in &definitions {
+                    let language = Language::detect(&at.path, "");
+                    let server = self.document(root, &at.relative(), language, false, &cancel)?;
+                    let line = at.line.unwrap_or(0);
+                    let overloads = server.definitions(root, line, at.column, &cancel)?;
+                    versions.retain(|v| !overloads.contains(v));
+                }
+                direct.extend(versions);
             }
         }
         if owner.is_none() {

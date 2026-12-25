@@ -37,7 +37,7 @@ pub(super) fn location(root: &Path, loc: &Value, target: Target) -> Option<Hit> 
 }
 
 impl Server {
-    fn definitions(
+    pub(super) fn definitions(
         &mut self,
         root: &Path,
         line: usize,
