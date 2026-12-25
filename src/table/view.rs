@@ -548,7 +548,9 @@ impl Table {
         let page = ((ui.available_height() - self.header()) / LINE - s.pinned.len() as f32).max(1.)
             as usize;
         let mut pos = self.selection;
-        let mut extend = false;
+        let mut anchor = self.anchor;
+        // The heading is in view anywhere. Going up to it leads to where it is.
+        let mut top = false;
         ui.input(|i| {
             for (key, m, _) in crate::keys::presses(i) {
                 if m.alt {
@@ -575,11 +577,21 @@ impl Table {
                     }
                     _ => continue,
                 }
-                extend = m.shift;
+                if !m.shift {
+                    anchor = pos;
+                }
+                let up = matches!(key, Key::ArrowUp | Key::PageUp);
+                top = pos.row < s.pinned.end && (up || key == Key::Home && m.command);
             }
         });
+        if top && self.offset.1 > 0. {
+            self.offset.1 = 0.;
+            self.updated = true;
+            ui.ctx().request_repaint();
+        }
         if pos != self.selection {
-            self.select(pos, extend);
+            self.select(pos, true);
+            self.anchor = anchor;
             // The bar above has been drawn with the last one.
             ui.ctx().request_repaint();
         }
@@ -1101,7 +1113,7 @@ impl Table {
             if let Some(usual) = s.usual
                 && shown.is_some()
                 && r.cells.len() != usual
-                && !r.comment()
+                && !r.comment(s.usual)
                 && (row >= s.pinned.start || r.cells.len() > 1)
             {
                 let center = pos2(left - 53., bounds.center().y);

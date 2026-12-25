@@ -114,7 +114,9 @@ impl Sheet {
 /// leave its place among the others.
 pub fn keys(cells: &[Box<str>]) -> Vec<Key> {
     let filled = || cells.iter().map(|c| c.trim()).filter(|c| !c.is_empty());
-    let common = filled().next().map_or("", |c| amount(c).1);
+    let mut amounts = filled().map(amount);
+    let common = amounts.find(|(number, _)| numeric(number));
+    let common = common.map_or("", |(_, unit)| unit);
     let number = |text: &str| {
         let (number, unit) = amount(text);
         numeric(number) && (scale(unit).is_some() || unit == common)
@@ -136,10 +138,13 @@ pub fn keys(cells: &[Box<str>]) -> Vec<Key> {
     let decimal = decimal(filled().filter(|c| number(c)).map(|c| amount(c).0));
     let key = |cell: &str| match cell.trim() {
         "" => Key::Empty,
-        text if numbers && number(text) => {
-            let (number, unit) = amount(text);
-            Key::number(parse(number, decimal) * scale(unit).unwrap_or(1.))
-        }
+        text if numbers && number(text) => match text.parse() {
+            Ok(n) => Key::from(ValueRef::Integer(n)),
+            Err(_) => {
+                let (number, unit) = amount(text);
+                Key::number(parse(number, decimal) * scale(unit).unwrap_or(1.))
+            }
+        },
         text => match address(text).filter(|_| addresses) {
             // These come before any other text.
             Some(digits) => Key::Text([&[0], &*run(&digits.to_ascii_lowercase())].concat().into()),
@@ -266,7 +271,8 @@ fn a_column_of_text_sorts_the_way_it_reads() {
         (&["9.5", "10", "1,200", "a", "B", "n/a"], 3),
         (&["−3", "0", "2,5", "12 %", "1.000,75", "1.234"], 6),
         (&["900 B", "2 KB", "10 KB", "1.5 MB", "1 GB"], 5),
-        (&["1.25 ms", "1.5 ms", "12 ms"], 3),
+        (&["1.25 ms", "1.5 ms", "12 ms", "n/a"], 3),
+        (&["1234567890123456788", "1234567890123456789"], 2),
         // Some of these look like numbers with an exponent.
         (
             &["9f", "1400010e0", "140001e00", "14050e000", "140510000"],

@@ -149,6 +149,12 @@ fn is_text(b: &[u8]) -> bool {
     unicode(b).is_some() || !b.contains(&0) && controls * 32 <= b.len()
 }
 
+/// Exports of fixed-width fields can fill them up with NULs.
+fn is_padded(b: &[u8]) -> bool {
+    let rest: Vec<_> = b.iter().copied().filter(|c| *c != 0).collect();
+    rest.len() * 2 > b.len() && is_text(&rest)
+}
+
 /// HTML and components often contain an SVG. Only the root element counts.
 pub fn is_svg(b: &[u8]) -> bool {
     use quick_xml::events::Event;
@@ -201,6 +207,8 @@ impl FileInfo {
             .each_ref()
             .map(|s| s.as_ref()?.packed.map(|(method, _)| method));
         let inputs = || sources.iter().rev().flatten().filter(|s| s.size > 0);
+        let delimited = table::Input::detect(path, Format::Text).is_some();
+        let is_text = |b: &[u8]| is_text(b) || delimited && is_padded(b);
         let detect = |source: &Source| {
             // An empty tar has no header, only zero blocks. Don't treat
             // ordinary zero-filled binary data as an archive.
@@ -211,7 +219,10 @@ impl FileInfo {
             } else if extension == "tga" && crate::document::media::raster::tga(source.sample()) {
                 Format::Image
             } else {
-                Format::detect(source.sample())
+                match Format::detect(source.sample()) {
+                    Format::Hex if is_text(source.sample()) => Format::Text,
+                    format => format,
+                }
             }
         };
         let mut format = match inputs().next().map(detect) {
@@ -256,7 +267,8 @@ impl FileInfo {
             }),
             format,
             language,
-            lines: sources.iter().flatten().any(|s| has_lines(s.sample())),
+            lines: format == Format::Text
+                || sources.iter().flatten().any(|s| has_lines(s.sample())),
         }
     }
 
@@ -399,6 +411,11 @@ mod tests {
         let tga = b"\0\0\x02\0\0\0\0\0\0\0\0\0\x10\0\x10\0\x20\x08";
         assert_eq!(detect("a.tga", [None, Some(tga)]).format, Format::Image);
         assert_eq!(detect("a.bin", [None, Some(tga)]).format, Format::Hex);
+        // NULs in a table are padding, unless there is little else.
+        let format = |name: &str, data: &[u8]| detect(name, [None, Some(data)]).format;
+        assert_eq!(format("a.csv", b"id,name\n1,Bob\0\0\0\n"), Format::Text);
+        assert_eq!(format("a.bin", b"id,name\n1,Bob\0\0\0\n"), Format::Hex);
+        assert_eq!(format("a.csv", b"\x1f\x8b\x08\0\0\0\0\0"), Format::Hex);
     }
 
     #[test]

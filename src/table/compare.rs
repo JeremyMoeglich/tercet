@@ -215,7 +215,7 @@ impl Sheet {
         } else {
             shape(rows.loaded())
         };
-        let mut columns = Self::layout(rows.loaded(), &[], pinned.clone(), workbook);
+        let mut columns = Self::layout(rows.loaded(), &[], pinned.clone(), usual, workbook);
         // The name of an added or removed column has a sign.
         if let Some(h) = headers.as_ref().filter(|_| !workbook) {
             for c in columns.iter_mut().filter(|c| h.extra(c.index)) {

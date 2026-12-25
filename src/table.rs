@@ -151,9 +151,14 @@ impl Row {
         let start = self.source[self.side].first();
         start.map_or(self.number, |(line, _)| line + 1)
     }
-    fn comment(&self) -> bool {
+    fn hashed(&self) -> bool {
         let first = self.cells.first();
         first.is_some_and(|c| c.value.text.starts_with('#'))
+    }
+
+    /// Colors and issue numbers start like this too, but in rows of the usual width.
+    fn comment(&self, usual: Option<usize>) -> bool {
+        self.hashed() && usual.is_some_and(|width| self.cells.len() != width)
     }
 
     // Short, literal identifiers only. Long cell contents and formulas
@@ -294,7 +299,7 @@ impl Sheet {
     fn plain(name: String, rows: Rows, fields: Vec<Field>) -> Self {
         let first = rows.pager().map(|pager| pager.first());
         let shown = first.as_deref().unwrap_or(rows.loaded());
-        let mut columns = Self::layout(shown, &fields, 0..0, true);
+        let mut columns = Self::layout(shown, &fields, 0..0, None, true);
         // The values of a slow view are not known yet. They can use spare room.
         if shown.is_empty() && rows.pager().is_some_and(|pager| pager.total().is_none()) {
             for c in &mut columns {
@@ -322,7 +327,7 @@ impl Sheet {
     fn delimited(records: Records) -> Result<Self> {
         let sample = records.sample()?;
         let (usual, pinned) = shape(&sample);
-        let columns = Self::layout(&sample, &[], pinned.clone(), false);
+        let columns = Self::layout(&sample, &[], pinned.clone(), usual, false);
         Ok(Self {
             columns,
             pinned,
@@ -422,6 +427,7 @@ impl Sheet {
         rows: &[Arc<Row>],
         fields: &[Field],
         pinned: Range<usize>,
+        usual: Option<usize>,
         typed: bool,
     ) -> Vec<Column> {
         #[derive(Default)]
@@ -450,7 +456,7 @@ impl Sheet {
                 }
                 let extent = extents.entry(c.col).or_default();
                 // A comment runs past its column anyway.
-                if i < pinned.start || !typed && row.comment() {
+                if i < pinned.start || row.comment(usual) {
                     continue;
                 }
                 extent.width = extent.width.max(width);
@@ -494,14 +500,17 @@ impl Sheet {
 /// How many fields most records have, and the rows that name them. A title and
 /// comments can come before those. Data on the first line is no heading.
 fn shape(rows: &[Arc<Row>]) -> (Option<usize>, Range<usize>) {
-    let mut counts = BTreeMap::<usize, usize>::new();
-    for row in rows.iter().filter(|r| !r.comment()) {
-        *counts.entry(row.cells.len()).or_default() += 1;
+    // Rows that can be comments only matter if there are no others.
+    let mut counts = BTreeMap::<usize, (usize, usize)>::new();
+    for row in rows {
+        let (sure, all) = counts.entry(row.cells.len()).or_default();
+        *sure += usize::from(!row.hashed());
+        *all += 1;
     }
     let usual = counts.iter().max_by_key(|(_, count)| **count);
     let usual = usual.map(|(width, _)| *width);
     let width = |r: &Arc<Row>| Some(r.cells.len());
-    let above = |r: &&Arc<Row>| width(r) != usual && (r.cells.len() == 1 || r.comment());
+    let above = |r: &&Arc<Row>| width(r) != usual && (r.cells.len() == 1 || r.comment(usual));
     let above = rows.iter().take_while(above).count();
     let start = if rows.get(above).map(width) == Some(usual) {
         above

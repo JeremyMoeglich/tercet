@@ -7,7 +7,10 @@ use super::{
     order::{self, Order},
     read::{Budget, MAX_COLS, SIZE},
 };
-use crate::pages::{Input, Source, Spool, Store, tail_column};
+use crate::{
+    pages::{Input, Source, Spool, Store, tail_column},
+    work::caught,
+};
 use anyhow::{Context as _, Result, bail, ensure};
 use encoding_rs::{Decoder, Encoding, UTF_8};
 use rusqlite::types::ValueRef;
@@ -385,7 +388,9 @@ impl Indexer {
                     self.here.pass(&chunk[passed..at]);
                     passed = at;
                     self.block = Some(self.here);
-                    file.index.lock().unwrap().blocks.push(self.here);
+                    let mut index = file.index.lock().unwrap();
+                    index.blocks.push(self.here);
+                    index.joined |= self.ends.joined;
                 }
             }
             let Some(n) = self.ends.next(&chunk[at..], file.separator) else {
@@ -402,6 +407,8 @@ impl Indexer {
             self.record = Some(self.here);
         }
         self.here.pass(&chunk[passed..]);
+        let mut index = file.index.lock().unwrap();
+        index.joined |= self.ends.joined;
         if let Some(start) = self.record {
             // A quote that is never closed takes in all that follows.
             ensure!(
@@ -410,8 +417,6 @@ impl Indexer {
                 start.at.0 + 1
             );
         }
-        let mut index = file.index.lock().unwrap();
-        index.joined |= self.ends.joined;
         if end {
             self.here.record += usize::from(self.record.take().is_some());
             index.end = Some(self.here);
@@ -485,7 +490,12 @@ impl Records {
             index: Default::default(),
         });
         let mut done = false;
-        while !done && file.index.lock().unwrap().known().offset < SAMPLE {
+        let enough = || {
+            let index = file.index.lock().unwrap();
+            // Any number of empty lines can come before the first block.
+            index.block(0).is_some() && index.known().offset >= SAMPLE
+        };
+        while !done && !enough() {
             ensure!(!cancel(), "Cancelled");
             done = indexer.step(&file)?;
         }
@@ -493,7 +503,7 @@ impl Records {
             let file = Arc::downgrade(&file);
             std::thread::spawn(move || {
                 while let Some(file) = file.upgrade() {
-                    match indexer.step(&file) {
+                    match caught(|| indexer.step(&file)).flatten() {
                         Ok(false) => (),
                         Ok(true) => break,
                         Err(error) => {
@@ -523,7 +533,7 @@ impl Records {
         let mut rows = vec![];
         for i in 0.. {
             let block = self.file.index.lock().unwrap().block(i);
-            let Some((from, to)) = block.filter(|(from, _)| from.offset < SAMPLE) else {
+            let Some((from, to)) = block.filter(|(from, _)| i == 0 || from.offset < SAMPLE) else {
                 break;
             };
             rows.extend(self.read(from, to, Cut::Preview)?);
@@ -680,13 +690,15 @@ impl Records {
         Some(rows)
     }
 
+    /// The row of this record, or of the last one.
     pub fn row_of(&self, record: usize) -> usize {
+        let record = record.min(self.len().saturating_sub(1));
         match &self.sorted {
             Some(sorted) => {
                 let place = sorted.order.iter().position(|r| *r as usize == record);
                 place.unwrap_or_default()
             }
-            None => record.min(self.len().saturating_sub(1)),
+            None => record,
         }
     }
 
@@ -836,6 +848,8 @@ fn a_heading_follows_comments_and_is_no_data() -> Result<()> {
         ("# from, who\n#\na,b,c\n1,2,3\n4,5,6\n", 3, 2..3),
         ("# from\nTokyo,35.6\nDelhi,28.6\n", 2, 1..1),
         ("city,2019,2020\nTokyo,1,2\n", 3, 0..1),
+        ("#,name\n1,a\n", 2, 0..1),
+        ("#fff,1.5\n#000,2\n", 2, 0..0),
         // One name is missing.
         ("a,b\n1,2,3\n4,5,6\n", 3, 0..1),
     ] {
