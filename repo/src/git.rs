@@ -785,34 +785,8 @@ impl Snapshot {
     }
 }
 
-const COUNT_LIMIT: usize = 5000;
-
-pub struct Index {
-    pub snapshot: Arc<Snapshot>,
-    temp: Option<Scratch>,
-}
-impl Index {
-    pub fn committed(snapshot: Arc<Snapshot>) -> Self {
-        debug_assert!(snapshot.right.as_deref().is_some_and(oid));
-        snapshot.into()
-    }
-}
-
-impl From<Arc<Snapshot>> for Index {
-    fn from(snapshot: Arc<Snapshot>) -> Self {
-        Self {
-            snapshot,
-            temp: None,
-        }
-    }
-}
-
-impl std::ops::Deref for Index {
-    type Target = Snapshot;
-    fn deref(&self) -> &Snapshot {
-        &self.snapshot
-    }
-}
+/// Comparing the contents of more files isn't worth the wait.
+pub const COMPARED: usize = 5000;
 
 fn raw(data: &[u8], has_target: bool) -> Result<BTreeMap<String, Change>> {
     let mut out = BTreeMap::new();
@@ -878,9 +852,6 @@ fn diff_sides(c: &mut Command, left: &str, right: Option<&str>) {
 fn diff(root: &Path, left: &str, right: Option<&str>, exact: bool, format: &[&str]) -> Command {
     let mut c = git(root);
     c.args([
-        // Counting the lines of a huge file isn't worth the wait.
-        "-c",
-        "core.bigFileThreshold=4m",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -1082,7 +1053,6 @@ struct Diff {
     changes: BTreeMap<String, Change>,
     exact: bool,
     bulk: bool,
-    temp: Option<Scratch>,
 }
 
 // The comparison and the worktree picker both count what this returns.
@@ -1156,15 +1126,18 @@ fn changes(
         changes,
         exact,
         bulk,
-        temp,
     })
 }
 
-pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
+pub fn index(root: &Path, compare: &Compare) -> Result<Arc<Snapshot>> {
     scan(root, compare, &|| false)
 }
 
-pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) -> Result<Index> {
+pub fn scan(
+    root: &Path,
+    compare: &Compare,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<Arc<Snapshot>> {
     ensure!(
         !gone(root) || outlives(root, compare),
         "Not a Git worktree · {}",
@@ -1277,7 +1250,6 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             mut changes,
             exact,
             bulk,
-            temp,
         } = changes(root, &left, right.as_deref(), &state, cancel)?;
         if let Some(tracked) = tracked {
             files.extend(tracked.join().unwrap()?);
@@ -1296,7 +1268,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         files.dedup();
         // A whole generated extension can account for almost the entire
         // comparison. Don't pipe those paths through check-attr at all.
-        if changes.len() > COUNT_LIMIT {
+        if changes.len() > COMPARED {
             let mut freq = HashMap::new();
             for p in changes.keys() {
                 *freq
@@ -1319,27 +1291,24 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             *statuses.entry(change.status()).or_default() += 1;
             deferred += usize::from(change.deferred);
         }
-        Ok(Index {
-            snapshot: Arc::new(Snapshot {
-                remote: None,
-                root: root.into(),
-                left: Left::Revision(left),
-                right,
-                head,
-                branch,
-                operation: operation.label,
-                automatic,
-                commit,
-                partial: state.partial,
-                changes,
-                files,
-                bulk,
-                exact,
-                statuses,
-                deferred,
-            }),
-            temp,
-        })
+        Ok(Arc::new(Snapshot {
+            remote: None,
+            root: root.into(),
+            left: Left::Revision(left),
+            right,
+            head,
+            branch,
+            operation: operation.label,
+            automatic,
+            commit,
+            partial: state.partial,
+            changes,
+            files,
+            bulk,
+            exact,
+            statuses,
+            deferred,
+        }))
     })
 }
 
@@ -1622,164 +1591,14 @@ pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
     Ok(fs::read(file)?)
 }
 
-// Do not ask Git to decompress giant blobs just to fill in the sidebar.
-fn bounded<'a>(
-    s: &Index,
-    paths: &[&'a str],
-    left: bool,
-    cancel: &dyn Fn() -> bool,
-) -> Result<HashSet<&'a str>> {
-    let mut keep = HashSet::new();
-    let rev = s.revision(left);
-    let mut names = vec![];
-    let mut queries = vec![];
-    for &p in paths {
-        ensure!(!cancel(), "Cancelled");
-        let change = &s.changes[p];
-        if (left && change.kind == 'A') || (!left && change.kind == 'D') {
-            keep.insert(p);
-            continue;
-        }
-        if let Some(rev) = rev {
-            names.push(p);
-            // Use the raw diff's object ID directly. Resolving each
-            // rev:path separately walks the same Git trees thousands of times.
-            let mut ids = change.blobs.split_ascii_whitespace();
-            if let Some(id) = if left { ids.next() } else { ids.next_back() } {
-                queries.extend_from_slice(id.as_bytes());
-            } else {
-                let path = if left {
-                    change.old.as_deref().unwrap_or(p)
-                } else {
-                    p
-                };
-                write!(queries, "{rev}:")?;
-                queries.extend_from_slice(native(path).as_encoded_bytes());
-            }
-            queries.push(0);
-        } else if readable(&s.root, p).is_some_and(|n| n <= 4 * 1024 * 1024) {
-            keep.insert(p);
-        }
-    }
-    if !names.is_empty() {
-        let data = feed(
-            git(&s.root).args(["cat-file", "-Z", "--buffer", "--batch-check=%(objectsize)"]),
-            queries,
-            cancel,
-        )?;
-        for (p, n) in names.into_iter().zip(fields(&data)) {
-            if n.parse::<u64>().is_ok_and(|n| n <= 4 * 1024 * 1024) {
-                keep.insert(p);
-            }
-        }
-    }
-    Ok(keep)
-}
-
-pub fn stats(s: &Index) -> Result<Stats> {
-    scan_stats(s, &|| false)
-}
-
-pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
-    let mut paths: Vec<_> = s
-        .changes
-        .iter()
-        .filter(|(_, ch)| !ch.deferred && ch.kind != 'U' && !ch.modes.contains(&GITLINK))
-        .map(|(p, _)| p.as_str())
-        .collect();
-    if paths.len() > COUNT_LIMIT {
-        return Ok(Stats::new());
-    }
-    for left in [false, true] {
-        let keep = bounded(s, &paths, left, cancel)?;
-        paths.retain(|p| keep.contains(*p));
-    }
-    let mut stats = Stats::new();
-    // Passing hundreds of pathspecs makes Git test each index entry
-    // against each path. Omit them when every change passed the limits.
-    // For a small working diff, named paths avoid a second full stat walk.
-    let all = paths.len() == s.changes.len() && (s.right.is_some() || paths.len() >= 128);
-    let mut remaining = paths.as_slice();
-    while !remaining.is_empty() {
-        let mut c = diff(
-            &s.root,
-            s.revision(true).context("Not a Git comparison")?,
-            s.right.as_deref(),
-            s.exact,
-            &["--numstat"],
-        );
-        if let Some(dir) = &s.temp {
-            use_index(&mut c, dir);
-        }
-        let count = if all {
-            remaining.len()
-        } else {
-            // Bound Windows command lines as well as the number of paths.
-            let mut bytes = 0;
-            let mut count = 0;
-            for &p in remaining.iter().take(512) {
-                let old = &s.changes[p].old;
-                bytes += p.len() + old.as_ref().map_or(0, String::len) + 6;
-                if count > 0 && bytes > 24000 {
-                    break;
-                }
-                c.arg(native(p)).args(old.as_deref().map(native));
-                count += 1;
-            }
-            count
-        };
-        let (chunk, rest) = remaining.split_at(count);
-        remaining = rest;
-        let out = if s.right.is_none() {
-            insist(cancel, || run(&mut c, cancel))
-        } else {
-            run(&mut c, cancel)
-        };
-        for (path, counts) in numstat(&out?)? {
-            // The checkout might have gained new changes since the scan.
-            if let Some(counts) = counts
-                && paths.binary_search(&path.as_str()).is_ok()
-            {
-                stats.insert(path, counts);
-            }
-        }
-        // Bulk imports and files Git didn't count still need line counts.
-        if s.right.is_none() {
-            for &p in chunk {
-                ensure!(!cancel(), "Cancelled");
-                if !stats.contains_key(p)
-                    && s.changes[p].kind == 'A'
-                    && let Ok(data) = contents(&s.root, None, p)
-                    && !data.contains(&0)
-                {
-                    let plus = data.iter().filter(|&&b| b == b'\n').count()
-                        + usize::from(!data.is_empty() && !data.ends_with(b"\n"));
-                    stats.insert(p.into(), Counts { plus, minus: 0 });
-                }
-            }
-        }
-    }
-    Ok(stats)
-}
-
-// Binary files have no counts.
-fn numstat(data: &[u8]) -> Result<Vec<(String, Option<Counts>)>> {
-    let names = git_paths(data)?;
-    let mut it = names.split_terminator('\0');
-    let mut out = vec![];
-    while let Some(record) = it.next() {
-        let mut fields = record.splitn(3, '\t');
-        let plus = fields.next().unwrap().parse().ok();
-        let minus = fields.next().context("Malformed numstat")?.parse().ok();
-        let mut path = fields.next().context("Malformed numstat path")?;
-        if path.is_empty() {
-            it.next();
-            path = it.next().context("Missing rename target")?;
-        }
-        let counts = plus.zip(minus).map(|(plus, minus)| Counts { plus, minus });
-        out.push((path.to_owned(), counts));
-    }
-    Ok(out)
+/// Whether Git commits this file with LF even if its lines end in CRLF on disk.
+pub fn converts_endings(root: &Path, path: &str) -> bool {
+    let id = |cmd: &mut Command, text: &str| feed(cmd, text.into(), || false);
+    let mut cmd = git(root);
+    cmd.args(["hash-object", "--stdin"]);
+    let lf = id(&mut cmd, "\n");
+    let committed = id(cmd.arg("--path").arg(native(path)), "\r\n");
+    committed.is_ok_and(|id| lf.is_ok_and(|lf| id == lf))
 }
 
 /// What changed between two commits, without the rest of a scan.
@@ -1788,7 +1607,13 @@ pub fn touched(
     left: &str,
     right: &str,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<(String, Option<Counts>)>> {
-    let mut c = diff(root, left, Some(right), false, &["--numstat"]);
-    numstat(&run(&mut c, cancel)?)
+) -> Result<Snapshot> {
+    let mut c = diff(root, left, Some(right), false, &["--raw"]);
+    Ok(Snapshot {
+        root: root.into(),
+        left: Left::Revision(left.into()),
+        right: Some(right.into()),
+        changes: raw(&run(&mut c, cancel)?, true)?,
+        ..Default::default()
+    })
 }

@@ -162,12 +162,13 @@ for a comparison with the working tree.
 ## Comparing the changed files with each other
 
 [Overlap](../src/overlap.rs) reads both sides of every changed file once,
-after each scan, and hands them to [moves](../src/moves.rs) and
+after each scan. It counts the changed lines with the page's own
+[diff](../src/diff.rs) and hands the files to [moves](../src/moves.rs) and
 [repeats](../src/repeats.rs). Anything else that needs all the files at once
-belongs there. The first list of a comparison waits briefly for the repeated
-edits and the line counts so that it doesn't rearrange itself. Later results
-replace the previous ones, which stay in use until then. A repeated edit is a
-promise that a file holds nothing else, so when in doubt a file is left out.
+belongs there. The first list of a comparison waits briefly for all but the
+moves so that it doesn't rearrange itself. Later results replace the previous
+ones and never arrive before their snapshot. A repeated edit is a promise that
+a file holds nothing else, so when in doubt a file is left out.
 
 ## Adding background work
 

@@ -3,7 +3,7 @@
 //! revision, so everything that reads a comparison can read this one.
 use crate::{
     files::{self, Walk, relative},
-    git::{self, Change, Counts, Left, Snapshot, Stats},
+    git::{self, Change, Left, Snapshot},
     watch::{Changes, Observer, include_empty},
 };
 use anyhow::{Context, Result, ensure};
@@ -133,8 +133,6 @@ struct Known {
     // A second write can keep the size and, for a moment, the time.
     settled: bool,
     same: bool,
-    // None until counted. A binary file has no counts.
-    counts: Option<Option<Counts>>,
 }
 
 /// Repeats one comparison without reading what hasn't changed since.
@@ -210,12 +208,10 @@ impl Scanner {
             if !same {
                 changes.insert(name.to_owned(), change(old, name, stamps));
             }
-            let counts = self.recall(name, stamps).and_then(|k| k.counts);
             let entry = Known {
                 stamps,
                 settled: stamps.iter().all(settled),
                 same,
-                counts,
             };
             known.insert(name.to_owned(), entry);
         }
@@ -375,50 +371,6 @@ impl Scanner {
                 change.similarity = Some(100);
             }
         }
-    }
-
-    /// Count changed lines with the caller's diff. Binary and very large
-    /// files have no counts, like in a comparison Git makes.
-    pub fn count(
-        &mut self,
-        s: &Snapshot,
-        diff: impl Fn(&[u8], &[u8]) -> Counts + Sync,
-        cancel: &(dyn Fn() -> bool + Sync),
-    ) -> Stats {
-        let changes: Vec<_> = s.changes.iter().collect();
-        let counts = parallel(&changes, cancel, |&(name, change)| {
-            if change.kind == 'R' {
-                return Some(Counts::default());
-            }
-            let known = self.known.get(name).and_then(|k| k.counts);
-            if let Some(counts) = known {
-                return counts;
-            }
-            if change.modes != [0; 2] {
-                return None;
-            }
-            let old = change.old.as_deref().unwrap_or(name);
-            let read = |base, name, gone| match gone {
-                true => Some(vec![]),
-                false => text(&self.path(base, name)),
-            };
-            let before = read(true, old, change.kind == 'A')?;
-            let after = read(false, name, change.kind == 'D')?;
-            Some(diff(&before, &after))
-        });
-        if cancel() {
-            return Stats::new();
-        }
-        for (&(name, _), counts) in changes.iter().zip(&counts) {
-            if let Some(known) = self.known.get_mut(name) {
-                known.counts = Some(*counts);
-            }
-        }
-        let names = changes.iter().map(|(name, _)| (*name).clone());
-        names
-            .zip(counts)
-            .filter_map(|(name, counts)| Some((name, counts?)))
-            .collect()
     }
 
     /// Follow the folders of the last scan.
@@ -585,15 +537,6 @@ fn same_bytes(a: &Path, b: &Path, size: u64, cancel: &dyn Fn() -> bool) -> io::R
     Ok(left == 0)
 }
 
-fn text(path: &Path) -> Option<Vec<u8>> {
-    const LIMIT: u64 = 4 << 20;
-    let mut data = vec![];
-    let file = fs::File::open(path).ok()?;
-    file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
-    let text = data.len() as u64 <= LIMIT && !data[..data.len().min(8000)].contains(&0);
-    text.then_some(data)
-}
-
 // Results in the order of the items, or none at all if cancelled.
 fn parallel<T: Sync, R: Send>(
     items: &[T],
@@ -691,13 +634,6 @@ mod tests {
         // Neither side can be taken for a revision.
         assert_eq!([true, false].map(|base| s.revision(base)), [None; 2]);
         assert_eq!([true, false].map(|base| s.folder(base)), [Some(a), Some(b)]);
-        let lines = |old: &[u8], new: &[u8]| Counts {
-            minus: old.len(),
-            plus: new.len(),
-        };
-        let stats = scanner.count(&s, lines, &|| false);
-        assert_eq!((stats["gone"].minus, stats["gone"].plus), (2, 0));
-        assert_eq!((stats["edit"].minus, stats["edit"].plus), (4, 4));
 
         // The same size and time is not enough to skip a recent write.
         write(b, &[("same", "2\n"), ("edit", "a\nb\n")]);

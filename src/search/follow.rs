@@ -265,7 +265,7 @@ mod tests {
             "go(\n1,\n);\ngo(\n1,\n);\ngo();\nnew();\n",
         )?;
         std::fs::write(root.join("b.rs"), "go();\n")?;
-        let s = index(root, &Compare::since("HEAD"))?.snapshot;
+        let s = index(root, &Compare::since("HEAD"))?;
         let place = |path: &str, line, below| {
             let mut hit = Hit {
                 line: Some(line),

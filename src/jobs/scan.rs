@@ -1,6 +1,6 @@
 use super::*;
 use crate::{location::Location, pair, process, remote};
-use std::sync::{Mutex, mpsc::SyncSender};
+use std::sync::Mutex;
 
 struct Scan {
     id: Ticket,
@@ -26,9 +26,8 @@ pub(super) struct Scanner {
     session: Arc<remote::Session>,
 }
 
-// Comparing the files and counting their lines takes about as long as listing
-// them. The first list waits a moment for both, since files that move while
-// you read are worse.
+// Comparing the files takes about as long as listing them. The first list
+// waits a moment for it, since files that move while you read are worse.
 const PATIENCE: Duration = Duration::from_millis(400);
 
 // A worktree that is created again starts out without files. Give Git this
@@ -39,8 +38,9 @@ struct Analysis {
     snapshot: Arc<Snapshot>,
     // The scan it belongs to, and its place among the analyses of that scan.
     tickets: [Ticket; 2],
-    // Nobody receives here once the snapshot is out.
-    early: SyncSender<Repeats>,
+    found: Sender<anyhow::Result<Findings>>,
+    // Disconnected once the scan has passed them on.
+    listed: Receiver<()>,
 }
 
 #[derive(Clone)]
@@ -60,25 +60,29 @@ impl Scanner {
             for Analysis {
                 snapshot,
                 tickets,
-                early,
+                found,
+                listed,
             } in work
             {
                 let stale = || tickets.iter().any(Ticket::stale);
                 if stale() {
                     continue;
                 }
-                let id = Arc::downgrade(&snapshot);
-                let repeats = |repeats| {
-                    if let Err(mpsc::SendError(repeats)) = early.send(repeats) {
-                        send(None, Event::Repeats(id.clone(), repeats));
-                    }
-                };
-                let links = caught(|| crate::overlap::find(&snapshot, stale, repeats));
-                // Nobody receives this. It returns once the snapshot is out,
-                // since the window drops moves of one that it doesn't show yet.
-                let _ = early.send(Repeats::default());
+                let links = caught(|| {
+                    crate::overlap::find(&snapshot, stale, |findings| {
+                        // The window can't tell whose moves they are before
+                        // it has the snapshot.
+                        if found.send(findings).is_ok() {
+                            let _ = listed.recv();
+                        }
+                    })
+                })
+                .unwrap_or_else(|e| {
+                    let _ = found.send(Err(e));
+                    Default::default()
+                });
                 if !stale() {
-                    send(None, Event::Moves(id, links.unwrap_or_default()));
+                    send(None, Event::Moves(Arc::downgrade(&snapshot), links));
                 }
             }
         });
@@ -162,9 +166,9 @@ impl Worker {
         previous: Option<&Snapshot>,
         preview: &mut Preview,
         id: &Ticket,
-    ) -> anyhow::Result<Option<git::Index>> {
+    ) -> anyhow::Result<Option<Arc<Snapshot>>> {
         if let Some(s) = preview.resume.take() {
-            return Ok(Some(git::Index::committed(s)));
+            return Ok(Some(s));
         }
         let stale = || id.stale();
         let tip = remote.resolve(preview.review.as_ref(), stale)?;
@@ -215,10 +219,7 @@ impl Worker {
                     root,
                     comparison: Some(cmp),
                 } => git::scan(root, cmp, &stale).map(Some),
-                Location::Pair(_) if let Some(pair) = &mut pair => {
-                    let s = pair.scan(&mut changes, &stale);
-                    s.map(|s| s.map(Into::into))
-                }
+                Location::Pair(_) if let Some(pair) = &mut pair => pair.scan(&mut changes, &stale),
                 _ => return,
             };
             if stale() {
@@ -241,62 +242,56 @@ impl Worker {
                         s.files.len(),
                         start.elapsed()
                     );
-                    // Without a buffer, a result is either received
-                    // or left for the worker to deliver itself.
-                    let (send, early) = mpsc::sync_channel(0);
+                    let (send, found) = mpsc::channel();
+                    let (out, listed) = mpsc::channel();
                     let _ = self.analyze.send(Analysis {
-                        snapshot: s.snapshot.clone(),
+                        snapshot: s.clone(),
                         tickets: [id.clone(), analyses.start()],
-                        early: send,
+                        found: send,
+                        listed,
                     });
+                    let findings = previous
+                        .is_none()
+                        .then(|| found.recv_timeout(PATIENCE).ok())
+                        .flatten();
+                    let waiting = findings.is_none();
                     // Without them, only the way there is missing.
                     let commits = previous
                         .as_ref()
                         .and_then(|old| history::arrived(old, &s, stale).ok());
-                    let count = || match &mut pair {
-                        Some(pair) => Ok(pair.count(&s, crate::diff::counts, &stale)),
-                        None => git::scan_stats(&s, &stale),
-                    };
+                    emit(Event::Snapshot {
+                        snapshot: s.clone(),
+                        changes: if missed_edits { Changes::All } else { changes },
+                        tree_changed,
+                        findings,
+                        commits: commits.unwrap_or_default(),
+                    });
+                    missed_edits = false;
                     let head = Compare::snapshot("HEAD".into());
-                    // Line counts and watcher setup are independent. In
-                    // particular, slow ignore rules must not stall the diff.
+                    let watched = if let Location::Checkout { comparison, .. } = &location {
+                        emit(Event::CheckoutMatches(
+                            git::detached_head(&s.root).as_ref() == Some(&comparison.target),
+                        ));
+                        Some(&head)
+                    } else {
+                        location.comparison()
+                    };
+                    // Slow ignore rules must not stall the findings. The next
+                    // scan waits for both, however often the files change.
                     thread::scope(|scope| {
-                        let (done, counted) = mpsc::channel();
                         scope.spawn(move || {
-                            emit(Event::Stats(answer(count)));
-                            let _ = done.send(());
+                            if waiting && let Ok(findings) = found.recv() {
+                                emit(Event::Compared(findings));
+                            }
+                            drop(out);
                         });
-                        let mut repeats = None;
-                        if previous.is_none() {
-                            let until = Instant::now() + PATIENCE;
-                            repeats = early.recv_timeout(PATIENCE).ok();
-                            let left = until.saturating_duration_since(Instant::now());
-                            let _ = counted.recv_timeout(left);
-                        }
-                        emit(Event::Snapshot {
-                            snapshot: s.snapshot.clone(),
-                            changes: if missed_edits { Changes::All } else { changes },
-                            tree_changed,
-                            repeats,
-                            commits: commits.unwrap_or_default(),
-                        });
-                        drop(early);
-                        previous = Some(s.snapshot.clone());
-                        missed_edits = false;
-                        let watched = if let Location::Checkout { comparison, .. } = &location {
-                            emit(Event::CheckoutMatches(
-                                git::detached_head(&s.root).as_ref() == Some(&comparison.target),
-                            ));
-                            Some(&head)
-                        } else {
-                            location.comparison()
-                        };
                         if let Some(cmp) = watched
                             && let Err(e) = Watch::sync(&mut watch, &s, cmp, &stale)
                         {
                             issue = Some((Issue::Watch, format!("{e:#}")));
                         }
                     });
+                    previous = Some(s);
                 }
                 Err(e) => {
                     // Include edits from the failed batch on the next successful scan.
@@ -382,7 +377,7 @@ fn returning_does_not_wait_for_previous_work_or_skip_anything() {
         target: String::new(),
     };
     std::fs::write(root.join("file"), "first").unwrap();
-    let previous = git::index(root, &cmp).unwrap().snapshot;
+    let previous = git::index(root, &cmp).unwrap();
     let (events, rx) = mpsc::channel();
     let (release, gate) = mpsc::channel();
     let gate = Mutex::new(gate);
@@ -425,30 +420,6 @@ fn returning_does_not_wait_for_previous_work_or_skip_anything() {
     // However many scans were replaced, the last one is analyzed.
     let latest = Arc::downgrade(&latest);
     while !analyzed.recv_timeout(timeout).unwrap().ptr_eq(&latest) {}
-}
-
-#[test]
-fn moves_follow_the_snapshot_they_belong_to() {
-    let dir = tercet_repo::fixtures::init();
-    std::fs::write(dir.path().join("file"), "first").unwrap();
-    let (events, rx) = mpsc::channel();
-    let mut scanner = Scanner::new(Arc::new(move |_, event| {
-        match event {
-            // The first snapshot waits for the line counts.
-            Event::Stats(_) => thread::sleep(Duration::from_millis(100)),
-            Event::Snapshot { .. } => events.send("snapshot").unwrap(),
-            Event::Moves(..) => events.send("moves").unwrap(),
-            _ => {}
-        }
-    }));
-    let cmp = Compare {
-        base: "HEAD".into(),
-        target: String::new(),
-    };
-    let location = Location::local(dir.path().into(), Some(cmp));
-    scanner.submit(location, None, Preview::default());
-    let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!([next(), next()], ["snapshot", "moves"]);
 }
 
 #[test]
@@ -496,4 +467,51 @@ fn a_worktree_can_be_deleted_and_created_again() {
         {}
         std::fs::write(root.join("file"), "first").unwrap();
     }
+}
+
+#[test]
+fn findings_follow_the_snapshot_they_belong_to() {
+    let dir = tercet_repo::fixtures::init();
+    let root = dir.path();
+    let body = "fn total(prices: &[f64]) {\n    prices.iter().sum::<f64>()\n    * discount_of_today()\n}\n";
+    std::fs::write(root.join("a.rs"), format!("mod kept;\n{body}")).unwrap();
+    std::fs::write(root.join("b.rs"), "mod other;\n").unwrap();
+    tercet_repo::fixtures::commit(root);
+    std::fs::write(root.join("a.rs"), "mod kept;\n").unwrap();
+    std::fs::write(root.join("b.rs"), format!("mod other;\n{body}")).unwrap();
+    let (events, rx) = mpsc::channel();
+    let (done, watching) = mpsc::channel();
+    let mut scanner = Scanner::new(Arc::new(move |_, event| match event {
+        Event::Snapshot { findings, .. } => {
+            // A busy machine can hold up this thread, but not the order.
+            thread::sleep(Duration::from_millis(100));
+            let _ = events.send(if findings.is_some() {
+                "both"
+            } else {
+                "snapshot"
+            });
+        }
+        Event::Compared(findings) => {
+            assert_eq!(findings.unwrap().stats.len(), 2);
+            let _ = events.send("counts");
+        }
+        Event::Moves(_, links) if !links.is_empty() => {
+            let _ = events.send("moves");
+        }
+        Event::Done(_) => {
+            let _ = done.send(());
+        }
+        _ => {}
+    }));
+    let cmp = Compare::branch();
+    scanner.submit(
+        Location::local(root.into(), Some(cmp)),
+        None,
+        Preview::default(),
+    );
+    let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!([next(), next()], ["both", "moves"]);
+    watching.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::fs::write(root.join("b.rs"), format!("mod others;\n{body}")).unwrap();
+    assert_eq!([next(), next(), next()], ["snapshot", "counts", "moves"]);
 }

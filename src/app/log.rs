@@ -114,9 +114,17 @@ struct Files {
 }
 
 impl Files {
-    fn read(root: &Path, base: &str, id: &str, cancel: &dyn Fn() -> bool) -> Option<Self> {
+    fn read(root: &Path, base: &str, id: &str, cancel: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
         // A shallow history lacks the parent of its oldest commit.
-        let mut list = crate::git::touched(root, base, id, cancel).ok()?;
+        let s = crate::git::touched(root, base, id, cancel).ok()?;
+        let mut stats = crate::overlap::count(&s, cancel).ok()?;
+        let files = s.changes.into_keys();
+        let mut list: Vec<_> = files
+            .map(|path| {
+                let counts = stats.remove(&path);
+                (path, counts)
+            })
+            .collect();
         list.sort_by_cached_key(|(path, counts)| tree::by_size(path, *counts));
         let mut total = Counts::default();
         for counts in list.iter().filter_map(|(_, counts)| *counts) {

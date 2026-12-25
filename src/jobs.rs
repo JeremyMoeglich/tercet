@@ -21,6 +21,7 @@ use crate::{
     lsp::{self, Position, Target},
     marks,
     open::{self, Name, Opened},
+    overlap::Findings,
     remote,
     repeats::Repeats,
     revisions::{Choice, History, Pick},
@@ -78,18 +79,18 @@ pub enum Event {
         snapshot: Arc<Snapshot>,
         changes: Changes,
         tree_changed: bool,
-        // If they were found in time to list the files just once.
-        repeats: Option<Repeats>,
+        // If they were known in time to list the files just once.
+        findings: Option<anyhow::Result<Findings>>,
         // Made since the last one, the latest first.
         commits: Vec<history::Commit>,
     },
-    Repeats(Weak<Snapshot>, Repeats),
+    // These always follow the snapshot they belong to.
+    Compared(anyhow::Result<Findings>),
     Moves(Weak<Snapshot>, crate::moves::Links),
     Disk(Changes),
     DiskWatch(Option<String>),
     Filtered(Tree, Vec<crate::tree::Row>),
     Ignored(Vec<(usize, Arc<str>)>),
-    Stats(Result<Stats, String>),
     Marks(marks::Check),
     Done(Option<(Issue, String)>),
     Current,

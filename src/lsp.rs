@@ -1063,7 +1063,7 @@ mod tests {
             std::fs::write(root.join(name), "one\n")?;
         }
         commit(root);
-        let snapshot = index(root, &Compare::commit("HEAD".into()))?.snapshot;
+        let snapshot = index(root, &Compare::commit("HEAD".into()))?;
         std::fs::write(root.join("edited.rs"), "two\n")?;
         std::fs::remove_file(root.join("gone.rs"))?;
         std::fs::write(root.join("new.rs"), "new\n")?;

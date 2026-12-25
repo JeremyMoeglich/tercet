@@ -7,32 +7,53 @@ use crate::{
 use imara_diff::{Algorithm, Diff, Hunk, InternedInput, Token};
 use std::{borrow::Cow, hash::Hash, ops::Range};
 
-// Histogram gives good anchors in source code but repeatedly scans the
-// remaining text when small edits alternate with short common runs. Count
-// approximate runs in one pass. This affects algorithm choice only.
+// Histogram gives good anchors in source code. It splits both files at their
+// longest common run, reads each part again and splits that. Runs of one length
+// only take off the first piece each time, so records that alternate between a
+// unique line and a changed one could take minutes.
 fn algorithm<T>(input: &InternedInput<T>) -> Algorithm {
-    if input.before.len().min(input.after.len()) < 2048 {
-        return Algorithm::Histogram;
+    if lines_read(input) > 40_000_000 {
+        Algorithm::Myers
+    } else {
+        Algorithm::Histogram
     }
-    let mut next = vec![0u32; input.interner.num_tokens() as usize];
-    for (i, token) in input.before.iter().enumerate() {
-        next[token.0 as usize] = i as u32 + 1;
+}
+
+// How many lines Histogram would read, from the runs found in a single pass.
+fn lines_read<T>(input: &InternedInput<T>) -> usize {
+    let (before, after) = (&input.before, &input.after);
+    let mut next = vec![0; input.interner.num_tokens() as usize];
+    for (i, token) in before.iter().enumerate() {
+        next[token.0 as usize] = i + 1;
     }
-    let (mut cursor, mut runs) = (0, 0);
-    for token in &input.after {
-        if input.before.get(cursor) == Some(token) {
+    let mut runs: Vec<Range<usize>> = vec![];
+    let mut cursor = 0;
+    for (i, token) in after.iter().enumerate() {
+        if before.get(cursor) == Some(token)
+            && let Some(run) = runs.last_mut().filter(|run| run.end == i)
+        {
+            run.end += 1;
             cursor += 1;
             continue;
         }
-        cursor = next[token.0 as usize] as usize;
+        cursor = next[token.0 as usize];
         if cursor != 0 {
-            runs += 1;
-            if runs >= 256 {
-                return Algorithm::Myers;
-            }
+            runs.push(i..i + 1);
         }
     }
-    Algorithm::Histogram
+    // The part that a run splits lies between the longer ones around it.
+    let mut read = 0;
+    let mut around: Vec<(usize, Range<usize>)> = vec![];
+    let end = after.len()..usize::MAX;
+    for run in runs.into_iter().chain(std::iter::once(end)) {
+        while let Some((start, _)) = around.pop_if(|(_, last)| last.len() < run.len()) {
+            read += run.start - start;
+        }
+        let start = around.last().map_or(0, |(_, last)| last.end);
+        around.push((start, run));
+    }
+    // The old side has its share of every part.
+    read + read / after.len().max(1) * before.len()
 }
 
 pub fn compute<T>(input: &InternedInput<T>) -> Diff {
@@ -64,14 +85,6 @@ fn crlf(data: &[u8]) -> Option<bool> {
     let lines = data.iter().filter(|&&b| b == b'\n').count();
     let crlf = data.windows(2).filter(|w| w == b"\r\n").count();
     (lines != 0).then_some(crlf * 2 > lines)
-}
-
-pub fn counts(old: &[u8], new: &[u8]) -> crate::git::Counts {
-    let diff = Comparison::Exact.diff(old, new);
-    crate::git::Counts {
-        plus: diff.count_additions() as usize,
-        minus: diff.count_removals() as usize,
-    }
 }
 
 impl Comparison {
@@ -458,6 +471,8 @@ impl Alignment<'_> {
 struct Passage {
     lines: [Range<usize>; 2],
     marks: [Vec<(usize, Range<usize>)>; 2],
+    // Lines that are paired with one outside.
+    apart: [Vec<usize>; 2],
     // How much text matches here, how much of it the paired lines match on
     // their own, and how much differs.
     shared: usize,
@@ -568,6 +583,7 @@ fn passages(
                 found.push(Passage {
                     lines: at.map(|n| n..n),
                     marks: Default::default(),
+                    apart: Default::default(),
                     shared: 0,
                     paired: 0,
                     cost: 0,
@@ -593,9 +609,10 @@ fn passages(
                 if words[side][i] == "," && matches!(next, Some(&(")" | "]" | "}" | ">"))) {
                     continue;
                 }
-                let Some(p) = holding(&mut found, side, *n) else {
+                let Some(p) = holding(&found, side, *n) else {
                     continue;
                 };
+                let p = &mut found[p];
                 p.cost += if rename { 1 } else { place.len() };
                 match p.marks[side].last_mut() {
                     Some((_, last)) if previous == Some(n) => last.end = place.end,
@@ -608,9 +625,10 @@ fn passages(
     found
 }
 
-fn holding(passages: &mut [Passage], side: usize, n: usize) -> Option<&mut Passage> {
+// The passage that a line belongs to.
+fn holding(passages: &[Passage], side: usize, n: usize) -> Option<usize> {
     let i = passages.partition_point(|p| p.lines[side].end <= n);
-    passages.get_mut(i).filter(|p| p.lines[side].contains(&n))
+    passages.get(i)?.lines[side].contains(&n).then_some(i)
 }
 
 // Mark what differs between paired lines. If more text matches when a
@@ -627,12 +645,21 @@ fn emphasize(
         };
         let [old, new] = [&lines[0][i].raw, &lines[1][j].raw];
         let marks = intraline(old, new, budget);
-        if (marks.iter().any(|m| !m.is_empty()) || old.trim_ascii() == new.trim_ascii())
-            && let Some(p) = holding(&mut passages, 0, i).filter(|p| p.lines[1].contains(&j))
+        let found = [(0, i), (1, j)].map(|(side, n)| holding(&passages, side, n));
+        if found[0] != found[1] {
+            // Reading one of them as part of a passage would leave the other
+            // marked against a line that no longer says the same.
+            for (side, (found, n)) in found.into_iter().zip([i, j]).enumerate() {
+                if let Some(p) = found {
+                    passages[p].apart[side].push(n);
+                }
+            }
+        } else if let Some(p) = found[0]
+            && (marks.iter().any(|m| !m.is_empty()) || old.trim_ascii() == new.trim_ascii())
         {
             let mut at = 0;
             for c in old.chars() {
-                p.paired +=
+                passages[p].paired +=
                     usize::from(c.is_alphanumeric() && !marks[0].iter().any(|m| m.contains(&at)));
                 at += if c == '\t' { 4 } else { 1 };
             }
@@ -645,10 +672,12 @@ fn emphasize(
         }
         let alike = p.shared >= 2 && 2 * p.shared >= p.cost;
         for (side, marks) in p.marks.into_iter().enumerate() {
-            for line in &mut lines[side][p.lines[side].clone()] {
-                line.highlights = Box::default();
+            let together = |n: &usize| !p.apart[side].contains(n);
+            for n in p.lines[side].clone().filter(together) {
+                lines[side][n].highlights = Box::default();
             }
-            for run in marks.chunk_by(|a, b| a.0 == b.0).filter(|_| alike) {
+            let runs = marks.chunk_by(|a, b| a.0 == b.0);
+            for run in runs.filter(|run| alike && together(&run[0].0)) {
                 lines[side][run[0].0].highlights = run.iter().map(|m| m.1.clone()).collect();
             }
         }

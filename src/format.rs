@@ -141,7 +141,7 @@ fn has_lines(b: &[u8]) -> bool {
 }
 
 // Terminal output rings, backspaces and changes colors.
-fn is_text(b: &[u8]) -> bool {
+pub fn is_text(b: &[u8]) -> bool {
     let controls = b
         .iter()
         .filter(|c| matches!(c, 0..=6 | 14..=26 | 28..=31))
@@ -185,6 +185,8 @@ pub struct FileInfo {
     pub lines: bool,
     /// This entry names a repository that is checked out here.
     pub repository: bool,
+    /// Git ends the lines on disk differently, so that isn't a change.
+    pub converted: bool,
 }
 
 impl FileInfo {
@@ -261,6 +263,7 @@ impl FileInfo {
             packed,
             member: false,
             repository: false,
+            converted: false,
             table: table::Input::detect(path, format).or_else(|| {
                 (inputs().next().is_some() && inputs().all(database))
                     .then_some(table::Input::Database)

@@ -119,7 +119,7 @@ impl App {
                 snapshot: s,
                 changes,
                 tree_changed,
-                repeats,
+                findings,
                 commits,
             } => {
                 self.commits_arrived(&s, commits);
@@ -127,19 +127,16 @@ impl App {
                     self.session.tracking.next = None;
                     self.session.moves = None;
                 }
-                self.apply_snapshot(ctx, s, changes, tree_changed, repeats);
+                self.apply_snapshot(ctx, s, changes, tree_changed, findings);
+            }
+            Event::Compared(findings) => {
+                if self.compared(findings) {
+                    self.relist();
+                }
+                self.begin();
             }
             // A scan can produce several snapshots. The same review can
             // already be displaying a newer one.
-            Event::Repeats(snapshot, repeats) => {
-                if self.session.shows(&snapshot) {
-                    let regroup = !repeats.same_files(&self.session.repeats);
-                    self.session.repeats = Arc::new(repeats);
-                    if regroup {
-                        self.relist();
-                    }
-                }
-            }
             Event::Moves(snapshot, links) => {
                 if self.session.shows(&snapshot) {
                     self.session.moves = Some(links);
@@ -148,23 +145,6 @@ impl App {
             Event::Marks(check) => {
                 if self.session.marks.checked(check) && self.session.filter.hides_reviewed() {
                     self.filter();
-                }
-                self.begin();
-            }
-            Event::Stats(stats) => {
-                let first = !std::mem::replace(&mut self.session.counted, true);
-                match stats {
-                    Ok(stats) => {
-                        let sort = self.preferences.order == tree::Order::Size
-                            && *self.session.stats != stats;
-                        self.session.stats = Arc::new(stats);
-                        if sort {
-                            self.session.reset_scroll |= first && !self.session.filter.all;
-                            self.relist();
-                        }
-                    }
-                    // The last ones are better than none.
-                    Err(e) => self.warn(format!("Line counts unavailable · {e}")),
                 }
                 self.begin();
             }

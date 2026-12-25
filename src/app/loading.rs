@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     document::{Request, Text},
     jobs::Loaded,
-    repeats::Repeats,
+    overlap::Findings,
     watch::Changes,
 };
 
@@ -42,13 +42,33 @@ impl Session {
 }
 
 impl App {
+    /// Whether the list of files is different with them.
+    pub(super) fn compared(&mut self, findings: anyhow::Result<Findings>) -> bool {
+        let r = &mut self.session;
+        let first = !std::mem::replace(&mut r.counted, true);
+        let Findings { stats, repeats } = match findings {
+            Ok(findings) => findings,
+            // The last ones are better than none.
+            Err(e) => {
+                self.warn(format!("Line counts unavailable · {e:#}"));
+                return false;
+            }
+        };
+        let regroup = !repeats.same_files(&r.repeats);
+        let sort = self.preferences.order == tree::Order::Size && *r.stats != stats;
+        r.reset_scroll |= sort && first && !r.filter.all;
+        r.stats = Arc::new(stats);
+        r.repeats = Arc::new(repeats);
+        regroup || sort
+    }
+
     pub(super) fn apply_snapshot(
         &mut self,
         ctx: &Context,
         s: Arc<Snapshot>,
         changes: Changes,
         tree_changed: bool,
-        repeats: Option<Repeats>,
+        findings: Option<anyhow::Result<Findings>>,
     ) {
         self.activate_place();
         self.read_marks();
@@ -90,8 +110,8 @@ impl App {
         // Line counts, the order by size and moves stay until this snapshot's
         // replace them, so the page doesn't change color twice.
         let r = &mut self.session;
-        if let Some(repeats) = repeats {
-            r.repeats = Arc::new(repeats);
+        if let Some(findings) = findings {
+            self.compared(findings);
         } else if tree_changed && let Some(old) = &r.s {
             Arc::make_mut(&mut r.repeats).keep(old, &s);
         }

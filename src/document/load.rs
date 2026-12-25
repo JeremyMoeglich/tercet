@@ -152,6 +152,11 @@ pub fn open(
     file_info.member = member.is_some();
     file_info.repository =
         modes[1] == crate::git::GITLINK && crate::git::nested(root, &request.path);
+    let crlf = |s: &Source| s.sample().windows(2).any(|w| w == b"\r\n");
+    file_info.converted = member.is_none()
+        && matches!(&sources, [Some(a), Some(b)] if crlf(a) != crlf(b))
+        && s.is_some_and(|s| s.in_git() && s.right.is_none())
+        && crate::git::converts_endings(root, path);
     let pointer = |&m: &u16| matches!(m, crate::git::SYMLINK | crate::git::GITLINK);
     if (modes.iter().any(pointer) || sources.iter().flatten().any(|s| s.link))
         && file_info.format == Format::Text

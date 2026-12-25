@@ -1,7 +1,7 @@
 //! Resolve hosted revisions once. Checkouts fetch into the user's repository,
 //! while standalone previews use a shallow, temporary object store.
 use super::*;
-use crate::git::{self, Compare, Index, Snapshot};
+use crate::git::{self, Compare, Snapshot};
 use crate::process;
 use crate::scratch::Scratch;
 use std::{
@@ -425,7 +425,7 @@ impl Remote {
         root: &Path,
         cmp: &Compare,
         cancel: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Index> {
+    ) -> Result<Arc<Snapshot>> {
         self.hosted_index(root, cmp, None, cancel)
     }
 
@@ -435,9 +435,9 @@ impl Remote {
         cmp: &Compare,
         repo: Option<Arc<Repository>>,
         cancel: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Index> {
+    ) -> Result<Arc<Snapshot>> {
         let mut index = git::scan(root, cmp, cancel)?;
-        let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
+        let snapshot = Arc::get_mut(&mut index).unwrap();
         snapshot.branch = self.label();
         snapshot.remote = Some(Box::new(Fetched {
             project: self.project.clone(),
@@ -457,7 +457,7 @@ impl Session {
         tip: &Resolved,
         source: Option<&Path>,
         cancel: impl Fn() -> bool + Sync,
-    ) -> Result<Option<Index>> {
+    ) -> Result<Option<Arc<Snapshot>>> {
         let cmp = &tip.comparison;
         if previous.is_some_and(|s| {
             s.right.as_ref() == Some(&cmp.target)

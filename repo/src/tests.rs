@@ -22,11 +22,6 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
             .iter()
             .any(|p| p == "former.txt" || p.starts_with("ignored"))
     );
-    let stats = git::stats(&s)?;
-    assert_eq!(stats["src/new.rs"].plus, 2);
-    assert_eq!(stats["src/lib.rs"].minus, 2);
-    assert_eq!(stats[RENAMED].minus, 0);
-    assert!(!stats.contains_key("src/data.bulk"));
     assert_eq!(index, fs::read(root.join(".git/index"))?);
     // Git would save an empty object for the untracked files.
     assert!(!root.join(".git/objects/e6").exists());
@@ -76,8 +71,6 @@ fn rename_index_preserves_gits_racy_timestamp_check() -> Result<()> {
     let s = git::index(root, &Compare::branch())?;
     assert!(!s.bulk);
     assert_eq!(s.changes["tracked"].kind, 'M');
-    let stats = git::stats(&s)?;
-    assert_eq!((stats["tracked"].plus, stats["tracked"].minus), (1, 1));
     assert_eq!(index.metadata()?.modified()?, time);
     Ok(())
 }
@@ -339,11 +332,14 @@ fn changed_text_is_found_where_it_came_and_went() -> Result<()> {
 
     let touched = |c: &crate::history::Commit| git::touched(root, &c.base, &c.id, &|| false);
     let rows = load(&s, Request::History, 10, || false)?.rows;
-    let counts = |plus, minus| Some(git::Counts { plus, minus });
-    assert_eq!(touched(&rows[1])?, [(RENAMED.into(), counts(0, 0))]);
-    let first = touched(&rows[2])?;
-    assert_eq!(first[0], ("logo".into(), None));
-    assert_eq!(first[2], ("old.rs".into(), counts(2, 0)));
+    let renamed = &touched(&rows[1])?.changes[RENAMED];
+    assert_eq!(renamed.old.as_deref(), Some("old.rs"));
+    assert!(
+        touched(&rows[2])?
+            .changes
+            .keys()
+            .eq(["logo", "notes", "old.rs"])
+    );
     Ok(())
 }
 
@@ -403,11 +399,10 @@ fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> R
     let s = git::index(&root, &branch)?;
     assert_eq!(s.changes.len(), 2);
     assert!(s.changes["deps.lock"].deferred);
-    assert_eq!(git::stats(&s)?["file"].plus, 1);
-    assert_eq!(
-        git::contents(&root, s.right.as_deref(), "file")?,
-        b"two".to_vec()
-    );
+    let id = s.right.as_deref().unwrap();
+    assert_eq!(git::contents(&root, Some(id), "file")?, b"two");
+    let counted = git::Objects::new(&root)?.read(id, "file", 100)?;
+    assert_eq!(counted.unwrap(), b"two");
     for cmp in [&staged, &Compare::branch(), &Compare::commit("HEAD".into())] {
         assert!(git::index(&root, cmp).is_err());
     }
@@ -648,7 +643,6 @@ fn initial_commit_and_empty_files() -> Result<()> {
     fs::write(root.join("blank"), "")?;
     let s = git::index(root, &Compare::branch())?;
     assert_eq!(s.changes["blank"].kind, 'A');
-    assert_eq!(git::stats(&s)?["blank"].plus, 0);
     Ok(())
 }
 
@@ -888,7 +882,6 @@ fn one_odd_entry_leaves_the_other_changes_complete() -> Result<()> {
     assert_eq!(names, expected);
     assert_eq!(s.files, expected);
     assert_eq!(s.changes["renamed"].old.as_deref(), Some("moved"));
-    assert_eq!(git::stats(&s)?["edited"].minus, 7);
     let head = git::resolve(root, "HEAD")?;
     assert_eq!(git::gitlink(root, None, "nested/agent")?, Some(head));
     assert_eq!(git::gitlink(root, None, "nested/empty")?, None);
@@ -927,7 +920,7 @@ fn a_moved_submodule_is_noticed_and_opens_from_the_recorded_commit() -> Result<(
     assert!(changes.affects(&before, &before, "sub"));
 
     let live = git::index(root, &working)?;
-    let range = |s: &git::Index| s.changes["sub"].submodule(s.right.is_none());
+    let range = |s: &git::Snapshot| s.changes["sub"].submodule(s.right.is_none());
     assert_eq!(range(&live), Some(Compare::since(&first)));
     commit(root);
     let committed = git::index(root, &Compare::commit("HEAD".into()))?;
@@ -986,8 +979,6 @@ fn a_partial_clone_lists_changes_and_names_what_it_lacks() -> Result<()> {
         .map(|(p, c)| (p.as_str(), c.kind))
         .collect();
     assert_eq!(kinds, [("kept", 'M'), ("new", 'A'), ("old", 'D')]);
-    let stats = git::stats(&s)?;
-    assert_eq!((stats["kept"].plus, stats["new"].plus), (1, 4));
     let error = |path| {
         git::blob(root, s.revision(true).unwrap(), path, 100, || false)
             .err()

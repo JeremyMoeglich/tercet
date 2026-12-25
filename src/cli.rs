@@ -5,7 +5,7 @@ use crate::{
     git,
     location::Location,
     open::{self, Name},
-    remote, tree,
+    overlap, remote, tree,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -181,7 +181,7 @@ impl Options {
             );
             println!("{}", source.path);
         }
-        let counts = git::stats(&s)?;
+        let counts = overlap::count(&s, || false)?;
         println!(
             "{} · {} Git paths, {} changes, {} counts",
             remote.url(),
@@ -303,7 +303,7 @@ fn inspect(location: &Location) -> Result<()> {
             s.changes.len(),
             start.elapsed()
         );
-        let stats = scanner.count(&s, crate::diff::counts, &|| false);
+        let stats = overlap::count(&s, || false)?;
         println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
         return Ok(());
     }
@@ -331,7 +331,7 @@ fn inspect(location: &Location) -> Result<()> {
         rows,
         start.elapsed()
     );
-    let stats = git::stats(&s)?;
+    let stats = overlap::count(&s, || false)?;
     println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
     Ok(())
 }

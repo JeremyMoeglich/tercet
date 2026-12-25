@@ -1,7 +1,6 @@
 // Git pairs files. Independently pair distinctive runs of lines, within a file
 // or across those identities. Index both whole sides, including the parts that
 // stayed put: a retained copy makes an anchor ambiguous and must not imply a move.
-use crate::document::Comparison;
 use imara_diff::{Diff, InternedInput};
 use std::{
     collections::HashMap,
@@ -128,6 +127,7 @@ impl<'a> File<'a> {
         key: &'a str,
         path: [&'a str; 2],
         texts: [&str; 2],
+        diff: &Diff,
         hash: &RandomState,
         limit: usize,
     ) -> Self {
@@ -136,7 +136,6 @@ impl<'a> File<'a> {
         // signature. Keep it as context but only link actual removals/additions.
         // Of two blocks that traded places either can be the one that moved.
         // The diff on screen decides.
-        let diff = Comparison::Exact.diff(texts[0].as_bytes(), texts[1].as_bytes());
         for (i, hunk) in diff.hunks().enumerate() {
             for (lines, range) in lines.iter_mut().zip([hunk.before, hunk.after]) {
                 let start = lines.partition_point(|l| l.number < range.start);

@@ -68,7 +68,10 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
             git::contents(root, s.revision(base), "both")?,
             b"keep\nindexed\n"
         );
-        assert_eq!(git::stats(&s)?["both"], git::Counts { plus: 1, minus: 1 });
+        assert_eq!(
+            crate::overlap::count(&s, || false)?["both"],
+            git::Counts { plus: 1, minus: 1 }
+        );
         let options = Options {
             area: Area::ChangedLines,
             ..Default::default()
@@ -169,7 +172,7 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
     commit(root);
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
     for source in [
-        crate::files::Files::Comparison(s.snapshot),
+        crate::files::Files::Comparison(s),
         crate::files::Files::Folder(root.into()),
     ] {
         let find = |query| -> Result<Vec<_>> {
@@ -659,6 +662,78 @@ fn emphasis_follows_a_statement_across_line_breaks() {
     // A similar line beside an edited one is no reflow.
     let t = Text::new("at(757, 1);\n", "at(1047, 2);\nat(310, 1);\n", "rs");
     assert_eq!([emphasized(&t, 0), emphasized(&t, 1)], [["757"], ["310"]]);
+    // Two imports traded places. Both sides of a pair have marks or neither.
+    let t = Text::new(
+        "import { collect } from \"../parser/dependencies.ts\";\nimport { parse } from \"../parser/index.ts\";\n",
+        "import { parse } from \"../parser/program.ts\";\nimport { collect } from \"../semantic/dependencies.ts\";\n",
+        "ts",
+    );
+    let pairs = t.split.iter().filter_map(|r| Some((r.a?, r.b?)));
+    let marked = |side: usize, n: usize| !t.lines[side][n].highlights.is_empty();
+    let marked: Vec<_> = pairs.map(|(a, b)| (marked(0, a), marked(1, b))).collect();
+    assert!(marked.contains(&(true, true)));
+    assert!(marked.iter().all(|(a, b)| a == b), "{marked:?}");
+}
+
+#[test]
+fn a_long_file_is_compared_as_well_as_a_short_one_unless_it_would_take_minutes() {
+    // Where records are added between alike ones, Myers tears them apart.
+    let record = |i: usize, name: &str| {
+        format!(
+            "  {{\n    \"name\": \"{name} {i}\",\n    \"kind\": 1,\n    \"on\": [\n    ]\n  }},\n"
+        )
+    };
+    let old: String = (0..1000).map(|i| record(i, "old")).collect();
+    let new: String = (0..1000)
+        .map(|i| record(i, "old") + &record(i, "new"))
+        .collect();
+    let count = |old: &str, new: &str| {
+        let diff = crate::document::Comparison::Exact.diff(old.as_bytes(), new.as_bytes());
+        (diff.count_removals(), diff.count_additions())
+    };
+    assert_eq!(count(&old, &new), (0, 6000));
+
+    let side = |s: &str| -> String { (0..60_000).map(|i| format!("{i}\n{s}{i}\n")).collect() };
+    let started = std::time::Instant::now();
+    assert_eq!(count(&side("a"), &side("b")), (60_000, 60_000));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn line_counts_are_those_of_the_page() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let lines = |end: &str| (0..9).map(|i| format!("line {i}{end}")).collect::<String>();
+    fs::write(root.join("moved"), lines("\n"))?;
+    fs::write(root.join("converted"), lines("\n"))?;
+    fs::write(root.join("gone"), "a\nb")?;
+    fs::write(root.join("logo"), b"\0old")?;
+    fs::write(root.join("icon.svg"), "<svg>\n</svg>\n")?;
+    commit(root);
+    fs::write(root.join("icon.svg"), "<svg>\n<g/>\n</svg>\n")?;
+    fs::rename(root.join("moved"), root.join(RENAMED))?;
+    fs::remove_file(root.join("gone"))?;
+    fs::write(root.join("converted"), lines("\r\n") + "last\r\n")?;
+    fs::write(root.join("logo"), b"\0new")?;
+    fs::write(root.join("blank"), "")?;
+    let s = git::index(root, &Compare::branch())?;
+    let stats = crate::overlap::count(&s, || false)?;
+    let mut counts: Vec<_> = stats.iter().map(|(p, c)| (&**p, c.plus, c.minus)).collect();
+    counts.sort();
+    let mut expected = [
+        ("blank", 0, 0),
+        ("converted", 1, 0),
+        ("gone", 0, 2),
+        ("icon.svg", 1, 0),
+        (RENAMED, 0, 0),
+    ];
+    expected.sort();
+    assert_eq!(counts, expected);
+    // Git would commit these lines as they were.
+    assert!(!git::converts_endings(root, "converted"));
+    fs::write(root.join(".gitattributes"), "converted text\n")?;
+    assert!(git::converts_endings(root, "converted"));
+    Ok(())
 }
 
 #[test]
@@ -887,7 +962,7 @@ fn ts_hears_what_changed_between_two_versions() -> Result<()> {
     };
     let at_head = || -> Result<Files> {
         commit(root);
-        let s = git::index(root, &Compare::commit("HEAD".into()))?.snapshot;
+        let s = git::index(root, &Compare::commit("HEAD".into()))?;
         Ok(Files::Comparison(s))
     };
     fs::write(root.join("tsconfig.json"), "{}")?;
@@ -952,7 +1027,7 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     assert_eq!(s.changes.len(), 4099);
     assert_eq!(s.changes["gen/new.data"].kind, 'A');
     assert_eq!(s.changes["old.data"].kind, 'D');
-    let stats = git::stats(&s)?;
+    let stats = crate::overlap::count(&s, || false)?;
     assert_eq!(stats.len(), 1);
     assert_eq!(stats["source.txt"].plus, 1);
     let summary = crate::app::change_summary(&s, &stats);
@@ -1061,7 +1136,7 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
     assert!(!names(false).iter().any(|p| p == "src/same.rs"));
     let renamed = search::paths::files(&s, "former.txt", true, &[], || false);
     assert_eq!(renamed[0].path, RENAMED);
-    for scope in [Files::Comparison(s.snapshot), Files::Folder(root.into())] {
+    for scope in [Files::Comparison(s), Files::Folder(root.into())] {
         let names = Default::default();
         let lookup = |q| search::paths::lookup(&scope, q, true, &[], &names, |_| {}, || false);
         assert!(lookup("./lib.rs:3")?.is_empty());
@@ -1107,7 +1182,7 @@ fn split_and_merge_across_revisions() -> Result<()> {
     )?;
     fs::write(root.join("two.rs"), format!("// another module\n{b}"))?;
     // Force independent paths in this fixture, even if Git would pair a split.
-    let mut snap = git::index(root, &Compare::branch())?.snapshot;
+    let mut snap = git::index(root, &Compare::branch())?;
     let s = std::sync::Arc::get_mut(&mut snap).unwrap();
     s.changes.clear();
     for (path, kind) in [
@@ -1757,7 +1832,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     run(root, &["init", "-b", "main"]);
     commit(root);
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
-    let snapshot = Files::Comparison(s.snapshot.clone());
+    let snapshot = Files::Comparison(s.clone());
     for (name, data) in names {
         let options = Default::default();
         let disk = disk_grep(root, data, &options, &Default::default())?;
@@ -2039,7 +2114,7 @@ fn the_sidebar_filter_and_the_project_order_searches() -> Result<()> {
     let own: Vec<_> = own.iter().map(|h| h.path.as_str()).collect();
     assert_eq!(own, ["src/lib.rs", "tests/lib.rs"]);
     let known = DiskPaths {
-        comparison: Some(s.snapshot.clone()),
+        comparison: Some(s.clone()),
         ..Default::default()
     };
     // A folder without a comparison asks Git for the same order.
@@ -2184,7 +2259,7 @@ fn a_link_stands_for_its_file_unless_the_link_itself_changed() -> Result<()> {
     fs::remove_file(root.join("moved.md"))?;
     symlink("README.md", root.join("moved.md"))?;
 
-    let s = git::index(root, &crate::git::Local::All.comparison())?.snapshot;
+    let s = git::index(root, &crate::git::Local::All.comparison())?;
     let read = |path: &str| -> Result<String> {
         let mut source = Source::version(&s, false, path, || false)?;
         Ok(String::from_utf8(source.all()?)?)
@@ -2198,7 +2273,7 @@ fn a_link_stands_for_its_file_unless_the_link_itself_changed() -> Result<()> {
     assert_eq!(committed("AGENTS.md"), None);
 
     // Paths through a link lead to the same place as those without.
-    let old = git::index(root, &Compare::snapshot("HEAD".into()))?.snapshot;
+    let old = git::index(root, &Compare::snapshot("HEAD".into()))?;
     for files in [
         Files::Folder(root.clone()),
         Files::Comparison(s.clone()),
@@ -2252,7 +2327,7 @@ fn text_results_know_the_function_around_them() -> Result<()> {
     fs::write(root.join("b.txt"), "find\n")?;
     commit(root);
     fs::write(root.join("a.rs"), "// 1\nfn new() {\n    find();\n}\n")?;
-    let s = git::index(root, &git::Local::All.comparison())?.snapshot;
+    let s = git::index(root, &git::Local::All.comparison())?;
     let names = |files: Files, base| -> Result<Vec<String>> {
         let disk = Default::default();
         let mut hits = search::content(
