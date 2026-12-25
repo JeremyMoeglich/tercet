@@ -365,20 +365,8 @@ fn candidate(files: &[File], chain: &[Anchor]) -> Option<Candidate> {
     let last = *chain.last()?;
     let ids = [first.a as usize, first.b as usize];
     let a = &files[ids[0]].lines[0];
-    let b = &files[ids[1]].lines[1];
     let (i, j) = (first.i as usize, first.j as usize);
-    let (mut x, mut y) = (last.i as usize + 1, last.j as usize + 1);
-    // Include surrounding syntax, but don't absorb a repeated neighbouring function.
-    while x < a.len()
-        && y < b.len()
-        && a[x].weight == 0
-        && a[x].hash == b[y].hash
-        && a[x].hunk.is_some()
-        && b[y].hunk.is_some()
-    {
-        x += 1;
-        y += 1
-    }
+    let (x, y) = (last.i as usize + 1, last.j as usize + 1);
     let score = chain
         .iter()
         .map(|h| a[h.i as usize].weight as usize)
@@ -416,16 +404,34 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
         .iter()
         .map(|f| f.lines.each_ref().map(|lines| vec![false; lines.len()]))
         .collect();
+    candidates.retain(|c| {
+        let sides = c.files.into_iter().zip(&c.ranges).enumerate();
+        let free = (sides.clone()).all(|(s, (f, r))| !used[f][s][r.clone()].contains(&true));
+        if free {
+            sides.for_each(|(s, (f, r))| used[f][s][r.clone()].fill(true));
+        }
+        free
+    });
+    // What has no anchor of its own went along with the code it still follows.
+    for c in &mut candidates {
+        let [a, b] = [0, 1].map(|s| {
+            let (file, end) = (c.files[s], c.ranges[s].end);
+            let lines = files[file].lines[s][end..].iter();
+            let free = lines.zip(&used[file][s][end..]);
+            free.take_while(|(line, used)| line.hunk.is_some() && !**used)
+        });
+        let same = a.zip(b).take_while(|(a, b)| a.0.hash == b.0.hash).count();
+        for (s, range) in c.ranges.iter_mut().enumerate() {
+            used[c.files[s]][s][range.end..][..same].fill(true);
+            range.end += same;
+        }
+    }
     let mut result = HashMap::<_, Vec<_>>::new();
     let mut placed = HashMap::<_, Vec<[usize; 2]>>::new();
     for c in candidates {
-        if (0..2).any(|s| used[c.files[s]][s][c.ranges[s].clone()].contains(&true)) {
-            continue;
-        }
         let ranges: [_; 2] = std::array::from_fn(|s| {
             let r = c.ranges[s].clone();
             let lines = &files[c.files[s]].lines[s];
-            used[c.files[s]][s][r.clone()].fill(true);
             // The blank lines below come along.
             let end = lines
                 .get(r.end)

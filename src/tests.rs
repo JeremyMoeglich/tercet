@@ -1501,6 +1501,21 @@ fn new_code_names_the_same_code_that_is_still_there() -> Result<()> {
     let listed = crate::moves::listed(&overlaps["b.rs"].links);
     assert_eq!(listed.count(), 2);
 
+    // Code that moved along with other code did so to its end, also if there
+    // is now a copy of it.
+    write([&format!("{}{two}", routine("x")), "", ""])?;
+    commit(root);
+    let (overlaps, found) = write(["", &format!("{}{two}", routine("x")), &two])?;
+    assert_eq!(
+        found,
+        [
+            "a.rs:1 Moved to b.rs:1",
+            "b.rs:1 Moved from a.rs:1",
+            "c.rs:1 Same as b.rs:7"
+        ]
+    );
+    assert_eq!(overlaps["b.rs"].links[0].here, 0..20);
+
     // Moving what was already there twice adds nothing, and neither do
     // imports, a license or a few lines.
     write([&one, &one, ""])?;
