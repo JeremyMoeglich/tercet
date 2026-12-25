@@ -396,7 +396,7 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
 
     let mut cmp: Compare =
         serde_json::from_str(r#"{"base":"main","target":"feature~1","merge":false}"#)?;
-    cmp.qualify(root);
+    cmp = cmp.qualified(root)?;
     assert_eq!(cmp.base, "refs/heads/main");
     assert_eq!(cmp.target, "refs/heads/feature~1");
     cmp.check(root)?;

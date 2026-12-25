@@ -60,7 +60,6 @@ pub enum Event {
     ServerTip(Result<remote::Resolved, String>),
     // A worktree of the project that is being previewed.
     Clone(Option<PathBuf>),
-    Qualified(crate::location::Location),
     DefaultBranch(Option<(String, String)>),
     Remotes(Result<Vec<(String, remote::Link)>, String>),
     Listing(Result<remote::Listing, String>),

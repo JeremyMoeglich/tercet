@@ -288,9 +288,11 @@ impl Compare {
                 || shared(&self.base))
     }
 
-    // Keep a branch distinct from a commit at its tip, including when a
-    // tag has the same short name. HEAD and revision expressions stay exact.
-    pub fn qualify(&mut self, root: &Path) {
+    // Every comparison goes by its full names, so that the same one is
+    // recognized however it was typed. Keep a branch distinct from a commit
+    // at its tip, including when a tag has the same short name. HEAD and
+    // revision expressions stay exact.
+    pub fn qualified(mut self, root: &Path) -> Result<Self> {
         for rev in [&mut self.base, &mut self.target] {
             // Keep the suffix intact, but watch the underlying branch for
             // expressions such as topic~2 or topic^.
@@ -301,7 +303,7 @@ impl Compare {
             {
                 continue;
             }
-            if let Ok(name) = line(
+            let name = line(
                 root,
                 &[
                     "rev-parse",
@@ -310,11 +312,13 @@ impl Compare {
                     "--end-of-options",
                     prefix,
                 ],
-            ) && (branch_ref(&name) || name.starts_with("refs/tags/"))
-            {
+            )
+            .with_context(|| Unresolved(prefix.to_owned()))?;
+            if branch_ref(&name) || name.starts_with("refs/tags/") {
                 rev.replace_range(..prefix.len(), &name);
             }
         }
+        Ok(self)
     }
 
     // Validate a prospective picker change before replacing the current review.

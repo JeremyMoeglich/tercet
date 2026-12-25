@@ -167,15 +167,6 @@ impl Location {
     pub fn preview(&self) -> bool {
         matches!(self, Self::Remote { .. })
     }
-    pub fn qualify(&mut self) {
-        if let Self::Local {
-            root,
-            comparison: Some(cmp),
-        } = self
-        {
-            cmp.qualify(root);
-        }
-    }
 
     pub fn remote(&self) -> Option<&Remote> {
         match self {

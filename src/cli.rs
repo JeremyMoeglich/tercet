@@ -260,10 +260,10 @@ impl Options {
             return Ok(git::Compare::commit(git::resolve(root, rev)?));
         }
         if let Some(rev) = &self.snapshot {
-            return Ok(git::Compare::snapshot(rev.clone()));
+            return git::Compare::snapshot(rev.clone()).qualified(root);
         }
         let (base, target) = (self.base.clone(), self.target.clone());
-        let mut cmp = if let Some(local) = self.local {
+        let cmp = if let Some(local) = self.local {
             ensure!(
                 target.is_empty() && (base.is_none() || local == git::Local::Staged),
                 "Use --staged with an optional --base, or --unstaged or --working on its own"
@@ -283,11 +283,9 @@ impl Options {
         } else {
             git::Compare::through(target)
         };
-        if self.direct {
-            cmp.qualify(root);
-            if git::branch_ref(&cmp.base) {
-                cmp.base = git::resolve(root, &cmp.base)?;
-            }
+        let mut cmp = cmp.qualified(root)?;
+        if self.direct && git::branch_ref(&cmp.base) {
+            cmp.base = git::resolve(root, &cmp.base)?;
         }
         Ok(cmp)
     }
@@ -313,12 +311,11 @@ fn inspect(location: &Location) -> Result<()> {
     let start = Instant::now();
     let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {});
     let rows = all.rows(&Default::default(), true).len();
-    let Some(mut cmp) = location.comparison().cloned() else {
+    let Some(cmp) = location.comparison() else {
         println!("{rows} disk rows in {:.2?}", start.elapsed());
         return Ok(());
     };
-    cmp.qualify(repo);
-    let s = git::index(repo, &cmp)?;
+    let s = git::index(repo, cmp)?;
     let t = tree::Filter::default().build(
         &s,
         &Default::default(),
@@ -336,5 +333,26 @@ fn inspect(location: &Location) -> Result<()> {
     );
     let stats = git::stats(&s)?;
     println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
+    Ok(())
+}
+
+// A window compares these names to tell whether it already shows this.
+#[test]
+fn a_comparison_goes_by_its_full_names() -> Result<()> {
+    let dir = tercet_repo::fixtures::sample();
+    let root = dir.path();
+    let branch = tercet_repo::fixtures::current_branch(root);
+    let full = format!("refs/heads/{branch}");
+    let base = |name: &str| Options {
+        base: Some(name.into()),
+        ..Default::default()
+    };
+    assert_eq!(base(&branch).comparison(root)?, git::Compare::since(&full));
+    let snapshot = Options {
+        snapshot: Some(branch),
+        ..Default::default()
+    };
+    assert_eq!(snapshot.comparison(root)?, git::Compare::snapshot(full));
+    assert!(base("missing").comparison(root).is_err());
     Ok(())
 }

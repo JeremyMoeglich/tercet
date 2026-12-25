@@ -29,11 +29,11 @@ pub enum Choice {
 }
 
 impl Choice {
-    pub fn check(root: &Path, mut cmp: Compare, pick: Pick) -> Result<Self> {
+    pub fn check(root: &Path, cmp: Compare, pick: Pick) -> Result<Self> {
         if pick == Pick::Commit {
             return Ok(Self::Commit(git::resolve(root, &cmp.target)?));
         }
-        cmp.qualify(root);
+        let cmp = cmp.qualified(root)?;
         if pick == Pick::Range {
             let oid = git::resolve(root, &cmp.base)?;
             return Ok(Self::Start {

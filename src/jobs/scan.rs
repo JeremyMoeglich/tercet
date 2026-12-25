@@ -168,7 +168,7 @@ impl Worker {
     fn run(&self, scan: Scan, cancel: Receiver<()>) {
         let Scan {
             id,
-            mut location,
+            location,
             mut previous,
             mut preview,
         } = scan;
@@ -177,10 +177,6 @@ impl Worker {
             return;
         }
         let emit = |event| (self.emit)(Some(&id), event);
-        if previous.is_none() && matches!(location, Location::Local { .. }) {
-            location.qualify();
-            emit(Event::Qualified(location.clone()));
-        }
         let mut watch: Option<Watch> = None;
         let mut pair = location.pair().map(|pair| pair::Scanner::new(pair.clone()));
         let mut missed_edits = false;

@@ -12,8 +12,9 @@ survive new features, with no promise of compatibility for outside callers.
    location and a position. Nothing else interprets one, and its errors give
    the reason and the path. [Location](../repo/src/location.rs) records what
    the user chose. Its place is the folder, file, hosted review or pair of
-   paths, whichever comparison is showing. A [Snapshot](../repo/src/git.rs) describes the
-   result of a scan. A branch may move between scans. Preserve the choice in
+   paths, whichever comparison is showing. A comparison gets its full ref names
+   where they are typed, so that every window knows it by the same ones. A
+   [Snapshot](../repo/src/git.rs) describes the result of a scan. A branch may move between scans. Preserve the choice in
    history and use the resolved snapshot for reads. The older side is a
    revision or a plain folder. [Pair](../repo/src/pair.rs) compares two paths
    that no repository relates. Ask the snapshot what a side is before running

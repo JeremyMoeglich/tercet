@@ -67,15 +67,6 @@ impl App {
             Event::DefaultBranch(branch) => {
                 self.session.default_branch = branch;
             }
-            Event::Qualified(location) => {
-                if self.session.location == location {
-                    return;
-                }
-                self.session.location = location;
-                if let Some(Dialog::Revisions(pick)) = self.dialog {
-                    self.load_revisions(pick);
-                }
-            }
             Event::DiskWatch(error) => {
                 self.session.disk_warning = error;
             }
