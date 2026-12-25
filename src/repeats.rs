@@ -57,7 +57,8 @@ impl Edit {
         Self(sides.map(Into::into))
     }
 
-    // A rename often covers a_b, a-b, AB and Ab at the same time.
+    // A rename often covers a_b, a-b, AB and Ab at the same time. One that
+    // changes the case along the way isn't the same edit.
     fn key(&self) -> Self {
         let brief = self.brief();
         let fold = |s: &str| {
@@ -80,7 +81,17 @@ impl Edit {
             out.into()
         };
         let key = Self(brief.0.each_ref().map(|s| fold(s)));
-        if key.0[0] == key.0[1] { brief } else { key }
+        let [old, new] = brief.0.each_ref();
+        let same = old.chars().zip(new.chars()).take_while(|(a, b)| a == b);
+        let same = same.map(|(c, _)| c.len_utf8()).sum();
+        let letter = |s: &str| s[same..].chars().find(|c| c.is_alphabetic());
+        let recased = (letter(old).zip(letter(new)))
+            .is_some_and(|(a, b)| a.is_uppercase() != b.is_uppercase());
+        if recased || key.0[0] == key.0[1] {
+            brief
+        } else {
+            key
+        }
     }
 
     // A row has a single line.
@@ -351,6 +362,7 @@ fn newline(c: char) -> bool {
 }
 
 /// Every edit between two texts, or None if they can't all be named.
+#[cfg(test)]
 fn edits(old: &str, new: &str) -> Option<BTreeSet<Edit>> {
     let mut found = BTreeSet::new();
     for piece in pieces(old, new) {
@@ -548,11 +560,11 @@ impl<'a> File<'a> {
         }
         // Its path is part of what changed.
         if let Some(from) = &change.old {
-            let edits = edits(from, path).map(|e| e.into_iter().collect());
-            file.pieces.push(Piece {
-                lines: [0..0, 0..0],
-                edits,
-            });
+            file.pieces
+                .extend(pieces(from, path).into_iter().map(|p| Piece {
+                    lines: [0..0, 0..0],
+                    ..p
+                }));
         }
         file
     }
@@ -669,15 +681,21 @@ impl Repeats {
 
 impl Group {
     fn new(files: Vec<&File>) -> Self {
-        let mut count: HashMap<&Edit, usize> = HashMap::new();
-        for edit in files
-            .iter()
-            .flat_map(|f| f.edits().collect::<BTreeSet<_>>())
-        {
-            *count.entry(edit).or_default() += 1;
+        // The number of files with each one, and which came first.
+        let mut count: HashMap<&Edit, (usize, usize)> = HashMap::new();
+        for file in &files {
+            let mut seen = HashSet::new();
+            for edit in file.edits().filter(|e| seen.insert(*e)) {
+                let place = count.len();
+                count.entry(edit).or_insert((0, place)).0 += 1;
+            }
         }
-        let mut edits: Vec<_> = count.into_iter().map(|(e, n)| (e.clone(), n)).collect();
-        edits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut edits: Vec<_> = count.into_iter().collect();
+        edits.sort_unstable_by_key(|&(_, (n, place))| (std::cmp::Reverse(n), place));
+        let edits: Vec<_> = edits
+            .into_iter()
+            .map(|(e, (n, _))| (e.clone(), n))
+            .collect();
         let mut seen = BTreeSet::new();
         let names = edits
             .iter()
@@ -1001,6 +1019,19 @@ fn only_files_with_nothing_else_are_grouped() {
     assert_ne!(key("at(-1)", "at(2)"), key("at(1)", "at(2)"));
     assert_ne!(key("'./a'", "'@/lib/a'"), key("'/a'", "'@/lib/a'"));
     assert_eq!(key("a()", "a.go()"), key("a(b)", "a(b, go)"));
+    // Only a name that keeps its case is the same one.
+    assert_eq!(key("a_store", "a_rows"), key("aStore", "aRows"));
+    assert_ne!(key("store", "Rows"), key("store", "rows"));
+    assert_ne!(key("aStore", "arows"), key("aStore", "aRows"));
+    // The parts of a rename are in the order they are read.
+    let files = ["a", "b", "c", "d"].map(|name| {
+        let path = |folder| format!("{folder}/{name}.ts");
+        let change = change('R', Some(&path("click-between-steps")));
+        File::new(path("subtick-clicks").leak(), &change, [b"", b""], None)
+    });
+    let found = Repeats::find(&files, &Repeated::new(&files));
+    let names = ["click → subtick", "between-steps → clicks"];
+    assert_eq!(found.0[0].names, names);
     // An image that moved along holds nothing else.
     let bytes: [&[u8]; 2] = [b"\xff\0"; 2];
     let moved = File::new("rows/g.ts", &renamed, bytes, None);
