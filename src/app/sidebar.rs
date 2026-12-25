@@ -440,7 +440,7 @@ impl App {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.);
             if (self.busy && !self.session.disk_list()) || self.session.list.filtering() {
-                let task = if self.session.list.filtering() {
+                let task = if self.session.list.applying_filter() {
                     "Filtering files"
                 } else {
                     "Reading changes"
@@ -600,7 +600,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.label(label(
-                    if self.session.list.filtering() {
+                    if self.session.list.applying_filter() {
                         "Filtering files…"
                     } else {
                         "Loading files…"

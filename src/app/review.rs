@@ -1,6 +1,12 @@
 //! Going through the changes and marking what has been read.
 use super::*;
-use crate::{document::Request, format::FileInfo, git::Counts, repeats::Group};
+use crate::{
+    document::Request,
+    format::FileInfo,
+    git::{COMPARED, Counts},
+    language::Language,
+    repeats::Group,
+};
 use tree::Order;
 
 /// Which file comes next.
@@ -90,17 +96,26 @@ impl Session {
         }
     }
 
-    // A file that only moved, and an empty one that came or went.
+    // A file that only moved, an empty one that came or went and one without
+    // lines whose name belongs to no viewer, because it opens as Hex.
     fn nothing_to_read(&self, path: &str) -> bool {
-        let Some(change) = self.s.as_ref().and_then(|s| s.changes.get(path)) else {
+        let Some(s) = &self.s else { return true };
+        let Some(change) = s.changes.get(path) else {
             return true;
         };
-        // To Git, a file with its lines in another order is 100% the same.
-        match self.stats.get(path) {
-            Some(counts) if *counts != Counts::default() => false,
-            Some(_) if matches!(change.kind, 'A' | 'D') => true,
-            _ => change.moved(),
-        }
+        let nothing = match self.stats.get(path) {
+            // To Git, a file with its lines in another order is 100% the same.
+            Some(counts) if *counts != Counts::default() => return false,
+            Some(_) => matches!(change.kind, 'A' | 'D'),
+            None => {
+                let likely = FileInfo::expect(path);
+                likely.format == Format::Text
+                    && likely.language == Language::PLAIN
+                    && s.changes.len() <= COMPARED
+                    && change.countable()
+            }
+        };
+        nothing || change.moved()
     }
 
     pub(super) fn neighbor(&self, back: bool, next: Next) -> Option<String> {
@@ -421,7 +436,16 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
     r.list.refilter(None, |f| f.all = false);
     let mut s = Snapshot::default();
     let mut stats = Stats::default();
-    for (path, plus) in [("a.rs", 3), ("b.rs", 9), ("c.rs", 0), ("d.rs", 5)] {
+    let files = [
+        ("a.rs", Some(3)),
+        ("b.rs", Some(9)),
+        ("c.rs", Some(0)),
+        ("d.rs", Some(5)),
+        ("e.ttf", None),
+        ("f.png", None),
+        ("g.txt", Some(1)),
+    ];
+    for (path, plus) in files {
         // Renamed with its lines in another order.
         let renamed = path == "d.rs";
         let change = crate::git::Change {
@@ -430,7 +454,9 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
             ..Default::default()
         };
         s.changes.insert(path.into(), change);
-        stats.insert(path.into(), Counts { plus, minus: 0 });
+        if let Some(plus) = plus {
+            stats.insert(path.into(), Counts { plus, minus: 0 });
+        }
     }
     let none = Default::default();
     let lines = stats.iter().map(|(path, c)| (path.clone(), c.plus));
@@ -443,5 +469,8 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
         r.marks.active.insert(path.clone());
         read.push(path);
     }
-    assert_eq!(read, ["b.rs", "d.rs", "a.rs", "c.rs"]);
+    assert_eq!(
+        read,
+        ["b.rs", "d.rs", "a.rs", "g.txt", "f.png", "c.rs", "e.ttf"]
+    );
 }

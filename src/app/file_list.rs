@@ -121,6 +121,11 @@ impl FileList {
         self.filtering
     }
 
+    /// The same, but only for what the reader calls a filter.
+    pub fn applying_filter(&self) -> bool {
+        self.filtering && self.filter.active()
+    }
+
     fn folds(&self) -> usize {
         if self.filter.active() {
             1

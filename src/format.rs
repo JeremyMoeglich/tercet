@@ -65,8 +65,8 @@ formats! {
     Audio: "Audio", "Audio", Volume2, "FFmpeg",
         ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff"], ["sound", "music"];
     Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
-        ["xlsx", "xlsm", "sqlite"],
-        ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database", "db"];
+        ["xlsx", "xlsm", "sqlite", "sqlite3", "db"],
+        ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database"];
     Archive: "Archive", "Archive", File, "ZIP, tar", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar"], [];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];

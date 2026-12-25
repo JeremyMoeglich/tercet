@@ -251,11 +251,7 @@ fn read<'a, T: Send>(
     cancel: &(impl Fn() -> bool + Sync),
     visit: impl Fn(&'a str, &'a Change, File) -> T + Sync,
 ) -> Result<Vec<T>> {
-    let changes: Vec<_> = s
-        .changes
-        .iter()
-        .filter(|(_, c)| !c.deferred && c.conflict.is_none() && !c.repository())
-        .collect();
+    let changes: Vec<_> = s.changes.iter().filter(|(_, c)| c.countable()).collect();
     if changes.len() > COMPARED {
         return Ok(vec![]);
     }

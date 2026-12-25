@@ -32,6 +32,11 @@ impl Change {
         self.modes.contains(&GITLINK)
     }
 
+    /// Whether its lines are counted, if it has any.
+    pub fn countable(&self) -> bool {
+        !self.deferred && self.conflict.is_none() && !self.repository()
+    }
+
     /// Whether the file is what it was in another place.
     pub fn moved(&self) -> bool {
         self.similarity == Some(100) && self.modes[0] == self.modes[1]
