@@ -226,9 +226,9 @@ impl App {
         };
         if !base && source.folder(&s.files) {
             self.sidebar_hidden = false;
-            self.session.filter.query.clear();
+            self.session.list.filter.query.clear();
             if !source.path.is_empty() {
-                self.session.filter.query = format!("./{}/", source.path);
+                self.session.list.filter.query = format!("./{}/", source.path);
             }
             self.show_all(true);
             return;
@@ -239,8 +239,8 @@ impl App {
             self.warn(message);
             return;
         }
-        if !base && !s.changes.contains_key(&path) && !self.session.filter.all {
-            self.session.filter.query.clear();
+        if !base && !s.changes.contains_key(&path) && !self.session.list.filter.all {
+            self.session.list.filter.query.clear();
             self.show_all(true);
         }
         let mode = if base { Mode::Previous } else { Mode::Current };

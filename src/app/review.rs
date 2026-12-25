@@ -47,16 +47,16 @@ impl Session {
     /// Whether every change a filter lists is reviewed. None without a
     /// filter, or if nothing can be marked.
     pub(super) fn listed_reviewed(&self) -> Option<bool> {
-        let listed = self.filter.active() && !self.filter.all && !self.filtering;
+        let listed = self.list.filter.active() && !self.list.filter.all && !self.list.filtering;
         let s = self.s.as_ref().filter(|_| listed)?;
-        self.marks.reviewed(s, &self.tree.files)
+        self.marks.reviewed(s, &self.list.tree.files)
     }
 
     fn change_tree(&self) -> Option<&Tree> {
-        if self.filter.all {
-            self.change_order.get().map(Box::as_ref)
+        if self.list.filter.all {
+            self.list.change_order.get().map(Box::as_ref)
         } else {
-            Some(&self.tree)
+            Some(&self.list.tree)
         }
     }
 
@@ -72,11 +72,11 @@ impl Session {
     }
 
     pub(super) fn filtering_changes(&self) -> bool {
-        if self.filter.all {
-            self.change_order.get().is_none()
+        if self.list.filter.all {
+            self.list.change_order.get().is_none()
                 && self.s.as_ref().is_some_and(|s| !s.changes.is_empty())
         } else {
-            self.filtering
+            self.list.filtering
         }
     }
 
@@ -84,11 +84,11 @@ impl Session {
     // order when the open file actually has review actions.
     pub(super) fn prepare_changes(&mut self, ctx: &Context, order: Order) {
         use crate::work::Work;
-        if !matches!(self.change_order, Work::Empty) {
+        if !matches!(self.list.change_order, Work::Empty) {
             return;
         }
         let Some(s) = &self.s else { return };
-        let mut filter = self.filter.clone();
+        let mut filter = self.list.filter.clone();
         filter.all = false;
         let small = s.changes.len() <= 512;
         let s = s.clone();
@@ -96,7 +96,7 @@ impl Session {
         let repeats = self.repeats.clone();
         let build =
             move || Box::new(filter.build(&s, &Default::default(), &stats, &repeats, order));
-        self.change_order = if small {
+        self.list.change_order = if small {
             Work::Ready(build())
         } else {
             Work::background(ctx, move |_| build())
@@ -137,12 +137,12 @@ impl Session {
     pub(super) fn neighbor(&self, back: bool, next: Next) -> Option<String> {
         let listed = next == Next::Listed;
         let tree = if listed {
-            &self.tree
+            &self.list.tree
         } else {
             self.change_tree()?
         };
         let gap = match self.route {
-            Route::Gap(at) if !listed || !self.filter.all => Some(at),
+            Route::Gap(at) if !listed || !self.list.filter.all => Some(at),
             _ => None,
         };
         let current = self.current.as_ref().map(|h| h.path.as_str());
@@ -186,13 +186,13 @@ impl App {
     pub(super) fn beginning(&self) -> bool {
         let r = &self.session;
         let unsorted = !r.counted && self.preferences.order == Order::Size;
-        !r.filter.all && r.s.is_some() && (r.filtering || r.marks.checking() || unsorted)
+        !r.list.filter.all && r.s.is_some() && (r.list.filtering || r.marks.checking() || unsorted)
     }
 
     // A review begins at the top of the list, or where it was left.
     pub(super) fn begin(&mut self) {
         let r = &self.session;
-        if r.current.is_some() || r.filter.all || self.beginning() {
+        if r.current.is_some() || r.list.filter.all || self.beginning() {
             return;
         }
         let first = r.neighbor(false, Next::Unreviewed);
@@ -219,7 +219,7 @@ impl App {
 
     pub(super) fn mark_listed(&mut self) {
         if let Some(done) = self.session.listed_reviewed() {
-            let files = self.session.tree.files.clone();
+            let files = self.session.list.tree.files.clone();
             self.mark(&files, !done);
         }
     }
@@ -249,7 +249,7 @@ impl App {
         if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
             self.jobs.check_marks(s.clone(), check);
         }
-        if r.filter.hides_reviewed() {
+        if r.list.filter.hides_reviewed() {
             self.filter();
         }
     }
@@ -451,7 +451,7 @@ impl App {
 #[test]
 fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
     let mut r = Session::new(Location::worktree("shop".into()));
-    r.filter.all = false;
+    r.list.filter.all = false;
     let mut s = Snapshot::default();
     let mut stats = crate::git::Stats::default();
     for (path, plus) in [
@@ -476,9 +476,10 @@ fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
     r.s = Some(s.clone());
     let list = |r: &mut Session, stats: &crate::git::Stats| {
         let reviewed = &r.marks.active;
-        r.tree = (r.filter).build(&s, reviewed, stats, &r.repeats, Order::Size);
+        r.list.tree = (r.list.filter).build(&s, reviewed, stats, &r.repeats, Order::Size);
         r.stats = Arc::new(stats.clone());
-        r.replace_rows(r.tree.rows(&r.expansions[0], false));
+        r.list
+            .replace_rows(r.list.tree.rows(&r.list.expansions[0], false));
     };
     list(&mut r, &stats);
     let mut read = vec![];
@@ -489,13 +490,13 @@ fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
     assert_eq!(read, ["b.rs", "d.rs", "a.rs", "e.rs", "f.rs", "c.rs"]);
 
     // The first row in view leaves for the top, before anything is drawn.
-    (r.reset_scroll, r.top_row) = (false, 1);
+    (r.list.reset_scroll, r.list.top_row) = (false, 1);
     stats.get_mut("d.rs").unwrap().plus = 20;
     list(&mut r, &stats);
     list(&mut r, &stats);
-    assert_eq!((r.top_moved, r.top_row), (0, 1));
+    assert_eq!((r.list.top_moved, r.list.top_row), (0, 1));
     stats.get_mut("f.rs").unwrap().plus = 30;
     list(&mut r, &stats);
     list(&mut r, &stats);
-    assert_eq!((r.top_moved, r.top_row), (1, 2));
+    assert_eq!((r.list.top_moved, r.list.top_row), (1, 2));
 }

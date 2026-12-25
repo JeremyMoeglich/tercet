@@ -1,62 +1,8 @@
 use super::*;
 use crate::{git::Counts, repeats::Group};
-use std::collections::VecDeque;
 use tree::Order;
 
-#[derive(Default)]
-pub(super) struct TreeNav {
-    pub row: Option<usize>,
-    // Select this folder as soon as it is listed.
-    pub folder: Option<String>,
-    // Expanding a directory can require another disk listing. Preserve the
-    // order of Left/Right and vertical movement across that boundary.
-    pending: VecDeque<Key>,
-}
-
-impl TreeNav {
-    pub fn cancel_open(&mut self) {
-        if self.pending.back() == Some(&Key::Enter) {
-            self.pending.pop_back();
-        }
-    }
-
-    pub fn reanchor(&mut self, ctx: &Context, old: &[tree::Row], rows: &[tree::Row]) {
-        if let Some(folder) = self.folder.take() {
-            self.row = (rows.iter()).position(|row| row.folder && *row.path == *folder);
-        } else if let Some(old) = self.row.and_then(|i| old.get(i)) {
-            self.row = rows
-                .iter()
-                .position(|row| row.path == old.path && row.folder == old.folder);
-            if self.row.is_none() {
-                self.pending.clear();
-                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-            }
-        }
-    }
-
-    fn capture(&mut self, ui: &Ui) {
-        use Key::*;
-        ui.input_mut(|i| {
-            i.events.retain(|e| {
-                let Some((key, Modifiers::NONE, _)) = keys::press(e) else {
-                    return true;
-                };
-                let take = match key {
-                    ArrowUp | ArrowDown | PageUp | PageDown | Enter => true,
-                    // Until a row is selected, Left and Right edit the filter.
-                    ArrowLeft | ArrowRight => self.row.is_some() || !self.pending.is_empty(),
-                    _ => false,
-                };
-                if take {
-                    self.pending.push_back(key);
-                }
-                !take
-            });
-        });
-    }
-}
-
-const ROW: f32 = 27.;
+pub(super) const ROW: f32 = 27.;
 
 pub(super) fn change_name(kind: char) -> &'static str {
     match kind {
@@ -113,7 +59,7 @@ pub(super) fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: Counts, ink:
 impl Session {
     pub(super) fn empty_list(&self) -> (String, Option<(String, commands::Action)>) {
         use commands::Action::*;
-        let hidden = &self.tree.hidden;
+        let hidden = &self.list.tree.hidden;
         if hidden.count > 0 {
             let n = hidden.count;
             let file = if n == 1 { "file" } else { "files" };
@@ -145,13 +91,13 @@ impl Session {
             };
             return (title, Some((button.into(), ShowMatches)));
         }
-        let title = if self.tree.warning.is_some() {
+        let title = if self.list.tree.warning.is_some() {
             "Some files could not be listed"
-        } else if self.filter.active() {
+        } else if self.list.filter.active() {
             "No matching files"
         } else if self.disk_list() {
             "This folder is empty"
-        } else if self.filter.all {
+        } else if self.list.filter.all {
             "This snapshot is empty"
         } else if let Some(s) = &self.s {
             use crate::git::INDEX;
@@ -216,201 +162,10 @@ impl Session {
         };
         (title.into(), None)
     }
-
-    fn folds(&self) -> usize {
-        if self.filter.active() {
-            1
-        } else if self.filter.all {
-            2
-        } else {
-            0
-        }
-    }
-
-    pub(super) fn expand_disk_path(&mut self) -> bool {
-        self.disk_list()
-            && !self.filter.active()
-            && self
-                .current
-                .as_ref()
-                .is_some_and(|hit| self.expansions[2].expand_to(&hit.path))
-    }
-
-    pub(super) fn tree_hit(&self, path: &str) -> Hit {
-        Hit {
-            disk: self.disk_list(),
-            ..Hit::file(path)
-        }
-    }
-
-    pub(super) fn reveal_file(&mut self) {
-        if self.filtering || !std::mem::take(&mut self.reveal) {
-            return;
-        }
-        let Some(hit) = &self.current else { return };
-        let idx = self.folds();
-        if self
-            .tree
-            .reveal(&hit.path, &mut self.expansions[idx], self.filter.all)
-        {
-            self.rows = self.tree.rows(&self.expansions[idx], self.filter.all);
-        }
-        // A group of repeated edits stands for its files while it is folded.
-        let file = self.tree.position(&hit.path);
-        self.scroll_to = file.and_then(|i| {
-            self.rows.iter().position(|row| {
-                row.files.contains(&i) && !row.open && (!row.folder || row.group.is_some())
-            })
-        });
-    }
-
-    // Files can join or leave the list at any time. What is in view stays
-    // where it is, as far as it is still listed.
-    pub(super) fn replace_rows(&mut self, rows: Vec<tree::Row>) {
-        let place = |old: &tree::Row| {
-            let same = |row: &tree::Row| row.path == old.path && row.folder == old.folder;
-            rows.iter().position(same)
-        };
-        if !self.reset_scroll {
-            let view = self.rows.iter().enumerate().skip(self.top_row).take(50);
-            let mut moves = view.filter_map(|(i, old)| Some(place(old)? as isize - i as isize));
-            let moved = if self.tree.order == Order::Size {
-                // A file that grows leaves the ones around it.
-                let mut moves: Vec<_> = moves.collect();
-                moves.sort_unstable();
-                moves.get(moves.len() / 2).copied()
-            } else {
-                moves.next()
-            };
-            let moved = moved.unwrap_or(0);
-            // Another listing can arrive before this one is drawn.
-            self.top_row = self.top_row.saturating_add_signed(moved);
-            self.top_moved += moved;
-        }
-        self.rows = rows;
-    }
 }
 
 impl App {
-    pub(super) fn filter(&mut self) {
-        let r = &mut self.session;
-        if let Some(files) = r.files(r.disk_list()) {
-            if r.reveal {
-                r.expand_disk_path();
-            }
-            r.filtering = true;
-            self.jobs.filter(crate::jobs::Listing {
-                files,
-                filter: r.filter.clone(),
-                order: self.preferences.order,
-                expansion: r.expansions[r.folds()].clone(),
-                stats: r.stats.clone(),
-                repeats: r.repeats.clone(),
-                reviewed: if r.filter.hides_reviewed() {
-                    r.marks.active.clone()
-                } else {
-                    Default::default()
-                },
-            });
-        } else {
-            r.filtering = false;
-            self.jobs.clear_filter();
-        }
-    }
-
-    // The same files, in another order.
-    pub(super) fn relist(&mut self) {
-        if self.session.filter.all {
-            self.session.change_order = Default::default();
-        } else {
-            self.filter();
-        }
-    }
-
-    pub(super) fn refilter(&mut self) {
-        self.session.change_order = Default::default();
-        self.tree_nav = Default::default();
-        self.session.expansions[1] = Default::default();
-        self.session.reset_scroll = true;
-        self.session.reveal = !self.session.filter.active();
-        self.filter();
-    }
-
-    pub(super) fn sort(&mut self, order: Order) {
-        self.preferences.order = order;
-        self.refilter();
-        // The largest changes are at the top, wherever the open file is.
-        self.session.reveal &= order != Order::Size;
-    }
-
-    fn filter_folder(&mut self, path: &str) {
-        self.session.filter.query = format!("./{path}/");
-        self.refilter();
-    }
-
-    pub(super) fn show_all(&mut self, all: bool) {
-        let r = &mut self.session;
-        r.leave_text();
-        // A pasted folder link or Reveal may have changed the query before
-        // switching tabs. Only reuse a complete, unfiltered Changes order.
-        let reuse = all
-            && !r.filter.all
-            && !r.filtering
-            && !r.filter.active()
-            && r.s
-                .as_ref()
-                .is_some_and(|s| s.changes.len() == r.tree.files.len());
-        let old = std::mem::take(&mut r.tree);
-        r.filter.all = all;
-        r.rows.clear();
-        // F4 follows the previous search, even if Reveal switches lists.
-        // Disk results may need rechecking once we stop watching the tree.
-        if r.search.disk && !r.disk_list() {
-            r.search.changed();
-        }
-        self.refilter();
-        if reuse {
-            self.session.change_order = crate::work::Work::Ready(Box::new(old));
-        }
-    }
-
-    pub(super) fn reveal_current(&mut self) {
-        self.sidebar_hidden = false;
-        let r = &mut self.session;
-        r.reveal = true;
-        if !r.filtering {
-            r.reveal_file();
-            if r.scroll_to.is_some() {
-                return;
-            }
-        }
-        // Unchanged paths live only in the full list and deletions only
-        // in Changes. Clear filters in the list that needs to reveal it.
-        let all = r.change().is_none_or(|c| r.filter.all && c.kind != 'D');
-        if r.filter.all != all {
-            r.filter.all = all;
-            r.filter.clear();
-            self.show_all(all);
-        } else if r.filter.active() || r.expand_disk_path() {
-            r.filter.clear();
-            self.refilter();
-        }
-    }
-
-    /// Select a folder of this project in the list of all files.
-    pub(super) fn show_folder(&mut self, path: &str) {
-        self.sidebar_hidden = false;
-        let r = &mut self.session;
-        r.leave_text();
-        r.filter.query.clear();
-        r.expansions[2].expand_to(&format!("{path}/"));
-        self.show_all(true);
-        self.session.reveal = false;
-        self.tree_nav.folder = Some(path.to_owned());
-        self.focus_filter = true;
-    }
-
-    fn follow_row(&mut self, path: &str) {
+    pub(super) fn follow_row(&mut self, path: &str) {
         let root = self.session.location.root();
         let target = root.map(|root| root.join(crate::files::relative(path)));
         match target.and_then(|path| crate::open::canonical(&path).ok()) {
@@ -419,36 +174,11 @@ impl App {
         }
     }
 
-    pub(super) fn fold(&mut self, path: Option<String>, open: bool) {
-        let r = &mut self.session;
-        let disk = r.disk_list();
-        let idx = r.folds();
-        let folds = &mut r.expansions[idx];
-        if let Some(path) = path {
-            folds.toggle(path);
-        } else {
-            folds.set_all(open);
-        }
-        if r.filtering || disk {
-            self.filter();
-        } else {
-            r.rows = r.tree.rows(folds, r.filter.all);
-        }
-    }
-
-    pub(super) fn list_mode(&self) -> Mode {
-        if self.session.filter.all {
-            Mode::Current
-        } else {
-            Mode::Compare
-        }
-    }
-
     fn filter_menu(&mut self, ui: &mut Ui) {
-        if !self.session.filter.all
+        if !self.session.list.filter.all
             && let Some(s) = &self.session.s
         {
-            let f = &mut self.session.filter;
+            let f = &mut self.session.list.filter;
             let mut changed = false;
             let mut order = self.preferences.order;
             if s.statuses.len() > 1 || f.kind.is_some() {
@@ -503,7 +233,7 @@ impl App {
             }
             ui.separator();
         }
-        if self.session.tree.has_folders() {
+        if self.session.list.tree.has_folders() {
             for (open, name) in [(false, "Collapse all"), (true, "Expand all")] {
                 if ui.button(name).clicked() {
                     self.fold(None, open);
@@ -519,10 +249,10 @@ impl App {
             self.mark_listed();
             ui.close();
         }
-        if !self.session.tree.files.is_empty()
+        if !self.session.list.tree.files.is_empty()
             && ui
                 .button(
-                    if self.session.disk_list() && !self.session.filter.active() {
+                    if self.session.disk_list() && !self.session.list.filter.active() {
                         "Copy visible file paths"
                     } else {
                         "Copy listed paths"
@@ -531,7 +261,7 @@ impl App {
                 .clicked()
         {
             let mut list = String::new();
-            for p in &self.session.tree.files {
+            for p in &self.session.list.tree.files {
                 if !list.is_empty() {
                     list.push('\n');
                 }
@@ -542,66 +272,10 @@ impl App {
         }
     }
 
-    fn tree_input(&mut self, field: &Response) {
-        if !field.has_focus() || field.clicked() {
-            self.tree_nav = Default::default();
-            return;
-        }
-        while !self.session.filtering
-            && let Some(key) = self.tree_nav.pending.pop_front()
-        {
-            let rows = &self.session.rows;
-            let Some(last) = rows.len().checked_sub(1) else {
-                continue;
-            };
-            let current = self.tree_nav.row.filter(|i| *i <= last);
-            let i = match current {
-                Some(i) => i,
-                None if key == Key::Enter => rows.iter().position(|r| !r.folder).unwrap_or(0),
-                None => 0,
-            };
-            let row = &rows[i];
-            let step = if matches!(key, Key::PageDown | Key::PageUp) {
-                let height = field.ctx.content_rect().bottom() - field.rect.bottom();
-                ((height / ROW) as usize).max(1)
-            } else {
-                1
-            };
-            let next = match key {
-                Key::ArrowDown | Key::PageDown => current.map_or(step - 1, |i| i + step).min(last),
-                Key::ArrowUp | Key::PageUp => current.unwrap_or(rows.len()).saturating_sub(step),
-                Key::ArrowLeft if !row.open => rows[..i]
-                    .iter()
-                    .rposition(|r| r.indent < row.indent)
-                    .unwrap_or(i),
-                Key::ArrowRight if row.open || !row.folder => {
-                    i + usize::from(rows.get(i + 1).is_some_and(|r| r.indent > row.indent))
-                }
-                Key::Enter if !row.folder => {
-                    field.surrender_focus();
-                    self.open(self.session.tree_hit(&row.path), self.list_mode());
-                    self.tree_nav = Default::default();
-                    return;
-                }
-                _ if row.link.is_some() => {
-                    let path = row.path.clone();
-                    self.follow_row(&path);
-                    return;
-                }
-                _ => {
-                    self.fold(Some(row.path.to_string()), false);
-                    i
-                }
-            };
-            self.tree_nav.row = Some(next);
-            self.session.scroll_to = Some(next);
-        }
-    }
-
     fn filter_field(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(7.);
-            let border = if self.session.filter.active() {
+            let border = if self.session.list.filter.active() {
                 ACCENT
             } else {
                 BORDER
@@ -621,12 +295,13 @@ impl App {
 
     fn filter_input(&mut self, ui: &mut Ui) {
         let r = &self.session;
-        let actions = (!r.filter.all && r.s.is_some()) || r.current.is_some() || !r.rows.is_empty();
+        let actions =
+            (!r.list.filter.all && r.s.is_some()) || r.current.is_some() || !r.list.rows.is_empty();
         let menu = ui
             .add_enabled_ui(actions, |ui| {
                 self.icons
-                    .button(ui, Icon::ListFilter, "", r.filter.restricts_changes())
-                    .on_hover_text(if r.filter.all {
+                    .button(ui, Icon::ListFilter, "", r.list.filter.restricts_changes())
+                    .on_hover_text(if r.list.filter.all {
                         "Organize files"
                     } else {
                         "Filter changes and organize the tree"
@@ -636,7 +311,7 @@ impl App {
         if actions {
             menu_at(&menu, 204., |ui| self.filter_menu(ui));
         }
-        let f = &mut self.session.filter;
+        let f = &mut self.session.list.filter;
         let hint_text = if f.all {
             "Filter paths"
         } else if f.unreviewed {
@@ -722,7 +397,7 @@ impl App {
         let tabs = self.session.has_comparison();
         if tabs {
             for (all, name) in [(false, "Changes"), (true, full)] {
-                let tab = self.foil.tab(ui, name, self.session.filter.all == all);
+                let tab = self.foil.tab(ui, name, self.session.list.filter.all == all);
                 if all && snapshot {
                     if let Some(rev) = self.session.s.as_ref().and_then(|s| s.right.as_deref()) {
                         tab.clone().on_hover_text(format!(
@@ -741,7 +416,7 @@ impl App {
                         ui.label(change_summary(s, &self.session.stats));
                     });
                 }
-                if tab.clicked() && all != self.session.filter.all {
+                if tab.clicked() && all != self.session.list.filter.all {
                     self.show_all(all);
                 }
             }
@@ -762,8 +437,8 @@ impl App {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.);
-            if (self.busy && !self.session.disk_list()) || self.session.filtering {
-                let task = if self.session.filtering {
+            if (self.busy && !self.session.disk_list()) || self.session.list.filtering {
+                let task = if self.session.list.filtering {
                     "Filtering files"
                 } else {
                     "Reading changes"
@@ -786,13 +461,13 @@ impl App {
                 return;
             }
             let r = &self.session;
-            let listed = r.tree.files.len();
+            let listed = r.list.tree.files.len();
             let count = |variants: Vec<String>| {
                 (variants.into_iter()).find(|text| measure(ui, text) <= ui.available_width())
             };
-            if !r.filter.all
+            if !r.list.filter.all
                 && let Some(s) = &r.s
-                && (!r.marks.active.is_empty() || r.filter.unreviewed)
+                && (!r.marks.active.is_empty() || r.list.filter.unreviewed)
             {
                 let reviewed = r.marks.active.len();
                 let total = s.changes.len();
@@ -813,10 +488,10 @@ impl App {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
-                    self.session.filter.unreviewed ^= true;
+                    self.session.list.filter.unreviewed ^= true;
                     self.refilter();
                 }
-            } else if listed > 0 && (!r.filter.all || r.filter.active()) {
+            } else if listed > 0 && (!r.list.filter.all || r.list.filter.active()) {
                 let long = if listed == 1 {
                     "1 file".into()
                 } else {
@@ -845,7 +520,7 @@ impl App {
             })
             .inner
         }
-        if !self.session.filter.all
+        if !self.session.list.filter.all
             && let Some(s) = &self.session.s
             && !s.indexed()
             && !s.partial.is_empty()
@@ -885,14 +560,14 @@ impl App {
                 return;
             }
         }
-        if !self.session.filter.all
+        if !self.session.list.filter.all
             && let Some(conflicts) = self
                 .session
                 .s
                 .as_ref()
                 .and_then(|s| s.statuses.get(&'U').copied())
         {
-            let active = self.session.filter.kind == Some('U');
+            let active = self.session.list.filter.kind == Some('U');
             let text = if conflicts == 1 {
                 "1 unresolved conflict".into()
             } else {
@@ -906,7 +581,7 @@ impl App {
             if note(ui, "conflicts", button, |ui| {
                 ui.label("Toggle unresolved conflicts");
             }) {
-                let f = &mut self.session.filter;
+                let f = &mut self.session.list.filter;
                 f.clear();
                 f.all = false;
                 f.kind = (!active).then_some('U');
@@ -918,14 +593,14 @@ impl App {
     fn file_list(&mut self, ui: &mut Ui) {
         ui.add_space(5.);
         ui.spacing_mut().item_spacing.y = 0.;
-        if self.session.rows.is_empty()
-            && ((self.busy && self.session.s.is_none()) || self.session.filtering)
+        if self.session.list.rows.is_empty()
+            && ((self.busy && self.session.s.is_none()) || self.session.list.filtering)
         {
             ui.add_space(12.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.label(label(
-                    if self.session.filtering {
+                    if self.session.list.filtering {
                         "Filtering files…"
                     } else {
                         "Loading files…"
@@ -935,11 +610,11 @@ impl App {
             });
             return;
         }
-        let all = self.session.filter.all;
+        let all = self.session.list.filter.all;
         if !all && self.session.s.is_none() {
             return;
         }
-        if self.session.rows.is_empty() && self.session.current.is_some() {
+        if self.session.list.rows.is_empty() && self.session.current.is_some() {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
@@ -961,14 +636,14 @@ impl App {
         let salt = (
             "tree",
             self.session.location.root(),
-            self.session.filter.all,
-            self.session.filter.active(),
+            self.session.list.filter.all,
+            self.session.list.filter.active(),
         );
         let mut area = ScrollArea::vertical().id_salt(salt);
         let top = scroll_top(ui, salt);
-        let moved = std::mem::take(&mut self.session.top_moved) as f32 * ROW;
-        let reset = self.session.reset_scroll && !self.session.filtering;
-        self.session.reset_scroll &= !reset;
+        let moved = std::mem::take(&mut self.session.list.top_moved) as f32 * ROW;
+        let reset = self.session.list.reset_scroll && !self.session.list.filtering;
+        self.session.list.reset_scroll &= !reset;
         // New files appear at the top of a list that is there, unless the
         // pointer is about to click one of the others.
         let still = top > 0. || ui.rect_contains_pointer(ui.available_rect_before_wrap());
@@ -977,7 +652,7 @@ impl App {
         } else {
             0.
         };
-        if let Some(i) = self.session.scroll_to.take() {
+        if let Some(i) = self.session.list.scroll_to.take() {
             let y = i as f32 * ROW;
             let height = ui.available_height().max(ROW);
             if y < offset || y + ROW > offset + height {
@@ -991,9 +666,9 @@ impl App {
         area.auto_shrink([false, false]).show_rows(
             ui,
             ROW,
-            self.session.rows.len(),
+            self.session.list.rows.len(),
             |ui, range| {
-                self.session.top_row = range.start;
+                self.session.list.top_row = range.start;
                 for i in range {
                     if let Some(action) = self.tree_row(ui, i) {
                         selected = Some((i, action));
@@ -1002,7 +677,7 @@ impl App {
             },
         );
         if let Some((i, action)) = selected {
-            let row = &self.session.rows[i];
+            let row = &self.session.list.rows[i];
             let p = row.path.to_string();
             match action {
                 Action::History => self.file_history(p, false),
@@ -1023,7 +698,7 @@ impl App {
                 Action::Toggle => self.fold(Some(p), false),
                 Action::Follow => self.follow_row(&p),
                 Action::Mark(on) => {
-                    let files = self.session.tree.files[row.files.clone()].to_vec();
+                    let files = self.session.list.tree.files[row.files.clone()].to_vec();
                     self.mark(&files, on);
                 }
             }
@@ -1031,8 +706,8 @@ impl App {
     }
 
     fn tree_row(&self, ui: &mut Ui, i: usize) -> Option<Action> {
-        let row = &self.session.rows[i];
-        let all = self.session.filter.all;
+        let row = &self.session.list.rows[i];
+        let all = self.session.list.filter.all;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         let hover = self.hover_rows && ui.rect_contains_pointer(r);
         let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
@@ -1042,7 +717,7 @@ impl App {
             .as_ref()
             .filter(|_| !all && !row.folder)
             .and_then(|s| s.changes.get(row.path.as_ref()));
-        let files = &self.session.tree.files[row.files.clone()];
+        let files = &self.session.list.tree.files[row.files.clone()];
         let marks = &self.session.marks;
         let reviewed = self.session.s.as_ref().filter(|_| !all);
         let reviewed = reviewed.and_then(|s| marks.reviewed(s, files));
@@ -1147,7 +822,7 @@ impl App {
                 };
                 self.icons.paint(paint, icon, mark.center(), 15., color);
             }
-            if (!all || self.session.filter.active()) && !files.is_empty() {
+            if (!all || self.session.list.filter.active()) && !files.is_empty() {
                 end = paint
                     .text(
                         pos2(end, r.center().y),
@@ -1395,8 +1070,8 @@ impl Session {
         counted: bool,
     ) -> Vec<String> {
         let mut info = Vec::new();
-        if row.folder && !self.filter.all {
-            let (known, counts) = self.tree.counts(row, &self.stats);
+        if row.folder && !self.list.filter.all {
+            let (known, counts) = self.list.tree.counts(row, &self.stats);
             // Files that only moved have no lines to count.
             if row.group.is_none() || counts != Counts::default() {
                 info.push(line_summary(row.files.len(), known, counts));

@@ -4,6 +4,7 @@ mod chooser;
 mod commands;
 mod edit;
 mod events;
+mod file_list;
 mod loading;
 mod location;
 mod log;
@@ -420,7 +421,7 @@ pub struct App {
     foil: Foil,
     jobs: Jobs,
     focus_filter: bool,
-    tree_nav: sidebar::TreeNav,
+    tree_nav: file_list::TreeNav,
     sidebar_hidden: bool,
     busy: bool,
     notice: Option<(Instant, status::Notice)>,
@@ -812,7 +813,7 @@ impl eframe::App for App {
         self.receive(&ctx);
         self.exchange_places(&ctx);
         let queued = self.queued_changes != 0;
-        if self.session.filter.all && (queued || self.follows_changes()) {
+        if self.session.list.filter.all && (queued || self.follows_changes()) {
             self.session.prepare_changes(&ctx, self.preferences.order);
         }
         if queued && self.can_step_now() {

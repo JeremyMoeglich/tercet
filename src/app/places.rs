@@ -270,12 +270,12 @@ impl App {
         self.compare_to(ctx, Location::local(root, cmp), Switch::Compare);
         self.sidebar_hidden = false;
         let clear = file.as_ref().is_some_and(|v| {
-            !tree::PathFilter::new(&self.session.filter.query).matches(&v.hit.path, None)
+            !tree::PathFilter::new(&self.session.list.filter.query).matches(&v.hit.path, None)
         });
         if clear {
-            self.session.filter.query.clear();
+            self.session.list.filter.query.clear();
         }
-        if clear || !self.session.filter.all {
+        if clear || !self.session.list.filter.all {
             self.show_all(true);
         }
         if let Some(mut visit) = file {
@@ -428,10 +428,10 @@ impl App {
         self.tree_nav = Default::default();
         self.loading = None;
         let r = &self.session;
-        if !r.filter.all && r.tree.order != self.preferences.order {
+        if !r.list.filter.all && r.list.tree.order != self.preferences.order {
             // It was left before the reader chose another order.
             self.sort(self.preferences.order);
-        } else if r.filtering && !r.disk_list() {
+        } else if r.list.filtering && !r.disk_list() {
             self.filter();
         }
         if let Some(Document::Text(t)) = &self.session.doc

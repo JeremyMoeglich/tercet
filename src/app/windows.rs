@@ -341,7 +341,7 @@ impl App {
         if hit.change(self.session.s.as_deref()).is_some() {
             self.open(hit, Mode::Compare);
         } else {
-            if !self.session.filter.all {
+            if !self.session.list.filter.all {
                 self.show_all(true);
             }
             hit.disk = !self.session.snapshot();

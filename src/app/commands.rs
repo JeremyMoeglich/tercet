@@ -408,11 +408,13 @@ impl App {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
             }
             FileHistory => r.in_comparison() && r.in_git(),
-            List(all) => r.has_comparison() && all != r.filter.all,
+            List(all) => r.has_comparison() && all != r.list.filter.all,
             Sort(order) => {
-                !r.filter.all && self.preferences.order != order && !r.tree.files.is_empty()
+                !r.list.filter.all
+                    && self.preferences.order != order
+                    && !r.list.tree.files.is_empty()
             }
-            Fold(_) => r.tree.has_folders(),
+            Fold(_) => r.list.tree.has_folders(),
             Filter => r.disk_list() || r.s.is_some(),
             // They open while the first list of files is still being read.
             StepResult(_) | Open(Paths | Content) => r.files(r.on_disk()).is_some() || self.busy,
@@ -465,9 +467,9 @@ impl App {
                 self.available(Mark(true)) && !r.skip_mark() && r.unreviewed_repeats() > 1
             }
             MarkListed => r.listed_reviewed().is_some(),
-            StepFile(_) => !r.filtering && !r.tree.files.is_empty(),
-            ShowMatches => r.tree.hidden.count > 0,
-            Unreviewed => r.filter.unreviewed || !r.marks.active.is_empty(),
+            StepFile(_) => !r.list.filtering && !r.list.tree.files.is_empty(),
+            ShowMatches => r.list.tree.hidden.count > 0,
+            Unreviewed => r.list.filter.unreviewed || !r.marks.active.is_empty(),
             SetMode(mode) => {
                 r.current.is_some()
                     && !matches!(r.doc, Some(Document::Missing))
@@ -620,7 +622,7 @@ impl App {
                 "Mark file unreviewed"
             }
             MarkListed => {
-                let count = r.tree.files.len();
+                let count = r.list.tree.files.len();
                 let files = if count == 1 { "file" } else { "files" };
                 let done = if r.listed_reviewed() == Some(true) {
                     "unreviewed"
@@ -629,7 +631,7 @@ impl App {
                 };
                 return format!("Mark {count} {files} {done}").into();
             }
-            Unreviewed if r.filter.unreviewed => "Show reviewed files",
+            Unreviewed if r.list.filter.unreviewed => "Show reviewed files",
             Symbol(Target::References) if r.resumes_uses() => "Return to the list of uses",
             ExploreJson if r.formatted_return() => "Show field in formatted JSON",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
@@ -871,8 +873,8 @@ impl App {
                 self.show_all(all);
             }
             ShowMatches => {
-                let hidden = &self.session.tree.hidden;
-                let f = &mut self.session.filter;
+                let hidden = &self.session.list.tree.hidden;
+                let f = &mut self.session.list.filter;
                 f.unreviewed &= !hidden.reviewed;
                 f.hide_deferred &= !hidden.generated;
                 if hidden.kind {
@@ -881,8 +883,8 @@ impl App {
                 self.refilter();
             }
             Unreviewed => {
-                self.session.filter.unreviewed ^= true;
-                if self.session.filter.all {
+                self.session.list.filter.unreviewed ^= true;
+                if self.session.list.filter.all {
                     self.show_all(false);
                 } else {
                     self.refilter();
@@ -1076,8 +1078,8 @@ impl App {
         } else if ctx.memory(|m| m.had_focus_last_frame(Id::unique("filter")))
             && pressed(keys::ESCAPE)
         {
-            if !self.session.filter.query.is_empty() {
-                self.session.filter.query.clear();
+            if !self.session.list.filter.query.is_empty() {
+                self.session.list.filter.query.clear();
                 self.refilter();
             }
         } else if (self.lookup.is_some() || self.notice.is_some()) && pressed(keys::ESCAPE) {

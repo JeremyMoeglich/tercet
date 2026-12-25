@@ -356,7 +356,7 @@ impl App {
                         if d == Dialog::Paths {
                             let source = if self.session.on_disk() {
                                 "On disk"
-                            } else if self.session.filter.all {
+                            } else if self.session.list.filter.all {
                                 self.session.side_labels()[1]
                             } else {
                                 ""
@@ -375,7 +375,7 @@ impl App {
             });
             let filtered = self.session.search_filtered() && d == Dialog::Content;
             if filtered {
-                let filter = &self.session.filter.query;
+                let filter = &self.session.list.filter.query;
                 let name = fit(ui, filter, width - 58.);
                 if self
                     .icons
@@ -383,7 +383,7 @@ impl App {
                     .on_hover_text(format!("Only paths matching {filter}\nClear path filter"))
                     .clicked()
                 {
-                    self.session.filter.query.clear();
+                    self.session.list.filter.query.clear();
                     self.refilter();
                     changed = true;
                 }

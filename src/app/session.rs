@@ -40,26 +40,13 @@ pub(super) struct Session {
     // The last completed check belongs to this comparison, including
     // while it is suspended, being retried or shown alongside disk files.
     pub issue: Option<(crate::jobs::Issue, String)>,
-    pub tree: Tree,
-    // Preserve the review order while the sidebar shows disk or a snapshot.
-    pub change_order: crate::work::Work<Box<Tree>>,
     pub disk_warning: Option<String>,
     // F4 goes through this one. The uses of a name take the place of a text
     // search until the reader asks for that again, and the other way around.
     pub search: results::Search,
     pub other_search: results::Search,
-    pub filter: tree::Filter,
+    pub list: file_list::FileList,
     pub marks: crate::marks::Marks,
-    pub reveal: bool,
-    pub scroll_to: Option<usize>,
-    pub filtering: bool,
-    pub reset_scroll: bool,
-    // The first row in view, and how far a new listing moved it.
-    pub top_row: usize,
-    pub top_moved: isize,
-    pub expansions: [tree::Expansion; 3],
-    pub rows: Vec<tree::Row>,
-
     pub stats: Arc<Stats>,
     // Or counting failed.
     pub counted: bool,
@@ -155,25 +142,11 @@ impl Session {
             default_branch: None,
             s: None,
             issue: None,
-            tree: Default::default(),
-            change_order: Default::default(),
             disk_warning: None,
             search: Default::default(),
             other_search: Default::default(),
-            filter: tree::Filter {
-                all,
-                ..Default::default()
-            },
+            list: file_list::FileList::new(all),
             marks: Default::default(),
-            reveal: false,
-            scroll_to: None,
-            filtering: false,
-            reset_scroll: true,
-            top_row: 0,
-            top_moved: 0,
-            expansions: Default::default(),
-            rows: vec![],
-
             stats: Default::default(),
             counted: false,
             moves: Default::default(),
@@ -229,12 +202,12 @@ impl Session {
     }
 
     pub fn disk_list(&self) -> bool {
-        self.filter.all && !self.snapshot()
+        self.list.filter.all && !self.snapshot()
     }
 
     // The folder stands in for a comparison that isn't there yet.
     pub fn on_disk(&self) -> bool {
-        !self.snapshot() && (self.filter.all || self.s.is_none())
+        !self.snapshot() && (self.list.filter.all || self.s.is_none())
     }
 
     pub fn leave_text(&mut self) {
@@ -419,7 +392,7 @@ impl Session {
 
     fn suspend(&mut self) {
         self.marks.release();
-        self.change_order = Default::default();
+        self.list.change_order = Default::default();
         self.archives.clear();
         self.table = None;
         self.view.find.close();
@@ -440,8 +413,8 @@ impl Session {
         }
         // Disk results are rebuilt from the filesystem on return.
         if self.disk_list() {
-            self.tree = Default::default();
-            self.rows = vec![];
+            self.list.tree = Default::default();
+            self.list.rows = vec![];
         }
         if self.search.disk {
             self.search.changed();
@@ -580,15 +553,15 @@ mod tests {
             )]),
             ..Default::default()
         });
-        r.filter.query = "main".into();
-        r.tree = r.filter.build(
+        r.list.filter.query = "main".into();
+        r.list.tree = r.list.filter.build(
             &s,
             &Default::default(),
             &r.stats,
             &r.repeats,
             Default::default(),
         );
-        r.rows = r.tree.rows(&r.expansions[1], r.filter.all);
+        r.list.rows = r.list.tree.rows(&r.list.expansions[1], r.list.filter.all);
         r.s = Some(s);
         r.current = Some(Hit::file("src/main.rs"));
         r
@@ -609,14 +582,14 @@ mod tests {
             Location::local("second".into(), None),
             &Switch::Open,
         );
-        assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
-        assert!(!active.filter.active());
+        assert!(active.s.is_none() && active.list.rows.is_empty() && active.doc.is_none());
+        assert!(!active.list.filter.active());
         recent.switch(&mut active, session("first").location, &Switch::Open);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Document::Text(t)) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
-        assert_eq!(active.rows[1].path.as_ref(), "src/main.rs");
-        assert_eq!(active.filter.query, "main");
+        assert_eq!(active.list.rows[1].path.as_ref(), "src/main.rs");
+        assert_eq!(active.list.filter.query, "main");
         assert_eq!(active.view.top(), 1);
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
         assert!(active.view.split);
@@ -642,15 +615,15 @@ mod tests {
         );
         assert!(active.current.is_none());
         active.s = session("repo").s;
-        active.filter.query = "tests".into();
+        active.list.filter.query = "tests".into();
         recent.switch(&mut active, live, &Switch::Open);
-        assert_eq!(active.filter.query, "main");
+        assert_eq!(active.list.filter.query, "main");
         recent.switch(
             &mut active,
             Location::local("repo".into(), commit),
             &Switch::Open,
         );
-        assert_eq!(active.filter.query, "tests");
+        assert_eq!(active.list.filter.query, "tests");
     }
 
     #[test]

@@ -93,7 +93,7 @@ impl App {
             }
             Event::Ignored(paths) => {
                 for (i, path) in paths {
-                    if let Some(row) = self.session.rows.get_mut(i)
+                    if let Some(row) = self.session.list.rows.get_mut(i)
                         && row.path == path
                     {
                         row.ignored = true;
@@ -105,14 +105,14 @@ impl App {
                 {
                     self.activate_place();
                 }
-                self.tree_nav.reanchor(ctx, &self.session.rows, &rows);
-                self.session.tree = tree;
-                self.session.replace_rows(rows);
-                self.session.filtering = false;
+                self.tree_nav.reanchor(ctx, &self.session.list.rows, &rows);
+                self.session.list.tree = tree;
+                self.session.list.replace_rows(rows);
+                self.session.list.filtering = false;
                 self.session.reveal_file();
                 self.begin();
                 if let Some(cursor) = self.tree_nav.row {
-                    self.session.scroll_to = Some(cursor);
+                    self.session.list.scroll_to = Some(cursor);
                 }
             }
             Event::Snapshot {
@@ -143,7 +143,7 @@ impl App {
                 }
             }
             Event::Marks(check) => {
-                if self.session.marks.checked(check) && self.session.filter.hides_reviewed() {
+                if self.session.marks.checked(check) && self.session.list.filter.hides_reviewed() {
                     self.filter();
                 }
                 self.begin();
@@ -154,7 +154,7 @@ impl App {
             Event::Done(issue) => {
                 if matches!(issue, Some((crate::jobs::Issue::Program, _)))
                     && self.session.s.is_none()
-                    && !self.session.filter.all
+                    && !self.session.list.filter.all
                     && self.session.comparison().is_some_and(Compare::live)
                 {
                     self.show_all(true);

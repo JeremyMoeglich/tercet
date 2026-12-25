@@ -996,7 +996,7 @@ impl App {
                 r.doc = Some(Document::Text(after));
                 if let Some(h) = &r.current
                     && r.marks.edited(&h.path, version)
-                    && r.filter.hides_reviewed()
+                    && r.list.filter.hides_reviewed()
                 {
                     self.filter();
                 }
