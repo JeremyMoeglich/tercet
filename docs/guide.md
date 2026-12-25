@@ -164,7 +164,7 @@ An underline marks a reading position or text you can't edit. You can navigate, 
 
 Agents can write to the rest of the file while you type, and undo keeps working. If they change one of the three lines above or below your caret, or the line itself, typing stops with a message and you continue from the updated text. There is no draft to recover. A file that another program keeps open for writing can't be saved. A program that writes back what it read before your edit overwrites what you typed.
 
-Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line. Tercet preserves the byte-order mark and untouched line endings. Large files, links, Git metadata and previews are read-only.
+Only writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line can be edited. Bytes that aren’t UTF-8 show as � and make a file read-only, as do links, Git metadata and previews. The byte-order mark and line endings are preserved.
 
 Right-click a path for **Show in file manager**. **Open with default app** hands the actual working file to the associated program for supported documents, media, archives and design formats such as Excel and Blender. It doesn't export older revisions or archive entries. If Tercet is the default itself, another program listed for that type opens.
 

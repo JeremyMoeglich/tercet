@@ -150,11 +150,7 @@ pub fn source(
     // Keep the original file and bytes when leaving a preview. Returning
     // to source must also work if the file became invalid in the meantime.
     src.buffer()?;
-    let (text, errors) = enc.decode_with_bom_removal(&src.prefix);
-    if errors && !render {
-        return Ok(None);
-    }
-    ensure!(!errors, "Cannot decode JSON as {}", enc.name());
+    let text = enc.decode_with_bom_removal(&src.prefix).0;
     let formatted = if text.trim().is_empty() {
         String::new()
     } else {

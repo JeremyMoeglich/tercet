@@ -297,7 +297,15 @@ impl Source {
         if let Some(enc) = format::unicode(bytes) {
             return enc;
         }
-        if std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some()) {
+        // A few bad bytes, such as half a character where some output was cut,
+        // don't make it another encoding. All parts but the last end at one.
+        // The last can end within a character, as the sample does.
+        let (mut parts, mut characters) = (0, 0);
+        for part in bytes.utf8_chunks() {
+            parts += 1;
+            characters += part.valid().chars().filter(|c| !c.is_ascii()).count();
+        }
+        if parts > characters + 1 {
             WINDOWS_1252
         } else {
             UTF_8
@@ -1604,6 +1612,20 @@ mod tests {
         assert_eq!(t.lines[0][0].raw, "café 臺灣");
         assert_eq!(b.tail_rows(2), 1);
         Ok(())
+    }
+
+    #[test]
+    fn a_bad_byte_does_not_change_the_encoding() {
+        for (bytes, encoding) in [
+            (&b"gr\xc3\xbcn \xe2\x94 rot\n"[..], UTF_8),
+            (b"gr\xc3\xbcn \xff\n", UTF_8),
+            (b"half a character \xe2\x94", UTF_8),
+            (b"gr\xfcn\n", WINDOWS_1252),
+            // The quote after the sharp s reads as one character in UTF-8.
+            (b"\x84Gru\xdf\x93, sch\xf6n\n", WINDOWS_1252),
+        ] {
+            assert_eq!(Source::bytes(bytes.into()).encoding(0), encoding);
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 use super::{Kind, Row, SheetData, Value};
 use anyhow::{Context, Result, ensure};
 use calamine::{Data, DataRef, Reader, SheetType, Xlsx};
-use encoding_rs::{DecoderResult, Encoding};
+use encoding_rs::Encoding;
 use std::io::{Cursor, Read};
 
 pub(super) const SIZE: u64 = 32 << 20;
@@ -74,10 +74,9 @@ pub(super) fn numeric(text: &str) -> bool {
 /// The text up to a character that `end` leaves incomplete.
 pub(super) fn decode(encoding: &'static Encoding, bytes: &[u8], end: bool) -> Option<String> {
     let mut decoder = encoding.new_decoder_with_bom_removal();
-    let size = decoder.max_utf8_buffer_length_without_replacement(bytes.len())?;
-    let mut text = String::with_capacity(size);
-    let (result, _) = decoder.decode_to_string_without_replacement(bytes, &mut text, end);
-    (result == DecoderResult::InputEmpty && !text.contains('\0')).then_some(text)
+    let mut text = String::with_capacity(decoder.max_utf8_buffer_length(bytes.len())?);
+    let _ = decoder.decode_to_string(bytes, &mut text, end);
+    (!text.contains('\0')).then_some(text)
 }
 
 // Count logical records so quoted line breaks and commas stay in the field.
@@ -397,6 +396,5 @@ mod tests {
         };
         let rows = delimited(&text, false, 1, &mut limit, &|| false).unwrap();
         assert_eq!(rows.len(), 2);
-        assert!(decode(encoding_rs::UTF_8, &bytes[..bytes.len() - 1], true).is_none());
     }
 }

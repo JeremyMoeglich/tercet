@@ -841,12 +841,19 @@ impl App {
             "Only UTF-8 files can be edited"
         } else {
             // The same check as for saving knows what is special about it.
-            return r
+            let refused = r
                 .current
                 .as_ref()
                 .filter(|h| !h.external)
-                .and_then(|h| save::open(r.location.root()?, &h.relative()).err())
-                .map_or("This file is read-only".into(), |e| e.to_string());
+                .and_then(|h| save::open(r.location.root()?, &h.relative()).err());
+            if let Some(e) = refused {
+                return e.to_string();
+            }
+            if t.lines[1].iter().any(|l| l.raw.contains('�')) {
+                "Files with invalid UTF-8, shown as �, are read-only"
+            } else {
+                "This file is read-only"
+            }
         }
         .into()
     }

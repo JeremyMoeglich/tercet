@@ -125,11 +125,10 @@ fn file<'a>(
         if read.is_err() || source.prefix.len() as u64 > MAX_INPUT {
             return Ok(None);
         }
-        let (text, errors) = encoding.decode_with_bom_removal(&source.prefix);
-        if errors {
-            return Ok(None);
-        }
-        texts[side] = text.into_owned();
+        texts[side] = encoding
+            .decode_with_bom_removal(&source.prefix)
+            .0
+            .into_owned();
         bytes[side] = source.prefix;
     }
     let moved = moves::File::new(key, path, texts.each_ref().map(String::as_str), hash, left);

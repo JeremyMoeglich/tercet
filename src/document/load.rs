@@ -521,11 +521,7 @@ fn explorer(
             let enc = src.encoding(encoding_index);
             encoding = enc.name();
             let bytes = src.all()?;
-            let (text, errors) = enc.decode_with_bom_removal(&bytes);
-            if errors {
-                return Err(anyhow::anyhow!("Cannot decode JSON as {encoding}")).context(Side(i));
-            }
-            data[i] = Some(text.into_owned());
+            data[i] = Some(enc.decode_with_bom_removal(&bytes).0.into_owned());
         }
     }
     let mut explorer = crate::json::Explorer::parse(
