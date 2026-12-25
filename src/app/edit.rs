@@ -839,7 +839,9 @@ impl App {
     }
 
     fn read_only(ctx: &Context, r: &Session, t: &Text) -> String {
-        if !r.local() {
+        if r.location.host().is_some() {
+            "Files on another computer are read-only for now"
+        } else if !r.local() {
             "This version is read-only · Only files on disk can be edited"
         } else if t.file_info.member {
             "Archive entries and table cells are read-only"

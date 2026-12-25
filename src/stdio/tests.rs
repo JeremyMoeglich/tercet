@@ -7,7 +7,7 @@ use crate::{
     search::{Kind, Options},
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     fs,
     io::{BufRead, BufReader, PipeWriter},
     path::Path,
@@ -224,7 +224,7 @@ fn a_comparison_stays_up_to_date_and_says_only_what_changed() -> Result<()> {
     fs::write(root.join("src/lib.rs"), "pub fn gamma() {}\n")?;
     let next = client.scan(id);
     assert_eq!(next.changes.keys().collect::<Vec<_>>(), ["src/lib.rs"]);
-    assert!(!next.files.1);
+    assert!(first.names.is_some() && next.names.is_none());
     let touched = next.touched.unwrap();
     assert!(
         touched.iter().any(|p| p.ends_with("src/lib.rs")),
@@ -245,7 +245,7 @@ fn a_comparison_stays_up_to_date_and_says_only_what_changed() -> Result<()> {
     let (say, body) = client.get(Ask::Read {
         file: file(&scope, "src/lib.rs", false),
         limit: 100,
-        known: new_file.version,
+        known: Some(new_file.version),
     });
     assert!(said!((say, ()), Say::File(file) => file.same) && body.is_empty());
     let gone = client.get(read(file(&scope, "src/none.rs", false)));
@@ -370,15 +370,28 @@ fn a_large_file_is_read_searched_and_compared_in_parts() -> Result<()> {
     };
     for (base, text) in [(true, &old), (false, &new)] {
         client.received();
-        let id = client.ask(Ask::Read {
+        // However much is asked for, it doesn't come by itself.
+        let (say, body) = client.get(Ask::Read {
             file: file(&scope, "log", base),
-            limit: 1000,
+            limit: usize::MAX,
             known: None,
         });
+        let large = said!((say, ()), Say::File(file) => file);
+        assert!(!large.whole && body.is_empty());
+        assert_eq!(large.size, Some(text.len() as u64));
+        let named = file(&scope, "log", base);
+        let id = client.ask(Ask::Download { file: named });
         let (reply, start) = client.next(id);
-        assert!(reply.open && start == text.as_bytes()[..1000]);
+        assert!(reply.open && start.is_empty());
+        let file = said!((reply.say, ()), Say::File(file) => file);
+        assert_eq!(file.version, large.version);
         // Across the pages that it is kept in, and at the end.
-        for (from, count) in [(30_000, 40_000), (text.len() - 10, 1000), (text.len(), 10)] {
+        for (from, count) in [
+            (0, 1000),
+            (30_000, 40_000),
+            (text.len() - 10, 1000),
+            (text.len(), 10),
+        ] {
             let (say, bytes) = client.get(Ask::More {
                 of: id,
                 from: from as u64,
@@ -388,6 +401,12 @@ fn a_large_file_is_read_searched_and_compared_in_parts() -> Result<()> {
             let end = (from + count).min(text.len());
             assert!(bytes == text.as_bytes()[from..end], "{from}");
         }
+        let all = client.get(Ask::More {
+            of: id,
+            from: 0,
+            count: usize::MAX,
+        });
+        assert_eq!(all.1.len(), PART);
         assert!(client.received() < 20_000);
     }
 
@@ -443,7 +462,7 @@ fn a_save_only_replaces_the_version_that_was_read() -> Result<()> {
     let mut client = Client::new(state.path(), "a");
     let scope = Scope::Folder(root.into());
     let known = client.get(read(file(&scope, "note", false)));
-    let version = said!(known, Say::File(file) => file.version.unwrap());
+    let version = said!(known, Say::File(file) => file.version);
     let save = |version, range| Ask::Save {
         root: root.into(),
         path: "note".into(),
@@ -455,10 +474,7 @@ fn a_save_only_replaces_the_version_that_was_read() -> Result<()> {
     let saved = said!(client.last(id), Say::Saved { version } => version);
     assert_eq!(fs::read_to_string(&path)?, "\u{feff}one 2️⃣ three\n");
     let (say, _) = client.get(read(file(&scope, "note", false)));
-    assert_eq!(
-        said!((say, ()), Say::File(file) => file.version),
-        Some(saved)
-    );
+    assert_eq!(said!((say, ()), Say::File(file) => file.version), saved);
 
     // Neither an older version nor half a character is replaced.
     let id = client.send(save(version, 0..3), b"lost");
@@ -546,36 +562,38 @@ fn places_folders_and_names_are_found_there() -> Result<()> {
     assert_eq!(place.file.unwrap().path, "src/lib.rs");
 
     let disk = Scope::Folder(root.clone());
-    let list = |scope: &Scope, folder: &str, deep| Ask::List {
-        scope: scope.clone(),
-        folder: folder.into(),
-        deep,
-        limit: 100,
-    };
-    let names = |say| {
-        said!(say, Say::List(part) => part.rows.into_iter().map(|i| {
-        let end = if i.folder { "/" } else { "" };
-        (i.name + end, i.ignored)
-    }).collect::<BTreeMap<_, _>>())
-    };
-    let found = names(client.get(list(&disk, "", false)));
-    assert_eq!(
-        (found["ignored/"], found["src/"], found[".gitignore"]),
-        (true, false, false)
+    let limit = 100;
+    let folder = root.join("src");
+    let items = said!(client.get(Ask::List { folder, limit }), Say::List(part) => part.rows);
+    assert!(
+        items
+            .iter()
+            .any(|item| item.name == "lib.rs" && !item.folder)
     );
+    let mut folds = crate::tree::Expansion::default();
+    folds.toggle("src".into());
+    let tree = client.ask(Ask::Tree {
+        root: root.clone(),
+        query: String::new(),
+        folds,
+    });
+    let found = client.until(tree, |say| match say {
+        Say::Tree(found) => Some(found.items),
+        _ => None,
+    });
+    let has = |path: &str| found.iter().any(|item| item.path == path);
+    assert!(has("src/lib.rs") && has("ignored") && !has("ignored/secret"));
+    let ignored = client.until(tree, |say| match say {
+        Say::Ignored(paths) => Some(paths),
+        _ => None,
+    });
+    assert_eq!(ignored, ["ignored"]);
     let (id, scan) = client.follow(&root, Local::All.comparison(), false);
     let scope = Scope::Scan {
         follow: id,
         scan: scan.scan,
     };
-    let found = names(client.get(list(&scope, "", false)));
-    assert!(found.contains_key("src/") && !found.contains_key("ignored/"));
-    let found = names(client.get(list(&scope, "src", true)));
-    assert!(
-        found
-            .keys()
-            .eq(["data.bulk", "lib.rs", "new.rs", "same.rs"])
-    );
+    assert!(scan.names.unwrap().contains(&"src/same.rs".to_owned()));
 
     for (n, scope) in [disk.clone(), scope.clone()].into_iter().enumerate() {
         let id = client.ask(Ask::Names {
@@ -639,7 +657,7 @@ fn places_folders_and_names_are_found_there() -> Result<()> {
         client
             .until(id, changed)
             .iter()
-            .any(|p| p.ends_with("ignored/secret"))
+            .any(|(p, _)| p.ends_with("ignored/secret"))
     );
     Ok(())
 }
@@ -680,7 +698,7 @@ fn history_patches_archives_and_checkouts() -> Result<()> {
         text: "beta".into(),
     });
     assert_eq!(
-        said!(mentions, Say::Commits(rows) => rows[0].id.clone()),
+        said!(mentions, Say::Commits { rows, .. } => rows[0].id.clone()),
         last.id
     );
     let compare = Compare::branch();
@@ -702,7 +720,6 @@ fn history_patches_archives_and_checkouts() -> Result<()> {
         scope: scope.clone(),
         path: "src/new.rs".into(),
         hunk: None,
-        limit: 1 << 16,
     });
     assert!(String::from_utf8(patch.1)?.ends_with("+// staged\n+// unstaged\n"));
     let archive = client.get(Ask::Archive {

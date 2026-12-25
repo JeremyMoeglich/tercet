@@ -3,10 +3,12 @@ use super::{Emit, Event};
 use crate::{
     document::Text,
     files::Files,
+    host,
     json::schema,
     language::Language as Syntax,
     lsp::{self, Position, Target},
     search::{self, Origin},
+    ssh,
     watch::Changes,
     work::{Ticket, answer, caught},
 };
@@ -47,6 +49,8 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
         }
         let _ = caught(|| match job {
             Language::Shutdown => {}
+            // The servers over there hear about it over there.
+            Language::Changed(root, _) if host::away(&root) => {}
             Language::Changed(root, changes) => {
                 let _ = session.changed(&root, changes);
             }
@@ -57,7 +61,10 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
                 }
             }
             Language::Prepare(ticket, files, path, syntax) => {
-                if !ticket.stale() {
+                if ticket.stale() {
+                } else if host::away(files.root()) {
+                    let _ = ssh::prepare(&files, &path, syntax, &|| ticket.stale());
+                } else {
                     let _ = session.prepare(&files, &path, syntax, || ticket.stale());
                 }
             }
@@ -101,6 +108,13 @@ pub fn navigate(
         Target::Definition => Origin::Definition,
         Target::References => Origin::References,
     };
+    if host::away(files.root()) {
+        return match ssh::navigate(&files, &pos, target, &cancel) {
+            Ok(ssh::Places::Uses(uses)) => Event::Uses(uses),
+            Ok(ssh::Places::Hits(hits, origin)) => Event::Results(Ok(hits), origin),
+            Err(e) => Event::Results(Err(format!("{e:#}")), origin),
+        };
+    }
     match target {
         Target::References => {
             if let Ok(uses) = session.uses(&files, &pos, cancel)

@@ -37,6 +37,9 @@ enum Request {
 impl Request {
     fn write(&self, out: &mut (impl Write + Send), cancel: impl Fn() -> bool) -> Result<()> {
         let (text, s) = match self {
+            Self::Patch(s, path, hunk) if crate::host::away(&s.root) => {
+                return Ok(out.write_all(&crate::ssh::patch(s, path, *hunk, &cancel)?)?);
+            }
             Self::Patch(s, path, hunk) => {
                 return crate::git::patch::write(s, path, *hunk, out, cancel);
             }
@@ -276,7 +279,8 @@ impl Transfer {
         });
     }
     /// Save one version of what is open where the reader chooses.
-    pub fn file(&mut self, ctx: &Context, request: crate::document::Request, side: usize) {
+    pub fn file(&mut self, ctx: &Context, mut request: crate::document::Request, side: usize) {
+        request.download = true;
         self.spawn(ctx, SAVING, move |cancel| {
             let (source, name) = crate::document::stored(request, side, cancel)?;
             write_file(&name, cancel, |out| source.write(out, cancel))

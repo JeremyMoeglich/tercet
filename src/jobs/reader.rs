@@ -90,10 +90,16 @@ pub(super) fn run(mut loader: Decoder, rx: Receiver<Job>, emit: Emit) {
         for (wanted, mut request) in ahead {
             // The decoder keeps the pictures. A problem can wait until the
             // file is opened.
-            if !ticket.stale() {
-                let _ =
-                    caught(|| crate::document::open(&mut request, &mut loader, || wanted.stale()));
+            if ticket.stale() {
+                break;
             }
+            let _ = caught(|| {
+                if crate::host::away(request.files.root()) {
+                    let _ = crate::ssh::ahead(&request, &|| wanted.stale());
+                } else {
+                    let _ = crate::document::open(&mut request, &mut loader, || wanted.stale());
+                }
+            });
         }
     }
 }
@@ -134,7 +140,8 @@ impl Cache {
     fn load(&mut self, loader: &mut Decoder, mut request: Request, ticket: &Ticket) -> Loaded {
         let loaded = caught(|| self.open(loader, &mut request, ticket)).flatten();
         loaded.unwrap_or_else(|error| {
-            let doc = if request.files.missing(&request.path) {
+            let gone = error.root_cause().is::<crate::ssh::Gone>();
+            let doc = if gone || request.files.missing(&request.path) {
                 Document::Missing
             } else {
                 Document::Error {

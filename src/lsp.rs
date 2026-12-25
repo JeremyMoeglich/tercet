@@ -8,6 +8,7 @@ mod uses;
 use crate::{
     files::{self, Files},
     git::Snapshot,
+    host,
     language::Language,
     process::{launcher, on_path},
     scratch::Scratch,
@@ -1023,6 +1024,9 @@ impl Session {
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<Value> {
+        if host::away(files.root()) {
+            return crate::ssh::hover(files, pos, &cancel);
+        }
         let here = Question::Here;
         self.agree(files, &pos.path, pos.language, pos.base, here, &cancel)?;
         let server = self.document(files.root(), &pos.path, pos.language, false, &cancel)?;

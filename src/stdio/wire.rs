@@ -12,7 +12,7 @@ pub const START: &str = "tercet --stdio ";
 // Both ends keep this much of what was sent, as a power of two. Several large
 // files in both versions fit.
 const WINDOW: u32 = 24;
-const LARGEST: u32 = 64 << 20;
+const LARGEST: u32 = 16 << 20;
 
 pub struct Sender<W: Write>(zstd::Encoder<'static, W>);
 

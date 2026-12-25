@@ -7,6 +7,7 @@ pub mod claim;
 pub mod files;
 pub mod git;
 pub mod history;
+pub mod host;
 pub mod location;
 pub mod pair;
 pub mod process;

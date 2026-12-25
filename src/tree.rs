@@ -4,6 +4,7 @@ use crate::{
     overlap::Remaining,
     repeats::{Group, Repeats},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -11,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Order {
     #[default]
@@ -157,6 +158,9 @@ impl Filter {
         );
         tree.hidden = hidden;
         if self.all {
+            tree.warning = s
+                .unlisted
+                .then(|| "Too many files to list over SSH · Go to file finds them".into());
             return tree;
         }
         tree.order = order;
@@ -180,26 +184,41 @@ impl Filter {
         root: &std::path::Path,
         folds: &Expansion,
         cancel: impl Fn() -> bool,
-        mut visit: impl FnMut(&std::path::Path),
+        visit: impl FnMut(&std::path::Path),
     ) -> Tree {
+        self.arrange(self.read(root, folds, usize::MAX, cancel, visit))
+    }
+
+    /// What is in the unfolded folders, or in all of them for a filter.
+    pub fn read(
+        &self,
+        root: &std::path::Path,
+        folds: &Expansion,
+        limit: usize,
+        cancel: impl Fn() -> bool,
+        mut visit: impl FnMut(&std::path::Path),
+    ) -> Found {
         use crate::files::{self, Walk};
         let filter = PathFilter::new(&self.query);
         let filtered = !self.query.trim().is_empty();
-        let mut listing = Folder::default();
-        let mut links = HashMap::new();
-        let mut escaped = false;
+        let mut items: Vec<Item> = vec![];
+        let mut full = false;
         visit(root);
         let warning = files::walk(root, cancel, |path, ty, file| {
+            full = items.len() >= limit;
+            if full {
+                return Walk::Stop;
+            }
             let link = ty.is_symlink().then(|| file.read_link().ok()).flatten();
             let directory = ty.is_dir() || link.is_some() && file.is_dir();
             let slash = if directory { "/" } else { "" };
             let name = format!("{path}{slash}");
             if filter.matches(&name, None) {
-                escaped |= path.contains('\\');
-                listing.insert(path, false, directory);
-                if let Some(link) = &link {
-                    links.insert(path.to_owned(), link.to_string_lossy().into());
-                }
+                items.push(Item {
+                    path: path.to_owned(),
+                    folder: directory,
+                    link: link.as_ref().map(|link| link.to_string_lossy().into()),
+                });
             }
             if link.is_some()
                 || !directory
@@ -211,16 +230,48 @@ impl Filter {
             visit(file);
             Walk::Descend
         });
+        let full = full.then(|| format!("Only the first {limit} files are listed"));
+        Found {
+            items,
+            warning: warning.or(full),
+        }
+    }
+
+    pub fn arrange(&self, found: Found) -> Tree {
+        let mut listing = Folder::default();
+        let mut links = HashMap::new();
+        let mut escaped = false;
+        for Item { path, folder, link } in found.items {
+            escaped |= path.contains('\\');
+            listing.insert(&path, false, folder);
+            links.extend(link.map(|link| (path, link)));
+        }
         // Native byte order can differ from the escaped display order
         // used by the binary searches in reveal().
-        let mut tree = listing.finish(filtered, escaped);
-        tree.warning = warning;
+        let mut tree = listing.finish(!self.query.trim().is_empty(), escaped);
+        tree.warning = found.warning;
         tree.links = links;
         tree
     }
 }
 
-#[derive(Default, Clone)]
+/// What a look into a folder on disk found, in the order of the disk.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Found {
+    pub items: Vec<Item>,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Item {
+    pub path: String,
+    /// Also for a link to one.
+    pub folder: bool,
+    /// Where a symbolic link leads.
+    pub link: Option<Arc<str>>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Expansion {
     pub open: Option<bool>,
     toggled: HashSet<String>,

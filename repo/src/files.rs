@@ -46,6 +46,10 @@ impl Files {
     }
 
     pub fn missing(&self, path: &str) -> bool {
+        // Whoever has the files says so when they are read.
+        if crate::host::away(self.root()) {
+            return false;
+        }
         if let Self::Comparison(s) = self {
             if s.changes.contains_key(path) {
                 return false;
@@ -150,7 +154,14 @@ pub fn clipboard(name: &str, root: Option<&Path>) -> String {
     use std::fmt::Write;
     let raw = native(name);
     let path = match root {
-        Some(root) => Cow::Owned(root.join(raw).into_os_string()),
+        Some(root) => {
+            let path = root.join(raw);
+            // Whoever pastes it is likely working on that computer.
+            Cow::Owned(match crate::host::split(&path) {
+                Some((_, there)) => there.into(),
+                None => path.into_os_string(),
+            })
+        }
         None => raw,
     };
     if let Some(s) = path.to_str()

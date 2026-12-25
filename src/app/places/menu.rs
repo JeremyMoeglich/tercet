@@ -46,7 +46,11 @@ impl<'a> Item<'a> {
                 }
                 _ => view,
             };
-            (tree.project.as_str().into(), tree.branch.clone(), detail)
+            let name = match location.host() {
+                Some(host) => format!("{} · {}", tree.project, crate::host::name(host)).into(),
+                None => tree.project.as_str().into(),
+            };
+            (name, tree.branch.clone(), detail)
         } else {
             (location.name(), view, String::new())
         };
@@ -152,19 +156,19 @@ impl App {
     }
 
     fn choose_folder(&self) -> Choice {
-        let root = self
-            .session
-            .location
-            .root()
-            .unwrap_or_else(|| Path::new("."));
+        let root = self.folder_here();
         Choice::Folder(Folder::Choose(root.parent().unwrap_or(root).to_owned()))
     }
 
     fn choose_file(&self) -> Choice {
+        Choice::Folder(Folder::ChooseFile(self.folder_here().to_owned()))
+    }
+
+    // A dialog can only show this computer.
+    fn folder_here(&self) -> &Path {
         let root = self.session.location.root();
-        Choice::Folder(Folder::ChooseFile(
-            root.unwrap_or_else(|| Path::new(".")).to_owned(),
-        ))
+        root.filter(|root| !crate::host::away(root))
+            .unwrap_or_else(|| Path::new("."))
     }
 
     fn place_actions(&self, ui: &mut Ui, home: bool) -> Option<Choice> {

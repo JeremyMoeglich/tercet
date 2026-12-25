@@ -1,6 +1,6 @@
 # Tercet guide
 
-[Comparisons](#choose-a-comparison) · [Reading](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Files](#open-a-file) · [Worktrees](#folders-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Servers](#run-on-a-server) · [Build](#build-from-source)
+[Comparisons](#choose-a-comparison) · [Reading](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Files](#open-a-file) · [Worktrees](#folders-and-worktrees) · [SSH](#files-on-another-computer) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Servers](#run-on-a-server) · [Build](#build-from-source)
 
 Press **F1** to find any command by what it does, by its shortcut or by an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt, except for Ctrl+Tab. Full screen is Ctrl+Command+F there.
 
@@ -202,6 +202,22 @@ When the worktree you're reading is deleted, its commits stay readable and **Ope
 
 A submodule, an agent's worktree or any other repository inside this one is a single entry in **Changes**, which names a commit and not the files in it. Press Enter or click **Open repository** to read those. A submodule opens with everything since its recorded commit. **Ctrl+Tab** returns.
 
+## Files on another computer
+
+```sh
+tercet ssh://jeremy-pc/~/dev/shop --working
+```
+
+This opens a window here for files that stay there, such as those an agent is working on. Install the same version of Tercet on both computers. The connection is an ordinary SSH login, so names and keys from your SSH settings work and no port has to be opened. `ssh://me@host:2222/srv/shop` names a user and a port. In **Ctrl+O**, type `ssh://` to list the computers you know.
+
+Git, searches, language servers and review marks run over there, and only what you look at is sent. A place that is open in a window on that computer moves to you. Point at the place name to see how much has arrived so far.
+
+**Files over 1 MiB don't load by themselves.** You see how large they are and can download them, also in both versions. A download that you stop goes on where it was. Images in a document stop loading after 2 MiB. In a repository with more than 10,000 files, use **Go to file** instead of the list of a revision.
+
+If the connection is lost, you can go on reading what has already arrived. Tercet connects again by itself and then gets only what changed.
+
+Files there are read-only for now, and checking out a branch isn't possible. SSH asks for a password in the terminal you started Tercet from. Without one, it needs a key, an agent or a program for `SSH_ASKPASS`. To use another program than `ssh`, put its path into `TERCET_SSH`. Windows can't be the other computer yet.
+
 ## Hosted reviews
 
 Press **Ctrl+Shift+R** in a checkout to find a pull or merge request, a server branch or a commit. Or paste its link into **Ctrl+O** or a terminal.
@@ -313,9 +329,10 @@ An audio file shows the shape of its sound. Left and Right skip five seconds, or
 ## Storage and network access
 
 - **Kept on disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds how you like to read and nothing about what you read: Unified or Split and where the page is divided, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, sidebar width, image background and sound volume. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. If a file of marks is damaged, Tercet leaves it as it is and tells you that new marks won't be saved.
-- **While Tercet runs** · `tercet-windows` in the runtime folder, or the cache folder where there is none, has an empty file for each place you open. Its name is a hash. To show something in a window that is already open, its path and comparison are written there until that window has read them. Files that are decompressed, converted from another encoding, read from Git or copied may be too large to handle in one piece. They stay in memory up to 256 MiB each. Larger ones use a file in the user cache folder that disappears when it is closed, even in a crash. On Windows and macOS, so do videos, images and archives that have to be read as a file. Folders named `tercet-…` in the system's temporary folder hold copies of the Git index, the commits of a hosted preview and whatever language servers put there. They are removed after use. If Tercet was killed, the next window you open removes them. An edit, or a copy you save, is first written to a temporary file in the same folder. That file stays only if two programs changed the edited one at the same moment, and a message names it.
+- **While Tercet runs** · `tercet-windows` in the runtime folder, or the cache folder where there is none, has an empty file for each place you open. Its name is a hash. To show something in a window that is already open, its path and comparison are written there until that window has read them. Files that are decompressed, converted from another encoding, read from Git, downloaded over SSH or copied may be too large to handle in one piece. They stay in memory up to 256 MiB each. Larger ones use a file in the user cache folder that disappears when it is closed, even in a crash. On Windows and macOS, so do videos, images and archives that have to be read as a file. Folders named `tercet-…` in the system's temporary folder hold copies of the Git index, the commits of a hosted preview and whatever language servers put there. They are removed after use. If Tercet was killed, the next window you open removes them. An edit, or a copy you save, is first written to a temporary file in the same folder. That file stays only if two programs changed the edited one at the same moment, and a message names it.
 - **Beyond Tercet** · The system may write memory to swap, or to a core dump if Tercet crashes. Git LFS copies a changed file into `.git/lfs` whenever Git compares it, as it does for `git status`. Language servers such as gopls, graphics drivers and clipboard managers keep caches of their own.
 - **In memory** · Navigation, filters and undo steps are gone when you close the window.
+- **Over SSH** · What you open from another computer stays in memory here, as described above. That computer keeps the review marks and nothing else.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 
 ## Run on a server
@@ -328,7 +345,7 @@ sudo apt install libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 mesa-vulkan-d
 
 OpenGL is used when Vulkan is missing or can't draw on that display.
 
-**To see the window** on another computer, use a remote desktop. `ssh -X server tercet .` also works, but only a local network is fast enough for it. With 20 ms between the computers the window falls seconds behind while you scroll.
+**From another computer**, [open the files over SSH](#files-on-another-computer). Then the server needs neither a GPU nor window libraries.
 
 Without a file dialog, or over SSH, **File…** and **Folder…** list the current folder in **Ctrl+O**.
 

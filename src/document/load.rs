@@ -5,6 +5,7 @@ use super::{Comparison, Document, Jump, Link, Mode, Request, Side, Text, media};
 use crate::{
     files::Files,
     format::{FileInfo, Format},
+    host,
     language::Language,
     pages::{Book, Source, archive::Stack},
     table::{Entry, Table},
@@ -24,6 +25,9 @@ type Sources = [Option<Source>; 2];
 /// revision.
 pub fn link(request: &Request, single_line: impl FnOnce() -> bool) -> Option<Link> {
     let files = &request.files;
+    if host::away(files.root()) {
+        return crate::ssh::link(files, &request.path, request.mode);
+    }
     let s = files.comparison();
     let change = s.and_then(|s| s.changes.get(&request.path));
     let base = request.mode == Mode::Previous || change.is_some_and(|c| c.kind == 'D');
@@ -107,7 +111,11 @@ fn read(
         let source = versions.source(side, versions.names[side], cancelled);
         source.context("Cannot read file").context(Side(side))
     };
+    let (path, download) = (&request.path, request.download);
     let files = || {
+        if host::away(request.files.root()) {
+            return crate::ssh::sources(&request.files, path, wanted, download, cancelled);
+        }
         Ok([
             wanted[0].then(|| file(0)).transpose()?,
             wanted[1].then(|| file(1)).transpose()?,
@@ -245,7 +253,11 @@ pub fn open(
             .files
             .comparison()
             .is_some_and(|s| s.in_git() && s.right.is_none())
-        && crate::git::converts_endings(root, path);
+        && if host::away(root) {
+            crate::ssh::converts_endings(root, path)
+        } else {
+            crate::git::converts_endings(root, path)
+        };
     let pointer = |&m: &u16| matches!(m, crate::git::SYMLINK | crate::git::GITLINK);
     if (modes.iter().any(pointer) || sources.iter().flatten().any(|s| s.link))
         && file_info.format == Format::Text
@@ -302,12 +314,18 @@ pub fn open(
         return media.video(sources, file_info, request.block, known, &cancelled);
     }
     if format == Format::Markdown {
-        let mut images = Images::default();
+        let mut images = Images {
+            limit: if host::away(root) { 2 << 20 } else { 64 << 20 },
+            ..Default::default()
+        };
         let mut picture = |side: usize, url: &str| {
             let comparison = request.files.comparison();
             let folder = comparison.map_or(Some(root), |s| s.folder(side == 0));
             let root = folder.unwrap_or(root);
             let place = place(root, [old, path][side], url).filter(|_| member.is_none())?;
+            if images.bytes > images.limit {
+                return None;
+            }
             let source = if let Ok(inside) = place.strip_prefix(root) {
                 versions.source(side, &crate::files::display(inside)?, &cancelled)
             } else if folder.is_some() {
@@ -455,6 +473,7 @@ fn describe_entry(info: &mut FileInfo, name: &str, sources: &Sources, encoding: 
 // Limit what one document can load. Equal images share a texture.
 #[derive(Default)]
 struct Images {
+    limit: u64,
     bytes: u64,
     pixels: f32,
     opened: HashMap<u64, Option<Arc<media::Picture>>>,
@@ -468,7 +487,7 @@ impl Images {
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Arc<media::Picture>, u64)> {
         self.bytes += source.size;
-        if self.bytes > 64 << 20 || self.pixels > (64 << 20) as f32 {
+        if self.bytes > self.limit || self.pixels > (64 << 20) as f32 {
             return None;
         }
         let data = source.all().ok()?;

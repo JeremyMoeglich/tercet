@@ -14,7 +14,7 @@ use crate::{
     },
     files::Files,
     git::{self, Compare, Snapshot},
-    history,
+    history, host,
     json::schema,
     language::Language as Syntax,
     links::{self, Candidates, Link},
@@ -26,6 +26,7 @@ use crate::{
     repeats::Repeats,
     revisions::{Choice, History, Pick},
     search::{self, Hit, Origin},
+    ssh,
     tree::Tree,
     watch::{Changes, Watch},
     work::{Generation, Ticket, answer, caught},
@@ -36,7 +37,7 @@ use language::Language;
 pub use reader::Loaded;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -51,6 +52,8 @@ pub enum Issue {
     Scan,
     Program,
     Revision(String),
+    /// To another computer.
+    Connection,
     // With the main worktree, if that is still there.
     Removed(Option<PathBuf>),
     Watch,
@@ -92,6 +95,9 @@ pub enum Event {
     Filtered(Tree, Vec<crate::tree::Row>),
     Ignored(Vec<(usize, Arc<str>)>),
     Marks(marks::Check),
+    /// The review marks as another computer has them: those that hold, and
+    /// those whose file has changed since.
+    Reviewed(BTreeSet<String>, BTreeSet<String>),
     Done(Option<(Issue, String)>),
     Current,
     Error(String),
@@ -203,6 +209,8 @@ impl Jobs {
         let textures = loader.textures();
         let emit = send.clone();
         let loader = thread::spawn(move || reader::run(loader, rx, emit));
+        let progress = send.clone();
+        ssh::report(move |name, status| progress(None, Event::Progress(name, status)));
         let (search, rx) = mpsc::channel::<(Ticket, Files, Query)>();
         let emit = send.clone();
         let query = Generation::default();
@@ -223,6 +231,22 @@ impl Jobs {
                     continue;
                 }
                 let partial = |hits| emit(Some(&id), Event::Partial(hits));
+                if host::away(s.root()) {
+                    let found = |hits| emit(Some(&id), Event::Results(Ok(hits), Origin::Search));
+                    let last = match q {
+                        Query::Paths(q, changes, recent, disk) => answer(|| {
+                            ssh::names(&s, &q, changes, &recent, &disk, partial, found, &cancel)
+                        })
+                        .map(|hits| Event::Definitions(Ok(hits))),
+                        Query::Content(p, options, base, disk, _) => answer(|| {
+                            ssh::search(&s, &p, base, &options, &disk, partial, found, &cancel)
+                        })
+                        .map(Event::Around),
+                    };
+                    let failed = |e| Event::Results(Err(e), Origin::Search);
+                    emit(Some(&id), last.unwrap_or_else(failed));
+                    continue;
+                }
                 let hits = match q {
                     Query::Paths(q, changes, recent, disk) => {
                         let hits = answer(|| {
@@ -299,10 +323,30 @@ impl Jobs {
     ) {
         self.scan.submit(location, previous, preview);
     }
+    /// For this computer. Another one checks its own.
     pub fn check_marks(&self, s: Arc<Snapshot>, check: marks::Check) {
         self.background(self.scan.generation.current(), move |cancel| {
             Event::Marks(check.run(&s, cancel))
         })
+    }
+
+    /// Mark files on another computer. What holds then comes back as an event.
+    pub fn mark(
+        &self,
+        s: Arc<Snapshot>,
+        paths: Vec<String>,
+        on: bool,
+        read: Option<(String, u64)>,
+    ) {
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            if let Err(e) = ssh::mark(&s, paths, on, read, &|| false) {
+                emit(
+                    None,
+                    Event::Error(format!("Review marks not saved · {e:#}")),
+                );
+            }
+        });
     }
 
     /// Take review marks along into the commits that hold the same changes,
@@ -314,6 +358,10 @@ impl Jobs {
         root: PathBuf,
         commits: Vec<history::Commit>,
     ) {
+        // Whoever keeps the marks does this over there.
+        if host::away(&root) {
+            return;
+        }
         let emit = self.send.clone();
         thread::spawn(move || {
             if let Err(e) = marks.follow_all(&marks::dir(), &location, &root, &commits) {
@@ -508,6 +556,10 @@ impl Jobs {
             Err(e) => Event::Results(Err(e), Origin::References),
         };
         self.lookup(event, move |cancel| {
+            if host::away(&root) {
+                let files = comparison.map_or(Files::Folder(root), Files::Comparison);
+                return ssh::again(&files, places, cancel);
+            }
             let comparison = comparison.as_deref();
             Ok(search::follow::follow(&root, comparison, &places, cancel))
         });
@@ -545,6 +597,10 @@ impl Jobs {
         update: Option<remote::Resolved>,
     ) {
         self.lookup(Event::Prepared, move |cancel| {
+            anyhow::ensure!(
+                !host::away(&repo),
+                "Checking out over SSH isn’t possible yet"
+            );
             Plan::prepare(repo, goal, known, update, cancel).map(Arc::new)
         });
     }
@@ -566,7 +622,12 @@ impl Jobs {
     }
 
     pub fn remotes(&self, root: PathBuf) {
-        self.lookup(Event::Remotes, move |_| remote::remotes(&root));
+        self.lookup(Event::Remotes, move |cancel| {
+            if host::away(&root) {
+                return ssh::remotes(&root, cancel);
+            }
+            remote::remotes(&root)
+        });
     }
     pub fn listing(&self, project: remote::Project, page: remote::Page, number: usize) {
         self.lookup(Event::Listing, move |stale| {
@@ -582,8 +643,11 @@ impl Jobs {
         deepen: bool,
     ) {
         let request = request.clone();
-        let limit = limit.max(history::INITIAL);
         self.lookup(Event::Log, move |stale| {
+            if host::away(&snapshot.root) {
+                return ssh::log(&snapshot, request, limit, stale);
+            }
+            let limit = limit.max(history::INITIAL);
             if deepen {
                 request.deepen(&snapshot, stale)?;
             }
@@ -594,11 +658,19 @@ impl Jobs {
     }
     pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: Pick) {
         self.lookup(Event::Revisions, move |cancel| {
+            if host::away(&root) {
+                return ssh::revisions(&root, &cmp, pick, cancel);
+            }
             History::load(&root, &cmp, pick.range(), cancel)
         });
     }
     pub fn check_range(&self, root: PathBuf, cmp: Compare, pick: Pick) {
-        self.lookup(Event::Range, move |_| Choice::check(&root, cmp, pick));
+        self.lookup(Event::Range, move |cancel| {
+            if host::away(&root) {
+                return ssh::check(&root, cmp, pick, cancel);
+            }
+            Choice::check(&root, cmp, pick)
+        });
     }
     pub fn desktop(&self, action: crate::desktop::Desktop, root: PathBuf, path: PathBuf) {
         self.background(self.scan.generation.current(), move |_| {
@@ -633,7 +705,12 @@ impl Jobs {
     pub fn project_branches(&self, roots: std::collections::BTreeSet<PathBuf>) {
         self.lookup(
             |branches| Event::ProjectBranches(branches.unwrap_or_default()),
-            move |stale| Ok(git::project_branches(roots, stale)),
+            move |stale| {
+                let (there, here) = roots.into_iter().partition(|root| host::away(root));
+                let mut names = git::project_branches(here, stale);
+                names.extend(ssh::projects(there, stale));
+                Ok(names)
+            },
         );
     }
 
@@ -642,7 +719,12 @@ impl Jobs {
         let emit = self.send.clone();
         thread::spawn(move || {
             for (root, ids) in commits {
-                if let Ok(subjects) = history::subjects(&root, &ids) {
+                let subjects = if host::away(&root) {
+                    ssh::subjects(&root, ids)
+                } else {
+                    history::subjects(&root, &ids).ok()
+                };
+                if let Some(subjects) = subjects {
                     emit(None, Event::Subjects(subjects));
                 }
             }
@@ -654,6 +736,14 @@ impl Jobs {
         let emit = self.send.clone();
         thread::spawn(move || {
             let stale = || id.stale();
+            if host::away(&root) {
+                let list = |list| emit(Some(&id), Event::Worktrees(Ok(list)));
+                let summary = |root, status| emit(Some(&id), Event::Summary(root, status));
+                if let Err(e) = answer(|| ssh::worktrees(&root, list, summary, &stale)) {
+                    emit(Some(&id), Event::Worktrees(Err(e)));
+                }
+                return;
+            }
             let list = answer(|| git::checkouts(&root, &stale));
             let trees = list.as_ref().map(|l| l.trees.clone()).unwrap_or_default();
             emit(Some(&id), Event::Worktrees(list));

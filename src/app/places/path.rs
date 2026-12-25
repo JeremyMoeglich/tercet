@@ -74,8 +74,49 @@ impl Found {
     }
 }
 
+// Those with a recent place, and those that SSH has a name for.
+fn computers() -> std::collections::BTreeSet<String> {
+    let config = dirs::home_dir().map(|home| home.join(".ssh/config"));
+    let config = config.and_then(|file| fs::read_to_string(file).ok());
+    let named = config
+        .iter()
+        .flat_map(|text| hosts(text))
+        .map(str::to_owned);
+    let places = Places::load();
+    let recent = places.0.iter().filter_map(|entry| entry.location.host());
+    recent.map(str::to_owned).chain(named).collect()
+}
+
+fn hosts(config: &str) -> impl Iterator<Item = &str> {
+    config
+        .lines()
+        .filter_map(|line| {
+            let (word, names) = line.trim().split_once([' ', '\t', '='])?;
+            word.eq_ignore_ascii_case("host").then_some(names)
+        })
+        .flat_map(str::split_whitespace)
+        .filter(|name| !name.contains(['*', '?', '!', '"', '=']))
+}
+
 // Folders first. A name that isn't Unicode can't be typed either.
 fn list(dir: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Vec<Found>> {
+    if crate::host::away(dir) && crate::host::split(dir).is_none() {
+        let known = computers();
+        return Ok(known
+            .into_iter()
+            .map(|name| Found { name, folder: true })
+            .collect());
+    }
+    if crate::host::away(dir) {
+        let found = crate::ssh::list(dir, cancel)
+            .map_err(io::Error::other)?
+            .into_iter();
+        let found = found.map(|item| Found {
+            name: item.name,
+            folder: item.folder,
+        });
+        return Ok(found.collect());
+    }
     let mut found = vec![];
     for entry in fs::read_dir(dir)? {
         if cancel() {
@@ -269,6 +310,18 @@ impl App {
             })
         })
     }
+}
+
+#[test]
+fn computers_come_from_the_settings_of_ssh() {
+    let config = "Host pc  build-1\n  HostName 10.0.0.2\nhost *.dev !old\nHost=nas\n";
+    assert!(hosts(config).eq(["pc", "build-1", "nas"]));
+    let from = Path::new("/home/me");
+    let typed = Typed::new("ssh://pc/~/sho", from).unwrap();
+    assert_eq!(typed.dir, Path::new("ssh://pc/~"));
+    assert_eq!(typed.name, "sho");
+    let typed = Typed::new("ssh://p", from).unwrap();
+    assert!(crate::host::split(&typed.dir).is_none() && typed.name == "p");
 }
 
 #[test]

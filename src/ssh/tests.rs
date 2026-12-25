@@ -1,0 +1,383 @@
+use super::*;
+use crate::{
+    document::{Mode, Request},
+    files::Files,
+    git::{Compare, Local, Snapshot},
+    jobs::Event,
+    pages::Source,
+    search::{Hit, Options, paths::DiskPaths},
+    stdio,
+    watch::Changes,
+};
+use std::fs;
+use tercet_repo::fixtures::{commit, init, run};
+
+const NEVER: Cancel = &|| false;
+
+/// Makes this computer another one under a name of its own.
+fn computer(state: &Path) -> Result<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let host = format!("test{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    plug_in(&host, state)?;
+    Ok(host)
+}
+
+fn plug_in(host: &str, state: &Path) -> Result<Arc<Connection>> {
+    let (input, out) = stdio::answer(state, host)?;
+    let mut input = BufReader::new(input);
+    greet(&mut input)?;
+    let connection = Connection::over(host, input, Box::new(out), None)?;
+    let ready = State::Ready(connection.clone());
+    HOSTS.lock().unwrap().insert(host.into(), ready);
+    Ok(connection)
+}
+
+/// Follows a comparison until this goes away.
+struct Following {
+    events: mpsc::Receiver<Event>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<Result<()>>>,
+}
+
+impl Following {
+    fn new(root: PathBuf, compare: Compare) -> Self {
+        let (send, events) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let location = Location::local(root, Some(compare));
+        let thread = thread::spawn(move || {
+            let mut hear = |event| {
+                let _ = send.send(event);
+            };
+            follow(&location, None, &mut hear, &|| {
+                stopped.load(Ordering::Relaxed)
+            })
+        });
+        Self {
+            events,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn until<T>(&self, find: impl Fn(Event) -> Option<T>) -> T {
+        loop {
+            let event = self.events.recv_timeout(Duration::from_secs(20)).unwrap();
+            if let Some(found) = find(event) {
+                return found;
+            }
+        }
+    }
+
+    fn snapshot(&self) -> (Arc<Snapshot>, Changes) {
+        self.until(|event| match event {
+            Event::Snapshot {
+                snapshot, changes, ..
+            } => Some((snapshot, changes)),
+            _ => None,
+        })
+    }
+
+    fn end(mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap()
+    }
+}
+
+fn contents(source: Source) -> Result<Vec<u8>> {
+    let mut out = vec![];
+    source.write(&mut out, || false)?;
+    Ok(out)
+}
+
+fn received(connection: &Connection) -> u64 {
+    connection.received.swap(0, Ordering::Relaxed)
+}
+
+#[test]
+fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
+    let (dir, state) = (init(), tempfile::tempdir()?);
+    let there = crate::open::canonical(dir.path())?;
+    fs::create_dir(there.join("src"))?;
+    fs::write(
+        there.join("src/old.rs"),
+        "fn a() {}\nfn b() {}\nfn c() {}\n",
+    )?;
+    fs::write(there.join("src/same.rs"), "fn same() {}\n")?;
+    commit(&there);
+    run(&there, &["mv", "src/old.rs", "src/new.rs"]);
+    fs::write(
+        there.join("src/new.rs"),
+        "fn a() {}\nfn b() {}\nfn d() {}\n",
+    )?;
+    thread::sleep(Duration::from_millis(100));
+
+    let host = computer(state.path())?;
+    let connection = ready(&host).unwrap();
+    let root = connection.here_path(&there);
+    let following = Following::new(root.clone(), Local::All.comparison());
+    let (s, _) = following.snapshot();
+    assert_eq!(s.root, root);
+    assert_eq!(s.changes["src/new.rs"].old.as_deref(), Some("src/old.rs"));
+    assert!(s.path_key("src/same.rs", false).is_some());
+
+    // Both names of a rename, and a file that isn't there.
+    let files = Files::Comparison(s.clone());
+    let read = |path: &str, base| Source::version(&s, base, path, || false).and_then(contents);
+    assert!(read("src/old.rs", true)?.ends_with(b"fn c() {}\n"));
+    assert!(read("src/new.rs", false)?.ends_with(b"fn d() {}\n"));
+    let missing = read("src/none.rs", false).unwrap_err();
+    assert!(missing.root_cause().is::<Gone>());
+    // Neither version is sent again.
+    received(&connection);
+    let sides = sources(&files, "src/new.rs", [true, true], false, NEVER)?;
+    assert!(sides.iter().all(Option::is_some));
+    assert_eq!(received(&connection), 0);
+
+    // A write arrives as one to that file, and nothing else is read again.
+    fs::write(there.join("src/new.rs"), "fn e() {}\n")?;
+    let (next, changes) = following.until(|event| match event {
+        Event::Snapshot {
+            snapshot, changes, ..
+        } => Some((snapshot, changes)),
+        _ => None,
+    });
+    assert!(changes.affects(&s, &next, "src/new.rs"));
+    assert!(!changes.affects(&s, &next, "src/same.rs"));
+    let now = Source::version(&next, false, "src/new.rs", || false)?;
+    assert_eq!(contents(now)?, b"fn e() {}\n");
+
+    // Marks are kept there.
+    mark(&next, vec!["src/new.rs".into()], true, None, NEVER)?;
+    let marked = |event| match event {
+        Event::Reviewed(active, _) => (!active.is_empty()).then_some(active),
+        _ => None,
+    };
+    assert!(following.until(marked).contains("src/new.rs"));
+    assert_eq!(fs::read_dir(state.path().join("marks"))?.count(), 1);
+    assert!(following.end().is_err());
+    Ok(())
+}
+
+#[test]
+fn a_large_file_waits_for_the_reader() -> Result<()> {
+    let (dir, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let there = crate::open::canonical(dir.path())?;
+    let mut noise = 7u64;
+    let mut next = || {
+        noise = noise
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (noise >> 33) as u8
+    };
+    let film: Vec<u8> = (0..3_000_000).map(|_| next()).collect();
+    fs::write(there.join("film.mp4"), &film)?;
+    fs::write(there.join("small.png"), &film[..1000])?;
+    let host = computer(state.path())?;
+    let connection = ready(&host).unwrap();
+    let root = connection.here_path(&there);
+    let files = Files::Folder(root.clone());
+    let open = |path: &str, download, cancel: Cancel| -> Result<Vec<u8>> {
+        let [_, source] = sources(&files, path, [false, true], download, cancel)?;
+        contents(source.unwrap())
+    };
+    assert_eq!(open("small.png", false, NEVER)?, film[..1000]);
+    received(&connection);
+    // Whatever opens it, only its size arrives.
+    for _ in 0..2 {
+        let withheld = open("film.mp4", false, NEVER).unwrap_err();
+        let sizes = withheld.downcast_ref::<Withheld>().unwrap().sizes;
+        assert_eq!(sizes, [None, Some(3_000_000)]);
+    }
+    assert!(Source::follow(&root, "film.mp4").is_err());
+    let request = Request::new(files.clone(), "film.mp4".into(), Mode::Current);
+    ahead(&request, NEVER)?;
+    assert!(received(&connection) < 1000);
+
+    // An interrupted download goes on where it stopped.
+    let part = || connection.received() > 1_000_000;
+    assert!(open("film.mp4", true, &part).is_err());
+    let before = received(&connection);
+    assert!(open("film.mp4", true, NEVER)? == film);
+    let rest = received(&connection);
+    assert!(
+        before > 1_000_000 && before + rest < 4_000_000,
+        "{before} + {rest}"
+    );
+    // It is here now, until it changes over there.
+    assert!(open("film.mp4", false, NEVER)? == film);
+    assert!(received(&connection) < 1000);
+    fs::write(there.join("film.mp4"), &film[1..])?;
+    let changed = open("film.mp4", false, NEVER).unwrap_err();
+    assert!(changed.is::<Withheld>());
+    Ok(())
+}
+
+#[test]
+fn questions_are_answered_with_paths_over_there() -> Result<()> {
+    let (dir, state) = (tercet_repo::fixtures::sample(), tempfile::tempdir()?);
+    let there = crate::open::canonical(dir.path())?;
+    let host = computer(state.path())?;
+    let connection = ready(&host).unwrap();
+    let root = connection.here_path(&there);
+    let text = root.to_string_lossy().into_owned();
+    let (location, _) = crate::open::Name::from(root.clone()).open()?;
+    assert_eq!(location.root(), Some(&*root));
+    assert_eq!(location.host(), Some(&*host));
+    let name = PathBuf::from(format!("{text}/src/lib.rs:2"));
+    let (file, position) = crate::open::Name::from(name).open()?;
+    assert_eq!(file.single_file(), Some(&*root.join("src/lib.rs")));
+    assert_eq!(position.unwrap().line, Some(1));
+    let around = crate::open::around(&root.join("src/lib.rs"), None, 0)?;
+    assert_eq!(around.1.unwrap().path, "src/lib.rs");
+    let named = open(
+        &host,
+        vec![there.to_str().unwrap().into(), "--staged".into()],
+        false,
+        NEVER,
+    )?;
+    assert!(named.chosen && named.location.comparison() == Some(&Local::Staged.comparison()));
+    let names = list(&root.join("src"), NEVER)?;
+    assert!(
+        names
+            .iter()
+            .any(|item| item.name == "lib.rs" && !item.folder)
+    );
+
+    let files = Files::Folder(root.clone());
+    let disk = DiskPaths::default();
+    let mut first: Vec<Hit> = vec![];
+    let around = search(
+        &files,
+        "beta",
+        false,
+        &Options::default(),
+        &disk,
+        |_| {},
+        |hits| first = hits,
+        NEVER,
+    )?;
+    assert_eq!((first.len(), around.len()), (2, 2));
+    assert_eq!(first[1].line, Some(1));
+    assert_eq!(around[1].within, "main");
+    names_of(&files, "lib", &disk)?;
+    let candidates = crate::links::at("in lib.rs:2 and", 5, true).unwrap();
+    let folders = vec![root.join("src")];
+    let origin = crate::links::Origin {
+        files: files.clone(),
+        folders,
+    };
+    let link = candidates.resolve(&origin, || false).unwrap();
+    assert!(matches!(link.target, crate::links::Target::File(hit) if hit.path == "src/lib.rs"));
+
+    // A list of what is on that disk, which says when it changes.
+    let folds = crate::tree::Expansion::default();
+    let (found, mut watch) = tree(&root, "", &folds, NEVER)?;
+    assert!(
+        found
+            .items
+            .iter()
+            .any(|item| item.path == "src" && item.folder)
+    );
+    let mut ignored = false;
+    fs::write(there.join("fresh"), "")?;
+    let started = std::time::Instant::now();
+    loop {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        match watch.next()? {
+            Some(News::Ignored(paths)) => ignored = paths == ["ignored"],
+            Some(News::Changed(changes)) => {
+                assert!(changes.structural() && changes.touches(&root.join("fresh")));
+                break;
+            }
+            None => thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    assert!(ignored);
+
+    let mut trees = None;
+    let mut summaries = vec![];
+    worktrees(
+        &root,
+        |list| trees = Some(list.trees),
+        |root, _| summaries.push(root),
+        NEVER,
+    )?;
+    assert_eq!(trees.unwrap()[0].root, root);
+    assert_eq!(summaries, std::slice::from_ref(&root));
+    let names = projects([root.clone()].into(), NEVER);
+    assert_eq!(names[&root].branch, "feature");
+    Ok(())
+}
+
+fn names_of(files: &Files, query: &str, disk: &DiskPaths) -> Result<()> {
+    let mut hits = vec![];
+    names(
+        files,
+        query,
+        false,
+        &[],
+        disk,
+        |_| {},
+        |found| hits = found,
+        NEVER,
+    )?;
+    assert_eq!(hits[0].path, "src/lib.rs");
+    assert!(hits.len() <= NAMES);
+    Ok(())
+}
+
+#[test]
+fn a_lost_connection_ends_what_waits_and_keeps_what_was_read() -> Result<()> {
+    let (dir, state) = (init(), tempfile::tempdir()?);
+    let there = crate::open::canonical(dir.path())?;
+    let text = "a line that takes some room\n".repeat(2000);
+    fs::write(there.join("file"), &text)?;
+    commit(&there);
+    fs::write(there.join("file"), format!("{text}more\n"))?;
+    let host = computer(state.path())?;
+    let first = ready(&host).unwrap();
+    let root = first.here_path(&there);
+    let following = Following::new(root.clone(), Local::All.comparison());
+    let (s, _) = following.snapshot();
+    contents(Source::version(&s, false, "file", || false)?)?;
+    first.end();
+    assert!(ready(&host).is_none());
+    let ended = following.thread.map(|thread| thread.join().unwrap());
+    let error = ended.unwrap().unwrap_err().to_string();
+    assert!(error.contains("Lost the connection"), "{error}");
+    // What was read is still here.
+    let read = contents(Source::version(&s, false, "file", || false)?)?;
+    assert_eq!(read.len(), text.len() + 5);
+    // One attempt to connect again, and then nothing waits for another.
+    for _ in 0..2 {
+        assert!(Source::follow(&root, "file").is_err());
+        assert!(matches!(HOSTS.lock().unwrap()[&host], State::Failed(_)));
+    }
+    retry(&host);
+    assert!(!HOSTS.lock().unwrap().contains_key(&host));
+
+    let second = plug_in(&host, state.path())?;
+    let following = Following::new(root, Local::All.comparison());
+    let (s, _) = following.snapshot();
+    following.until(|event| matches!(event, Event::Done(_)).then_some(()));
+    received(&second);
+    let again = contents(Source::version(&s, false, "file", || false)?)?;
+    assert_eq!(again.len(), text.len() + 5);
+    assert!(received(&second) < 200);
+    Ok(())
+}
+
+#[test]
+fn a_refusal_names_the_reason() {
+    let because = |code, said| refused("me@pc:22", Some(code), said);
+    assert_eq!(
+        because(127, "sh: line 1: exec: tercet: not found\n"),
+        "Tercet isn’t installed on pc. It has to be there as well"
+    );
+    assert!(because(1, "Unknown option --stdio\n").contains("too old"));
+    assert_eq!(
+        because(255, "Warning: x\nme@pc: Permission denied (publickey).\n\n"),
+        "Could not connect to pc · me@pc: Permission denied (publickey)."
+    );
+}

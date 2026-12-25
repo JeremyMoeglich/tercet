@@ -2,7 +2,7 @@
 //! different from the one before.
 use super::{
     Answer, Caller, Open,
-    messages::{Compared, Say, Scan},
+    messages::{Compared, LISTED, NAMED, Say, Scan},
 };
 use crate::{
     app::Places,
@@ -14,12 +14,13 @@ use crate::{
     marks::Marks,
     overlap::Findings,
     repeats::Repeats,
+    tree::{Expansion, Filter},
     watch::{Changes, MAX_DIRS, Observer},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    path::PathBuf,
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, SystemTime},
@@ -29,7 +30,9 @@ use std::{
 const KEPT: usize = 3;
 // Reading a file again costs little if it is the same. Naming each of a
 // thousand doesn't.
-const NAMED: usize = 256;
+const TOUCHED: usize = 256;
+// How many moved lines are worth sending where they come from.
+const MOVED: usize = 10_000;
 
 pub struct Follow {
     location: Location,
@@ -49,7 +52,7 @@ struct State {
 pub struct Scanned {
     number: u64,
     pub snapshot: Arc<Snapshot>,
-    pub findings: Option<Arc<Findings>>,
+    findings: Option<Arc<Findings>>,
 }
 
 /// The review marks, which only the owner of a place writes.
@@ -281,7 +284,13 @@ impl Follow {
         };
         let scan = last.number;
         let found = found.map(|found| {
+            let mut left = MOVED;
+            let overlaps = found.overlaps.iter().filter_map(|(path, overlap)| {
+                left = left.checked_sub(overlap.lines())?;
+                Some((path.clone(), overlap.as_ref().clone()))
+            });
             let compared = Compared {
+                overlaps: overlaps.collect(),
                 stats: found.stats.iter().map(|(p, c)| (p.clone(), *c)).collect(),
                 remaining: found
                     .remaining
@@ -309,7 +318,9 @@ impl Follow {
         stopped: &(impl Fn() -> bool + Sync),
     ) -> Result<()> {
         let mut state = self.state();
-        let seen = state.scan(scan)?.snapshot.clone();
+        let seen = state.scan(scan)?.clone();
+        ensure!(seen.number == scan, "The files have changed since");
+        let seen = seen.snapshot;
         let last = state.scans.back().context("Nothing to mark yet")?.clone();
         let s = last.snapshot;
         paths.retain(|p| seen.changes.get(p) == s.changes.get(p));
@@ -334,7 +345,9 @@ impl Follow {
 
 impl State {
     fn scan(&self, number: u64) -> Result<&Scanned> {
-        let scan = self.scans.iter().find(|scan| scan.number == number);
+        // An older one is about to be replaced on screen. Whoever still reads it
+        // gets the closest.
+        let scan = self.scans.iter().find(|scan| scan.number >= number);
         scan.context("The files have changed since")
     }
 }
@@ -373,27 +386,29 @@ fn describe(
         commit: s.commit.clone(),
         project: s.remote.as_ref().map(|remote| remote.project.clone()),
         partial: s.partial.clone(),
-        files: (s.files.len(), old.is_none_or(|old| old.files != s.files)),
+        files: s.files.len(),
+        names: (s.files.len() <= NAMED && old.is_none_or(|old| old.files != s.files))
+            .then(|| s.files.clone()),
         changes: different,
         statuses: s.statuses.clone(),
         deferred: s.deferred,
         bulk: s.bulk,
         exact: s.exact,
         since,
-        touched: touched(changes),
+        touched: touched(changes).map(|paths| paths.into_keys().collect()),
     }
 }
 
 // Git's own files say nothing that the scan doesn't.
-fn touched(changes: &Changes) -> Option<BTreeSet<String>> {
+fn touched(changes: &Changes) -> Option<BTreeMap<String, bool>> {
     let Changes::Paths(paths) = changes else {
         return None;
     };
-    let paths = paths.keys();
-    let paths = paths.filter(|path| !path.components().any(|part| part.as_os_str() == ".git"));
-    let paths = paths.map(|path| Some(crate::files::display(path)?.into_owned()));
-    let paths: BTreeSet<_> = paths.collect::<Option<_>>()?;
-    (paths.len() <= NAMED).then_some(paths)
+    let git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
+    let paths = paths.iter().filter(|(path, _)| !git(path));
+    let paths = paths.map(|(path, moved)| Some((crate::files::display(path)?.into(), *moved)));
+    let paths: BTreeMap<_, _> = paths.collect::<Option<_>>()?;
+    (paths.len() <= TOUCHED).then_some(paths)
 }
 
 pub fn observe(call: &Caller, root: PathBuf, folders: BTreeSet<String>) -> Result<Answer> {
@@ -402,14 +417,48 @@ pub fn observe(call: &Caller, root: PathBuf, folders: BTreeSet<String>) -> Resul
     let folders = folders.iter().take(MAX_DIRS);
     let folders = folders.map(|folder| root.join(crate::files::relative(folder)));
     observer.follow(folders.collect(), start)?;
-    call.say(Say::Changed(Some(BTreeSet::new())));
+    call.say(Say::Changed(Some(BTreeMap::new())));
+    Ok(watch(call, &root, observer))
+}
+
+fn watch(call: &Caller, root: &Path, mut observer: Observer) -> Answer {
     while !call.stopped() {
         if let Some(changes) = observer.due() {
             let paths = touched(&changes);
-            call.server.language.changed(root.clone(), changes);
+            call.server.language.changed(root.to_owned(), changes);
             call.say(Say::Changed(paths));
         }
         thread::sleep(Duration::from_millis(120));
     }
-    Ok(Say::Done.into())
+    Say::Done.into()
+}
+
+pub fn tree(call: &Caller, root: PathBuf, query: String, folds: Expansion) -> Result<Answer> {
+    let start = SystemTime::now();
+    let stopped = || call.stopped();
+    let mut folders = HashSet::new();
+    let filter = Filter {
+        query,
+        ..Default::default()
+    };
+    let found = filter.read(&root, &folds, LISTED, stopped, |folder| {
+        if folders.len() < MAX_DIRS {
+            folders.insert(folder.to_owned());
+        }
+    });
+    let paths: Vec<_> = found.items.iter().map(|item| item.path.clone()).collect();
+    call.say(Say::Tree(found));
+    // A repository inside this one has rules of its own. Those files are only
+    // not set apart here.
+    let names = paths.iter().map(|path| crate::files::relative(path));
+    if let Ok(ignored) = crate::git::ignored(&root, names, stopped) {
+        let known = |path: &String| {
+            let path = crate::files::relative(path);
+            ignored.contains(path.as_os_str().as_encoded_bytes())
+        };
+        call.say(Say::Ignored(paths.into_iter().filter(known).collect()));
+    }
+    let mut observer = Observer::new()?;
+    observer.follow(folders, start)?;
+    Ok(watch(call, &root, observer))
 }

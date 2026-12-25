@@ -2,7 +2,7 @@
 //! window to decode. Of a large one only the parts that are asked for do.
 use super::{
     Answer, Caller, Open,
-    messages::{File, Item, Lines, Named, Say},
+    messages::{File, Item, Lines, Named, PART, Say, WHOLE},
 };
 use crate::{
     app::save,
@@ -10,15 +10,15 @@ use crate::{
     files::{self, Files},
     find,
     format::FileInfo,
-    git,
     pages::{
-        self, Book, HEX_BYTES, SMALL_FILE, Source, Versions,
+        self, Book, HEX_BYTES, Input, SMALL_FILE, Source, Versions,
         archive::{self, Directory},
         utf16_units,
     },
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     io::{Read, Write},
     ops::Range,
     path::Path,
@@ -40,82 +40,83 @@ fn source(call: &Caller, file: Named) -> Result<(Request, Source, String)> {
     Ok((request(), source, name))
 }
 
-fn part(count: usize) -> usize {
-    count.min(SMALL_FILE as usize)
+// Tells whether a file is another one without reading all of it. Whatever Git
+// has under a commit stays the same.
+fn stamp(file: &Named, source: &Source) -> u64 {
+    let mut hash = DefaultHasher::new();
+    source.size.hash(&mut hash);
+    match &source.input {
+        Input::File(file, _) => {
+            let meta = file.metadata().ok();
+            meta.and_then(|meta| meta.modified().ok()).hash(&mut hash);
+        }
+        _ => (file.base, &file.path, &file.members).hash(&mut hash),
+    }
+    source.prefix.hash(&mut hash);
+    hash.finish()
 }
 
-pub fn read(call: &Caller, file: Named, limit: usize, known: Option<u64>) -> Result<Answer> {
-    let (scope, path) = (file.scope.clone(), file.path.clone());
-    let (request, mut source, name) = match source(call, file) {
-        Err(_) if call.server.files(&scope)?.missing(&path) => return Ok(Say::Missing.into()),
+pub fn read(call: &Caller, named: Named, limit: usize, known: Option<u64>) -> Result<Answer> {
+    let (request, mut source, name) = match source(call, named.clone()) {
+        Err(_) if missing(call, &named)? => return Ok(Say::Missing.into()),
         read => read?,
     };
-    let limit = part(limit);
-    source.buffer_up_to(limit as u64)?;
-    let whole = source.prefix.len() <= limit;
+    let limit = limit.min(WHOLE);
+    let packed = matches!(source.input, Input::Expanded(_));
+    let stamp = stamp(&named, &source);
+    let small = packed || source.size <= limit as u64;
+    if small {
+        source.buffer_up_to(limit as u64)?;
+    }
+    let whole = small && source.prefix.len() <= limit;
     let single_line = || {
         let end = source.prefix.iter().position(|&b| b == b'\n');
         whole && end.is_none() && !source.prefix.is_empty()
     };
     let link = Some(&request).filter(|r| r.members.is_empty());
     let link = link.and_then(|request| document::link(request, single_line));
-    let writable = link.is_none() && request.members.is_empty() && source.replaceable();
-    if !whole {
-        let (book, size, body) = open(call, source, limit)?;
-        call.keep(Open::Bytes(book));
-        let file = File {
-            name,
-            size,
-            version: None,
-            same: false,
-            writable,
-            link,
-        };
-        call.tell(Say::File(file), &body);
-        return Ok(Answer::Open);
-    }
+    let writable = whole && link.is_none() && request.members.is_empty() && source.replaceable();
     let body = std::mem::take(&mut source.prefix);
-    let version = files::raw_version(&body);
+    let version = match whole {
+        true => files::raw_version(&body),
+        false => stamp,
+    };
     let same = known == Some(version);
     let file = File {
         name,
-        size: Some(body.len() as u64),
-        version: Some(version),
+        size: (whole || !packed).then_some(source.size),
+        version,
+        whole,
         same,
         writable,
         link,
+        pointer: source.link,
     };
-    let body = if same { vec![] } else { body };
+    let body = if whole && !same { body } else { vec![] };
     Ok(Answer::with(Say::File(file), body))
 }
 
-/// Something that isn't a file of its own there.
-pub fn send(call: &Caller, mut source: Source, name: String, limit: usize) -> Result<Answer> {
-    let limit = part(limit);
-    let whole = source.size <= limit as u64;
-    let mut file = File {
+fn missing(call: &Caller, file: &Named) -> Result<bool> {
+    Ok(call.server.files(&file.scope)?.missing(&file.path))
+}
+
+pub fn download(call: &Caller, named: Named) -> Result<Answer> {
+    let (_, source, name) = source(call, named.clone())?;
+    let packed = matches!(source.input, Input::Expanded(_));
+    let file = File {
         name,
-        size: Some(source.size),
-        version: None,
+        size: (!packed).then_some(source.size),
+        version: stamp(&named, &source),
+        whole: false,
         same: false,
         writable: false,
         link: None,
+        pointer: false,
     };
-    if whole {
-        return Ok(Answer::with(Say::File(file), source.all()?));
-    }
-    let (book, size, body) = open(call, source, limit)?;
-    file.size = size;
-    call.keep(Open::Bytes(book));
-    call.tell(Say::File(file), &body);
+    // Hex shows the bytes as they are stored, in pages of the same length.
+    call.keep(Open::Bytes(book(source, true, 0)?));
+    call.say(Say::File(file));
     Ok(Answer::Open)
-}
-
-// Hex shows the bytes as they are stored, in pages of the same length.
-fn open(call: &Caller, source: Source, limit: usize) -> Result<(Arc<Book>, Option<u64>, Vec<u8>)> {
-    let book = book(source, true, 0)?;
-    let body = bytes(&book, 0, limit, &|| call.stopped())?;
-    Ok((book.clone(), size(&book), body))
 }
 
 fn book(source: Source, hex: bool, encoding: usize) -> Result<Arc<Book>> {
@@ -130,7 +131,7 @@ pub fn size(book: &Book) -> Option<u64> {
 
 pub fn bytes(book: &Book, from: u64, count: usize, stopped: &impl Fn() -> bool) -> Result<Vec<u8>> {
     let skip = (from % HEX_BYTES as u64) as usize;
-    let end = skip + part(count);
+    let end = skip + count.min(PART);
     let mut page = (from / HEX_BYTES as u64) as usize;
     let mut buf = vec![];
     while buf.len() < end && book.available_page(page, stopped)? == page {
@@ -183,7 +184,7 @@ pub fn lines(
             if at < from {
                 continue;
             }
-            if at.0 >= end || body.len() >= SMALL_FILE as usize {
+            if at.0 >= end || body.len() >= PART {
                 next = Some(at);
                 break 'pages;
             }
@@ -310,72 +311,21 @@ pub fn edits(files: &Files, path: &str, stopped: &impl Fn() -> bool) -> Result<V
     pages::edits([read(true)?, read(false)?], stopped)
 }
 
-pub fn list(
-    files: &Files,
-    folder: &str,
-    deep: bool,
-    stopped: &impl Fn() -> bool,
-) -> Result<Vec<Item>> {
-    match files {
-        Files::Comparison(s) => Ok(listed(&s.files, folder, deep)),
-        Files::Folder(root) => {
-            ensure!(!deep, "Folders on disk are listed one at a time");
-            on_disk(&root.join(files::relative(folder)), stopped)
-        }
-    }
-}
-
-fn listed(files: &[String], folder: &str, deep: bool) -> Vec<Item> {
-    let inside = match folder {
-        "" => String::new(),
-        folder => format!("{folder}/"),
-    };
-    let item = |name: &str, folder| Item {
-        name: name.into(),
-        folder,
-        link: None,
-        ignored: false,
-    };
-    let mut items: Vec<Item> = vec![];
-    let start = files.partition_point(|p| *p < inside);
-    for path in files[start..].iter().map_while(|p| p.strip_prefix(&inside)) {
-        match path.split_once('/').filter(|_| !deep) {
-            // Everything in one folder follows each other.
-            Some((name, _)) if items.last().is_some_and(|i| i.folder && i.name == name) => {}
-            Some((name, _)) => items.push(item(name, true)),
-            None => items.push(item(path, false)),
-        }
-    }
-    items
-}
-
-fn on_disk(dir: &Path, stopped: &impl Fn() -> bool) -> Result<Vec<Item>> {
+// Folders first. A name that isn't Unicode can't be typed either.
+pub fn list(dir: &Path, stopped: &impl Fn() -> bool) -> Result<Vec<Item>> {
     let mut items = vec![];
-    for entry in dir.read_dir()? {
+    for entry in crate::open::expand(dir, Path::new("")).read_dir()? {
         ensure!(!stopped(), "Cancelled");
         let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = files::display(Path::new(&name)) else {
-            continue;
+        let folder = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+            kind => kind.is_ok_and(|kind| kind.is_dir()),
         };
-        let kind = entry.file_type()?;
-        let link = kind.is_symlink().then(|| entry.path().read_link().ok());
-        items.push(Item {
-            name: name.into_owned(),
-            folder: kind.is_dir() || link.is_some() && entry.path().is_dir(),
-            link: link.flatten().map(|to| to.to_string_lossy().into_owned()),
-            ignored: false,
-        });
-    }
-    items.sort_by(|a, b| a.name.cmp(&b.name));
-    // Outside a repository nothing is.
-    let names = items.iter().map(|item| files::relative(&item.name));
-    if let Ok(ignored) = git::ignored(dir, names, stopped) {
-        for item in &mut items {
-            let name = files::relative(&item.name);
-            item.ignored = ignored.contains(name.as_os_str().as_encoded_bytes());
+        if let Ok(name) = entry.file_name().into_string() {
+            items.push(Item { name, folder });
         }
     }
+    items.sort_by_cached_key(|i| (!i.folder, i.name.to_lowercase(), i.name.clone()));
     Ok(items)
 }
 

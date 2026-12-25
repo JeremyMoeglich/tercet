@@ -75,17 +75,28 @@ elsewhere. Anything else saved for a place should follow the same rule. Recent
 places and preferences belong to every window. They are merged under a lock,
 and a window writes only what it changed.
 
-## Answering another computer
+## Working on another computer
 
-`tercet --stdio` opens no window. A Tercet on another computer is meant to run it
-over SSH and write requests to it, which no window does yet.
-[Messages](../src/stdio/messages.rs) lists all of them. The
+A place on another computer is a [path](../repo/src/host.rs) like
+`ssh://host/home/me/shop` wherever a path here would be. No file here has such a
+name. A function that isn't prepared for one finds nothing, never the wrong
+file. Whatever reads files or runs Git asks `host::away` first and leaves the
+work to its counterpart in [ssh](../src/ssh.rs). Above that, the window hardly
+knows the difference.
+
+Over SSH runs `tercet --stdio`, which opens no window.
+[Messages](../src/stdio/messages.rs) lists all it can be asked. The
 [server](../src/stdio.rs) answers with the functions that the jobs of a window
 call, so that nothing is searched, compared or saved in a second way.
 
 - **Only what the reader gets to see is sent.** A list answers with its first
-  rows and stays open for the others, and so does a large file. Tests limit what
-  a search and a refresh may cost.
+  rows and stays open for the others. Tests limit what a search and a refresh
+  may cost.
+- **Nothing large is sent before the reader asks.** The server refuses it as
+  well, whatever the window wants. Something new that reads files, or reads them
+  ahead, goes through the [same limit](../src/ssh/files.rs).
+- **Never wait for it while drawing.** An answer takes a round trip, or doesn't
+  come. That is why typing doesn't work there yet, since every key is saved.
 - **Everything goes through one compressed stream**, which remembers the last
   16 MB. Sending something again is as cheap as working out what changed in it.
 - **A request ends with exactly one last answer**, also when it is cancelled.

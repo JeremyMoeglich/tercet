@@ -194,6 +194,30 @@ impl Location {
             _ => None,
         }
     }
+    /// The other computer that has the files.
+    pub fn host(&self) -> Option<&str> {
+        let root = self.root()?;
+        crate::host::split(root).map(|(host, _)| host)
+    }
+
+    /// The same with other paths, such as those of another computer.
+    pub fn with_paths(&self, path: impl Fn(&Path) -> PathBuf) -> Self {
+        let mut location = self.clone();
+        match &mut location {
+            Self::Local { root, .. } | Self::Checkout { root, .. } => *root = path(root),
+            Self::File { file } => *file = path(file),
+            Self::Pair(pair) => {
+                for side in [&mut pair.before, &mut pair.after] {
+                    if side != Path::new(crate::pair::ABSENT) {
+                        *side = path(side);
+                    }
+                }
+            }
+            Self::Remote { .. } => {}
+        }
+        location
+    }
+
     // The newer one of two files. Neither has a list beside it.
     pub fn single_file(&self) -> Option<&Path> {
         match self {
@@ -212,6 +236,8 @@ impl Location {
     }
     pub fn exists(&self) -> bool {
         match self {
+            // Only a connection can tell.
+            _ if self.host().is_some() => true,
             Self::File { file } => file.is_file(),
             Self::Pair(pair) => pair.missing().is_none(),
             Self::Local {
@@ -240,6 +266,13 @@ impl Location {
                 .is_some_and(|remote| matches!(remote.target, Target::Branch(_)))
     }
     pub fn name(&self) -> Cow<'_, str> {
+        if let Some(host) = self.host() {
+            let local = self.with_paths(|path| match crate::host::split(path) {
+                Some((_, there)) => there.into(),
+                None => path.to_owned(),
+            });
+            return format!("{} · {}", local.name(), crate::host::name(host)).into();
+        }
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => root
                 .file_name()

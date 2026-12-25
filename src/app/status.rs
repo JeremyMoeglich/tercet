@@ -91,6 +91,14 @@ impl App {
                 main.as_ref()
                     .map_or(Action::Open(Dialog::Places), |_| Action::MainWorktree),
             ),
+            Issue::Connection => {
+                let host = crate::host::name(r.location.host().unwrap_or_default());
+                (
+                    format!("Not connected to {host}").into(),
+                    "Connect",
+                    Action::Refresh,
+                )
+            }
             Issue::Folder => (
                 "Some files could not be listed".into(),
                 "Refresh",

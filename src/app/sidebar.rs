@@ -968,7 +968,8 @@ impl Session {
         ch: Option<&crate::git::Change>,
         reviewed: Option<bool>,
     ) -> Option<Action> {
-        let local = !self.snapshot();
+        let away = self.location.host().is_some();
+        let local = !self.snapshot() && !away;
         let root = self.folder(&row.path, false).filter(|_| local);
         let mut selected = None;
         ui.set_min_width(180.);
@@ -989,7 +990,8 @@ impl Session {
         }
         if row.folder {
             let relative = crate::files::relative(&row.path);
-            if root.is_some_and(|root| root.join(relative).is_dir()) {
+            let shown = away && !self.snapshot();
+            if shown || root.is_some_and(|root| root.join(relative).is_dir()) {
                 action(ui, "Open this folder separately", Action::OpenFolder);
             }
             // Neither goes through links.

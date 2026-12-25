@@ -187,6 +187,10 @@ impl App {
         }
         .on_hover_ui(|ui| {
             ui.label(location.address().as_ref());
+            if let Some(connection) = location.host().and_then(crate::ssh::ready) {
+                let received = crate::theme::size_label(connection.received());
+                ui.label(format!("{received} received so far"));
+            }
             ui.label(hint(ui, "Open another place", keys::PLACES));
         });
         self.place_button = project.rect;

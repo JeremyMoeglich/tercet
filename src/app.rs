@@ -344,6 +344,9 @@ impl App {
     }
     fn refresh(&mut self) {
         self.notice = None;
+        if let Some(host) = self.session.location.host() {
+            crate::ssh::retry(host);
+        }
         if self.session.disk() {
             self.sources_changed(crate::watch::Changes::All);
         }

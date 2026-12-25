@@ -2,7 +2,7 @@
 //! which place to open and what to show in it.
 use crate::{
     claim::Request,
-    git,
+    git, host,
     location::Location,
     open::{self, Name},
     overlap, remote, tree,
@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::OsString,
+    io::IsTerminal,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -19,12 +20,14 @@ tercet [DIRECTORY] [VIEW] [--inspect]
 tercet FILE[:LINE[:COLUMN]] [VIEW]
 tercet BEFORE AFTER [--inspect]
 tercet URL [--instance-path /gitlab] [--inspect]
+tercet ssh://[USER@]COMPUTER[:PORT]/PATH [VIEW]
 
 Open a project, a single file or a hosted review. A directory remembers its
 last comparison. Choose a view to override it, or to see a file in it. A window
 that already has the same thing open comes to the front, or gives it up if it
 is on another display. Two files or two folders are compared with each other,
-inside or outside Git.
+inside or outside Git. Files on another computer stay there. Tercet has to be
+installed on it as well.
 
   --folder          Browse this directory, even inside a Git worktree
   --snapshot REF    Browse the files at a branch, tag or commit
@@ -80,6 +83,9 @@ pub fn prints(args: &[OsString]) -> bool {
 
 /// Nothing is left to open after printing help or a summary.
 pub fn parse(args: Vec<OsString>) -> Result<Option<Opening>> {
+    if let Some(opening) = elsewhere(&args)? {
+        return Ok(Some(opening));
+    }
     let mut o = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -131,6 +137,41 @@ pub fn parse(args: Vec<OsString>) -> Result<Option<Opening>> {
         "--instance-path requires a remote URL"
     );
     o.on_disk()
+}
+
+// Whatever names something on another computer is for the Tercet there to read.
+fn elsewhere(args: &[OsString]) -> Result<Option<Opening>> {
+    if !args.iter().any(|arg| host::away(Path::new(arg))) {
+        return Ok(None);
+    }
+    let mut host = None;
+    let mut there = vec![];
+    for arg in args {
+        let text = arg.to_str();
+        let Some((name, path)) = host::split(Path::new(arg)) else {
+            there.push(text.context("Expected Unicode text")?.to_owned());
+            continue;
+        };
+        ensure!(
+            *host.get_or_insert(name) == name,
+            "Both have to be on the same computer"
+        );
+        // Without a path, start where a login does.
+        there.push(if path == "/" { "~".into() } else { path });
+    }
+    let host = host.context("Expected a computer, as in ssh://host/path")?;
+    ensure!(!prints(args), "This only works on files here");
+    let terminal = std::io::stdin().is_terminal();
+    if terminal {
+        eprintln!("Connecting to {}…", host::name(host));
+    }
+    let named = crate::ssh::open(host, there, terminal, &|| false)?;
+    let mut opening = Opening::new(named.location.clone());
+    opening.request.view = named.chosen.then_some(named.location);
+    opening.request.file = named.file;
+    opening.request.source = named.source;
+    opening.project = named.project;
+    Ok(Some(opening))
 }
 
 impl Opening {

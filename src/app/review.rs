@@ -231,6 +231,7 @@ impl App {
         self.read_marks();
         let r = &mut self.session;
         let Some(s) = &r.s else { return };
+        let away = r.location.host().is_some();
         let mut read = None;
         if let Some(Document::Text(t)) = &r.doc
             && let Some(hit) = &r.current
@@ -241,7 +242,12 @@ impl App {
             }
             read = t.version.map(|v| (hit.path.as_str(), v));
         }
-        if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
+        if away {
+            let paths = files.iter().map(|path| path.to_string()).collect();
+            let read = read.map(|(path, version)| (path.to_owned(), version));
+            self.jobs.mark(s.clone(), paths, on, read);
+            r.marks.expect(files, on);
+        } else if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
             self.jobs.check_marks(s.clone(), check);
         }
         self.marks_changed();
@@ -261,6 +267,10 @@ impl App {
     // Only while this window owns the place.
     pub(super) fn read_marks(&mut self) {
         let r = &mut self.session;
+        // Another computer keeps its own.
+        if r.location.host().is_some() {
+            return;
+        }
         if let Err(e) = r.marks.read(&crate::marks::dir(), &r.location) {
             self.warn(format!("Review marks won’t be saved · {e}"));
         }
@@ -315,6 +325,20 @@ impl App {
             Some(request)
         };
         [false, true].into_iter().filter_map(next).collect()
+    }
+
+    /// The next file on another computer, so that the step to it doesn't wait.
+    pub(super) fn text_ahead(&self) -> Option<Request> {
+        let order = if self.follows_changes() {
+            Next::Change
+        } else {
+            return None;
+        };
+        let (hit, mode) = self.next_file(false, order)?;
+        let format = FileInfo::expect(&hit.path).format;
+        let text = matches!(format, Format::Text | Format::Markdown);
+        let files = self.session.files(hit.disk).filter(|_| text)?;
+        Some(Request::new(files, hit.path, mode))
     }
 
     pub(super) fn follows_changes(&self) -> bool {

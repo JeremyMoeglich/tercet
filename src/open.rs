@@ -2,7 +2,7 @@
 //! line, the picker, a dialog and a drop all come through here.
 use crate::{
     claim::Position,
-    files, git, links,
+    files, git, host, links,
     location::Location,
     pair::{self, Pair},
 };
@@ -16,6 +16,9 @@ use std::{
 pub type Opened = (Location, Option<Position>);
 
 pub fn expand(path: &Path, from: &Path) -> PathBuf {
+    if host::away(path) {
+        return path.to_owned();
+    }
     match (path.strip_prefix("~"), dirs::home_dir()) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ => from.join(path),
@@ -49,6 +52,9 @@ fn unreadable(path: &Path, error: &io::Error) -> anyhow::Error {
 }
 
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    if host::away(path) {
+        return Ok(path.to_owned());
+    }
     #[cfg(windows)]
     return dunce::canonicalize(path);
     #[cfg(not(windows))]
@@ -58,7 +64,9 @@ pub fn canonical(path: &Path) -> io::Result<PathBuf> {
 /// Tells a path from a search. A bare name could be either.
 pub fn is_path(text: &str) -> bool {
     files::unquote(text).is_some_and(|path| {
-        path.is_absolute() || ["~", ".", ".."].iter().any(|start| path.starts_with(start))
+        path.is_absolute()
+            || host::away(&path)
+            || ["~", ".", ".."].iter().any(|start| path.starts_with(start))
     })
 }
 
@@ -99,6 +107,10 @@ impl Name {
     /// A folder is enough to browse files, and Git is only needed for a
     /// comparison. A file opens on its own, whichever folder it is in.
     pub fn open(&self) -> Result<Opened> {
+        if let Some((host, there)) = self.away() {
+            let named = crate::ssh::open(host, vec![there], false, &|| false)?;
+            return Ok((named.location, named.file));
+        }
         let (path, line, column) = self.locate();
         let kind = path.metadata().map_err(|e| unreadable(&path, &e))?;
         if kind.is_dir() {
@@ -115,8 +127,18 @@ impl Name {
         Ok((Location::file(canonical(&path)?), position))
     }
 
+    // The computer that has this and the path there.
+    fn away(&self) -> Option<(&str, String)> {
+        host::split(Path::new(&self.text))
+    }
+
     /// Exactly this folder, even inside a worktree.
     pub fn folder(&self) -> Result<Opened> {
+        if let Some((host, there)) = self.away() {
+            let args = vec!["--folder".into(), there];
+            let named = crate::ssh::open(host, args, false, &|| false)?;
+            return Ok((named.location, named.file));
+        }
         let (path, ..) = self.locate();
         let kind = path.metadata().map_err(|e| unreadable(&path, &e))?;
         if !kind.is_dir() {
@@ -214,6 +236,9 @@ fn directory(path: &Path) -> Result<Location> {
 
 /// The project a single file belongs to, at the same line.
 pub fn around(file: &Path, line: Option<usize>, column: usize) -> Result<Opened> {
+    if host::away(file) {
+        return crate::ssh::around(file, line, column);
+    }
     let folder = file.parent().unwrap_or(file);
     folder.metadata().map_err(|e| unreadable(folder, &e))?;
     let location = project(folder)?;

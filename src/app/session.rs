@@ -62,6 +62,9 @@ pub(super) struct Session {
     // Following a definition or search result need not move the comparison.
     pub route: Route,
     pub doc: Option<Document>,
+    /// The file on another computer that the reader asked for although it is
+    /// large.
+    pub download: Option<String>,
     // Where the file leads if it is a link, known once it has been read.
     pub link: Option<crate::document::Link>,
     pub view: View,
@@ -134,7 +137,9 @@ pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -
 impl Session {
     pub fn new(location: Location) -> Self {
         let all = !location.empty() && (location.folder() || location.snapshot_only());
-        let worktree = location.single_file().and_then(|file| {
+        // Nobody looked yet whether another computer has one.
+        let here = location.host().is_none();
+        let worktree = location.single_file().filter(|_| here).and_then(|file| {
             let mut above = file.ancestors().skip(1);
             above.find(|dir| dir.join(".git").exists())
         });
@@ -162,6 +167,7 @@ impl Session {
             current: None,
             route: Route::File,
             doc: None,
+            download: None,
             link: None,
             file_mode: Mode::Compare,
             block: 0,
@@ -330,7 +336,8 @@ impl Session {
                 && change.is_none_or(|c| c.modes[side] != crate::git::GITLINK)
                 && !matches!(self.doc, Some(Document::Missing));
             let folder = || (self.s.as_ref()).is_none_or(|s| s.folder(side == 0).is_some());
-            exists.then(|| self.archive.inside() || !(hit.disk || folder()))
+            let here = || self.location.host().is_none() && (hit.disk || folder());
+            exists.then(|| self.archive.inside() || !here())
         })
     }
 
@@ -358,7 +365,8 @@ impl Session {
             None => (self.files(hit.disk)?, hit.path.clone()),
         };
         Some(crate::document::Request {
-            read_only: hit.external,
+            read_only: hit.external || self.location.host().is_some(),
+            download: self.download.as_ref() == Some(&hit.path),
             members: self.archive.path.clone(),
             entry: entry.cloned(),
             values,

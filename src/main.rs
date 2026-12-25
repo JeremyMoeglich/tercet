@@ -34,6 +34,7 @@ mod repeats;
 mod scroll;
 mod search;
 mod selection;
+mod ssh;
 mod stdio;
 mod symbols;
 mod table;
@@ -56,7 +57,7 @@ use std::{io::IsTerminal, process::ExitCode, sync::Arc};
 #[cfg(windows)]
 use tercet_repo::windows_file;
 use tercet_repo::{
-    checkout, claim, files, git, history, location, pair, process, process::command, remote,
+    checkout, claim, files, git, history, host, location, pair, process, process::command, remote,
     revisions, scratch, watch,
 };
 

@@ -119,6 +119,11 @@ impl App {
                 }
                 self.begin();
             }
+            Event::Reviewed(active, revised) => {
+                self.session.marks.hear(active, revised);
+                self.marks_changed();
+                self.begin();
+            }
             Event::Error(msg) => self.warn(msg),
             Event::Message(msg) => self.message(msg),
             Event::Current => self.preview_ready(),
@@ -132,6 +137,10 @@ impl App {
                 }
                 self.session.issue = issue;
                 self.busy = false;
+                if self.session.location.host().is_some() {
+                    self.session.marks.stop_waiting();
+                    self.begin();
+                }
                 if self.session.location.preview() {
                     self.session.tracking.defer();
                 }

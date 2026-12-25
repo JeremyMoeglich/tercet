@@ -123,6 +123,10 @@ pub struct Snapshot {
     pub bulk: bool,
     // Only identical files were paired as renames.
     pub exact: bool,
+    /// The files are too many to have been listed here.
+    pub unlisted: bool,
+    /// Which comparison and scan this is on the computer that has the files.
+    pub there: Option<(u64, u64)>,
     pub statuses: BTreeMap<char, usize>,
     pub deferred: usize,
 }
@@ -206,9 +210,11 @@ impl Snapshot {
     // File lists and documents use the right-hand key, even for renames.
     pub fn path_key<'a>(&'a self, path: &'a str, base: bool) -> Option<&'a str> {
         let present = || {
-            self.files
-                .binary_search_by(|p| p.as_str().cmp(path))
-                .is_ok()
+            self.unlisted
+                || self
+                    .files
+                    .binary_search_by(|p| p.as_str().cmp(path))
+                    .is_ok()
         };
         if !base {
             return present().then_some(path);

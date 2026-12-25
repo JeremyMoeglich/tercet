@@ -8,7 +8,7 @@ use super::{
 use crate::{
     document::Text,
     format::{self, ENCODINGS},
-    git,
+    git, host,
 };
 use anyhow::{Context, Result, ensure};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
@@ -96,6 +96,9 @@ impl Source {
         path: &str,
         cancel: impl Fn() -> bool,
     ) -> Result<Self> {
+        if host::away(&s.root) {
+            return crate::ssh::source(s, path, base, &cancel);
+        }
         let rev = s.revision(base);
         let root = s.folder(base).unwrap_or(&s.root);
         let regular = || {
@@ -132,6 +135,9 @@ impl Source {
     /// What a reader expects under this name. A link stands for the file it
     /// leads to, if there is one.
     pub fn follow(root: &Path, path: &str) -> Result<Self> {
+        if host::away(root) {
+            return crate::ssh::source(root, path, false, &|| false);
+        }
         let relative = crate::files::relative(path);
         let link = crate::files::entry_type(root, &relative).is_some_and(|ty| ty.is_symlink());
         let file = root.join(relative);
@@ -141,6 +147,9 @@ impl Source {
         Self::disk(root, path)
     }
     pub fn disk(root: &Path, path: &str) -> Result<Self> {
+        if host::away(root) {
+            return Self::follow(root, path);
+        }
         let relative = crate::files::relative(path);
         let ty = crate::files::inspect(root, &relative, |_| {})?;
         let path = root.join(relative);
@@ -153,6 +162,11 @@ impl Source {
         }
         ensure!(ty.is_file(), "Not a regular file");
         Self::live(path)
+    }
+    /// What was downloaded or unpacked into a file without a name.
+    pub fn file(file: File) -> Result<Self> {
+        let size = file.metadata()?.len();
+        Self::from_input(Input::File(file, 0), size)
     }
     fn live(path: PathBuf) -> Result<Self> {
         let file = File::open(&path)?;

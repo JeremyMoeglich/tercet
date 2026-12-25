@@ -56,6 +56,12 @@ pub struct Overlap {
 }
 
 impl Overlap {
+    /// How many lines this says something about.
+    pub fn lines(&self) -> usize {
+        let moved: usize = self.links.iter().map(|link| link.here.len()).sum();
+        moved + self.repeated.iter().map(Vec::len).sum::<usize>()
+    }
+
     /// Whether the lines are those of a page with these contents.
     pub fn describes(&self, page: Option<u64>) -> bool {
         self.version.zip(page).is_none_or(|(a, b)| a == b)

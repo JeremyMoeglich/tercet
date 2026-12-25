@@ -236,6 +236,7 @@ impl Places {
         let locations = self.0.iter().map(|e| &e.location);
         locations
             .filter(|location| location.comparison().is_some())
+            .filter(|location| location.host().is_none())
             .filter_map(|location| location.root().map(Path::to_owned))
             .collect()
     }

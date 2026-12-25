@@ -109,7 +109,9 @@ impl App {
             explorer.refresh_schema(|path| old.is_none_or(|old| changes.affects(old, &s, path)));
         }
         let count = r.marks.active.len();
-        if let Some(check) = r.marks.refresh(&s, &changes) {
+        if r.location.host().is_some() {
+            r.marks.follow_there(&s);
+        } else if let Some(check) = r.marks.refresh(&s, &changes) {
             self.jobs.check_marks(s.clone(), check);
         }
         let marks_changed = count != r.marks.active.len();
@@ -201,10 +203,12 @@ impl App {
     }
 
     pub(super) fn read_current(&mut self, page: Option<Page>) {
-        let ahead = if page.is_none() {
-            self.images_ahead()
-        } else {
+        let ahead = if page.is_some() {
             vec![]
+        } else if self.session.location.host().is_some() {
+            self.text_ahead().into_iter().collect()
+        } else {
+            self.images_ahead()
         };
         let r = &mut self.session;
         let Some(hit) = &r.current else { return };
@@ -256,6 +260,17 @@ impl App {
             ..request
         };
         self.jobs.load(request, ahead);
+    }
+
+    /// Load what is too large to come from another computer by itself.
+    pub(super) fn download(&mut self) {
+        self.session.download = self.session.current.as_ref().map(|hit| hit.path.clone());
+        self.load(None);
+    }
+
+    pub(super) fn cancel_download(&mut self) {
+        self.session.download = None;
+        self.load(None);
     }
 
     pub(super) fn choose_mode(&mut self, mode: Mode) {
@@ -334,6 +349,7 @@ impl App {
             table,
         } = file;
         self.session.link = link;
+        self.session.download = None;
         if table.is_some() {
             self.session.table = table;
         }

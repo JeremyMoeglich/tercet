@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
@@ -227,6 +227,46 @@ impl Marks {
                 .map_err(|e| anyhow!("Could not keep review marks for a commit · {e}"))?;
         }
         Ok(())
+    }
+
+    /// What the computer that keeps them says. Those that are revised had one.
+    pub fn hear(&mut self, active: BTreeSet<String>, revised: BTreeSet<String>) {
+        let mark = Mark {
+            change: 0,
+            disk: None,
+            check: 0,
+        };
+        let marked = active.iter().chain(&revised);
+        self.saved = marked.map(|path| (path.clone(), mark.clone())).collect();
+        self.active = active.into_iter().collect();
+        self.read = true;
+        self.checking = None;
+    }
+
+    /// A comparison on another computer. Its marks follow in a moment.
+    pub fn follow_there(&mut self, s: &Snapshot) {
+        self.total = s.changes.values().filter(|c| c.conflict.is_none()).count();
+        self.active.retain(|path| s.changes.contains_key(path));
+        if !self.read {
+            self.checking = Some(0);
+        }
+    }
+
+    /// They are not coming.
+    pub fn stop_waiting(&mut self) {
+        self.checking.take_if(|id| *id == 0);
+    }
+
+    /// Show what the other computer is about to confirm.
+    pub fn expect(&mut self, paths: &[Arc<str>], on: bool) {
+        for path in paths.iter().map(|path| path.to_string()) {
+            if on {
+                self.active.insert(path);
+            } else {
+                self.active.remove(&path);
+                self.saved.remove(&path);
+            }
+        }
     }
 
     // Leave the file to whichever window has the place next.

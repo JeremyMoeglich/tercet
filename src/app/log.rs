@@ -113,16 +113,24 @@ struct Files {
 
 impl Files {
     fn read(root: &Path, base: &str, id: &str, cancel: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
-        // A shallow history lacks the parent of its oldest commit.
-        let s = crate::git::touched(root, base, id, cancel).ok()?;
-        let mut stats = crate::overlap::count(&s, cancel).ok()?;
-        let files = s.changes.into_keys();
-        let mut list: Vec<_> = files
-            .map(|path| {
-                let counts = stats.remove(&path);
-                (path, counts)
-            })
-            .collect();
+        let mut list: Vec<_> = if crate::host::away(root) {
+            let files = crate::ssh::touched(root, base, id, cancel).ok()?;
+            files
+                .into_iter()
+                .map(|(path, (_, counts))| (path, counts))
+                .collect()
+        } else {
+            // A shallow history lacks the parent of its oldest commit.
+            let s = crate::git::touched(root, base, id, cancel).ok()?;
+            let mut stats = crate::overlap::count(&s, cancel).ok()?;
+            let files = s.changes.into_keys();
+            files
+                .map(|path| {
+                    let counts = stats.remove(&path);
+                    (path, counts)
+                })
+                .collect()
+        };
         list.sort_by_cached_key(|(path, counts)| {
             tree::by_size(path, counts.map(|c| c.plus + c.minus))
         });
@@ -230,12 +238,19 @@ impl Log {
             if cancel() {
                 return Err("Cancelled".into());
             }
-            let mut rows = crate::history::changed_text(&s, request, &text, cancel)
-                .map_err(|e| format!("Could not search the changes · {e}"))?;
+            let found = if crate::host::away(&s.root) {
+                crate::ssh::mentions(&s, request, &text, cancel)
+            } else {
+                crate::history::changed_text(&s, request, &text, cancel).map(|rows| {
+                    let reviewed = marks::reviewed(&marks::dir(), &location, &rows);
+                    (rows, reviewed)
+                })
+            };
+            let (mut rows, reviewed) =
+                found.map_err(|e| format!("Could not search the changes · {e}"))?;
             for row in &mut rows {
                 row.paths.sort_by_cached_key(|p| Purpose::of(p));
             }
-            let reviewed = marks::reviewed(&marks::dir(), &location, &rows);
             Ok(Changed { rows, reviewed })
         });
     }
@@ -394,7 +409,9 @@ impl App {
     fn show_log(&mut self, mut request: Request, next: bool) {
         self.dialog(Dialog::Log);
         let mut source = self.session.s.clone();
-        let mut limit = crate::history::INITIAL;
+        // Each one takes time to arrive from another computer.
+        let away = self.session.location.host().is_some();
+        let mut limit = if away { 100 } else { crate::history::INITIAL };
         let mut query = String::new();
         let mut select = None;
         let mut session = &self.session;

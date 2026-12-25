@@ -434,6 +434,11 @@ impl Candidates {
     }
 
     pub fn resolve(&self, origin: &Origin, cancel: impl Fn() -> bool) -> Option<Link> {
+        if crate::host::away(origin.files.root())
+            && !self.0.iter().any(|(_, text)| web(text).is_some())
+        {
+            return crate::ssh::resolve(origin, self, &cancel).ok().flatten();
+        }
         self.0.iter().find_map(|(span, text)| {
             let target = if let Some(url) = web(text) {
                 Some(Target::Url(url))

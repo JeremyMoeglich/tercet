@@ -24,7 +24,7 @@ use crate::{
     revisions::{self, Pick},
     search::{self, Hit, Origin},
     symbols::Symbol,
-    usage,
+    tree, usage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -35,7 +35,19 @@ use std::{
 };
 
 /// Raise this with any change to what is sent.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
+
+// A connection can be slow or cost money. These hold whatever is asked for.
+/// How large a file may be to be sent without a `Download`.
+pub const WHOLE: usize = 1 << 20;
+/// How much of anything longer goes into one message.
+pub const PART: usize = 256 << 10;
+/// How many rows of a list go into one message.
+pub const ROWS: usize = 1000;
+/// Of how many files a scan names each one.
+pub const NAMED: usize = 10_000;
+/// How many files and folders a look at the disk lists.
+pub const LISTED: usize = 5000;
 
 /// Follows `START` before anything else.
 #[derive(Serialize, Deserialize, Debug)]
@@ -100,7 +112,8 @@ pub enum Ask {
     Cancel,
     /// Nothing. The answer tells how long the way takes.
     Ping,
-    /// Go on with an answer that stayed open: rows of a list or bytes of a file.
+    /// Go on with an answer that stayed open: rows of a list or bytes of a
+    /// download.
     More {
         of: u64,
         from: u64,
@@ -127,11 +140,9 @@ pub enum Ask {
     Projects {
         roots: BTreeSet<PathBuf>,
     },
-    /// One folder, or everything below it in a comparison.
+    /// What could come next in a path.
     List {
-        scope: Scope,
-        folder: String,
-        deep: bool,
+        folder: PathBuf,
         limit: usize,
     },
 
@@ -142,6 +153,13 @@ pub enum Ask {
         /// Take over the review marks of this place. A window that has it open
         /// there gives it up.
         marks: bool,
+    },
+    /// The files in the unfolded folders on disk, or in all of them for a
+    /// query. Tells when any of these folders changes until this is cancelled.
+    Tree {
+        root: PathBuf,
+        query: String,
+        folds: tree::Expansion,
     },
     /// Tell when something in these folders changes until this is cancelled.
     Observe {
@@ -159,12 +177,17 @@ pub enum Ask {
     },
 
     // Reading and writing files
-    /// The bytes of a file. If there are more than this many, it stays open.
+    /// A file, unless it is larger than this or than `WHOLE`.
     Read {
         file: Named,
         limit: usize,
         /// The version that needn't be sent again.
         known: Option<u64>,
+    },
+    /// A file of any size, which `More` then gets in parts. Only for a reader
+    /// who asked for it and knows the size.
+    Download {
+        file: Named,
     },
     /// What is in an archive, in both versions if it changed.
     Archive {
@@ -199,17 +222,11 @@ pub enum Ask {
         path: String,
         limit: usize,
     },
-    /// Where moved and repeated lines of a changed file come from.
-    Overlap {
-        scope: Scope,
-        path: String,
-    },
-    /// A changed file or one hunk of it as a patch.
+    /// A changed file or one hunk of it as a patch, if that isn't too large.
     Patch {
         scope: Scope,
         path: String,
         hunk: Option<(usize, usize)>,
-        limit: usize,
     },
     /// Whether Git commits this file with other line endings than it has on disk.
     Converts {
@@ -323,19 +340,9 @@ pub enum Ask {
         pick: Pick,
     },
 
-    // Hosted reviews and checking out
+    // Checking out
     Remotes {
         root: PathBuf,
-    },
-    Reviews {
-        project: remote::Project,
-        page: remote::Page,
-        number: usize,
-    },
-    /// What a hosted review stands for now, given what it was the last time.
-    Resolve {
-        remote: remote::Remote,
-        last: Option<remote::Resolved>,
     },
     /// Find out where this can be checked out. Nothing changes yet.
     Checkout {
@@ -367,6 +374,9 @@ pub enum Say {
     },
     Projects(git::ProjectBranches),
     List(Part<Item>),
+    Tree(tree::Found),
+    /// Which of these files Git ignores.
+    Ignored(Vec<String>),
 
     Scan(Box<Scan>),
     /// Follows its scan.
@@ -393,9 +403,10 @@ pub enum Say {
     },
     /// The place is open on another display now, which has its marks.
     Moved,
-    /// Full paths, or None if anything may have changed. The first time this is
-    /// empty. Whatever is read from then on won't change unnoticed.
-    Changed(Option<BTreeSet<String>>),
+    /// Full paths, with whether something appeared or went away. None if
+    /// anything may have changed. The first time this is empty. Whatever is read
+    /// from then on won't change unnoticed.
+    Changed(Option<BTreeMap<String, bool>>),
 
     /// There is no such file.
     Missing,
@@ -417,7 +428,7 @@ pub enum Say {
     },
     /// The lines of the older and the newer version.
     Edits(Part<[Range<usize>; 2]>),
-    Overlap(Option<Overlap>),
+    Patch,
     Converts(bool),
     Saved {
         version: u64,
@@ -460,7 +471,10 @@ pub enum Say {
         /// The commits that are completely reviewed.
         reviewed: BTreeSet<String>,
     },
-    Commits(Vec<Commit>),
+    Commits {
+        rows: Vec<Commit>,
+        reviewed: BTreeSet<String>,
+    },
     /// Without counts for a file that has no lines.
     Commit(BTreeMap<String, (Change, Option<Counts>)>),
     Subjects(Vec<(String, String)>),
@@ -468,7 +482,6 @@ pub enum Say {
     Choice(revisions::Choice),
 
     Remotes(Vec<(String, remote::Link)>),
-    Reviews(remote::Listing),
     Checkout(Box<Checkout>),
 }
 
@@ -498,12 +511,9 @@ pub struct Item {
     pub name: String,
     /// Also for a link to one.
     pub folder: bool,
-    /// Where a symbolic link leads.
-    pub link: Option<String>,
-    pub ignored: bool,
 }
 
-/// A snapshot without its list of files, which `List` has.
+/// What is new in a snapshot.
 #[derive(Serialize, Deserialize)]
 pub struct Scan {
     pub scan: u64,
@@ -518,8 +528,10 @@ pub struct Scan {
     /// The project of a hosted review.
     pub project: Option<remote::Project>,
     pub partial: BTreeSet<String>,
-    /// How many there are, and whether they are others than before.
-    pub files: (usize, bool),
+    /// How many there are.
+    pub files: usize,
+    /// All of them, if they are others than before and at most `NAMED`.
+    pub names: Option<Vec<String>>,
     /// What is different from the scan before. None is no longer changed.
     pub changes: BTreeMap<String, Option<Change>>,
     pub statuses: BTreeMap<char, usize>,
@@ -537,21 +549,27 @@ pub struct Compared {
     /// How many of the changed lines neither moved nor only repeat an edit.
     pub remaining: BTreeMap<String, usize>,
     pub repeats: Repeats,
+    /// Where lines come from. Leaves out files once this gets too long.
+    pub overlaps: BTreeMap<String, Overlap>,
 }
 
-/// The bytes come with the message.
+/// The bytes come with the message, if they do.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct File {
     /// What to call it on its own.
     pub name: String,
     /// Unknown until something compressed has been read to the end.
     pub size: Option<u64>,
-    /// Only for a file that came in one piece.
-    pub version: Option<u64>,
+    pub version: u64,
+    /// Whether it is small enough to be here. Any other takes a `Download`.
+    pub whole: bool,
     /// It is the version that was known, which isn't sent again.
     pub same: bool,
     pub writable: bool,
+    /// Where it leads if it is a symbolic link.
     pub link: Option<document::Link>,
+    /// These bytes are where the link leads and not what is there.
+    pub pointer: bool,
 }
 
 /// The text comes with the message.

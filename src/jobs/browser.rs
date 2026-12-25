@@ -1,5 +1,8 @@
 use super::*;
-use crate::watch::{MAX_DIRS, Observer};
+use crate::{
+    host, ssh,
+    watch::{MAX_DIRS, Observer},
+};
 use std::{collections::HashSet, path::Path, time::SystemTime};
 
 pub(super) enum Task {
@@ -35,6 +38,74 @@ impl Open {
     }
 }
 
+/// The same for a folder on another computer, which watches it there.
+#[derive(Default)]
+struct There {
+    list: Option<(Ticket, ssh::Watch, Vec<Arc<str>>)>,
+    file: Option<ssh::Watch>,
+}
+
+impl There {
+    fn active(&self) -> bool {
+        self.list.is_some() || self.file.is_some()
+    }
+
+    // The place says so itself once a connection is lost, and lists again.
+    fn poll(&mut self, emit: &Emit) {
+        if let Some((id, watch, rows)) = &mut self.list {
+            match watch.next() {
+                Ok(Some(ssh::News::Ignored(paths))) => {
+                    let paths: HashSet<String> = paths.into_iter().collect();
+                    let rows = rows.iter().cloned().enumerate();
+                    let dim = rows.filter(|(_, path)| paths.contains(&**path)).collect();
+                    emit(Some(id), Event::Ignored(dim));
+                }
+                Ok(Some(ssh::News::Changed(changes))) => emit(None, Event::Disk(changes)),
+                Ok(None) => {}
+                Err(e) => {
+                    emit(Some(id), Event::DiskWatch(Some(format!("{e:#}"))));
+                    self.list = None;
+                }
+            }
+        }
+        match self.file.as_mut().map(ssh::Watch::next) {
+            Some(Ok(Some(ssh::News::Changed(changes)))) => emit(None, Event::Disk(changes)),
+            Some(Err(_)) => self.file = None,
+            _ => {}
+        }
+    }
+
+    fn list(&mut self, id: Ticket, f: &Listing, root: &Path, emit: &Emit) {
+        self.list = None;
+        let found = caught(|| {
+            let (query, folds) = (&f.filter.query, &f.expansion);
+            ssh::tree(root, query, folds, &|| id.stale())
+        });
+        let (tree, watch) = match found.flatten() {
+            Ok((found, watch)) => (f.filter.arrange(found), Some(watch)),
+            Err(e) => {
+                let mut tree = Tree::default();
+                tree.warning = Some(format!("{e:#}"));
+                (tree, None)
+            }
+        };
+        let rows = tree.rows(&f.expansion, f.filter.all);
+        let names = rows.iter().map(|row| row.path.clone()).collect();
+        emit(Some(&id), Event::Filtered(tree, rows));
+        emit(Some(&id), Event::DiskWatch(None));
+        self.list = watch.map(|watch| (id, watch, names));
+    }
+
+    fn file(&mut self, open: Option<&Open>, stale: &dyn Fn() -> bool) {
+        // Its comparison is watched as a whole.
+        self.file = open.filter(|open| !open.scanned).and_then(|open| {
+            let folders = open.file.ancestors().skip(1);
+            let folders = folders.take_while(|dir| dir.starts_with(&open.root));
+            ssh::watch(&open.root, folders.map(Path::to_owned), stale).ok()
+        });
+    }
+}
+
 fn subscribe(
     watcher: &mut Option<Observer>,
     dirs: &HashSet<PathBuf>,
@@ -61,11 +132,13 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
         let mut dirs = HashSet::new();
         let mut open = HashSet::new();
         let mut limited = false;
+        let mut there = There::default();
         loop {
-            let task = if let Some(watch) = &mut observer {
-                if let Some(changes) = watch.due() {
+            let task = if observer.is_some() || there.active() {
+                if let Some(changes) = observer.as_mut().and_then(Observer::due) {
                     emit(None, Event::Disk(changes));
                 }
+                there.poll(&emit);
                 match rx.recv_timeout(Duration::from_millis(120)) {
                     Ok(task) => task,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -80,10 +153,13 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
             let id = current.current();
             match task {
                 Task::Clear => {
+                    there.list = None;
                     dirs.clear();
                     limited = false;
                 }
                 Task::File(file) => {
+                    let away = file.as_ref().filter(|file| host::away(&file.root));
+                    there.file(away, &|| false);
                     let old = std::mem::take(&mut open);
                     since = file.as_ref().map_or(since, |file| file.at);
                     open = file.map(Open::folders).unwrap_or_default();
@@ -96,6 +172,13 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     if cancel() {
                         continue;
                     }
+                    if let Files::Folder(root) = &f.files
+                        && host::away(root)
+                    {
+                        there.list(id, &f, root, &emit);
+                        continue;
+                    }
+                    there.list = None;
                     if !f.filter.query.is_empty() && matches!(f.files, Files::Folder(_)) {
                         // Only filesystem walks need a typing delay. Count time
                         // already spent cancelling the previous walk.

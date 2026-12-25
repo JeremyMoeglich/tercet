@@ -24,6 +24,7 @@ tercet . --target feature      # Read a local branch without checking it out
 tercet --folder ./assets       # Browse a directory on disk
 tercet prices.csv              # Open one file in its own window
 tercet old/ new/               # Compare two folders, or two files, outside Git
+tercet ssh://pc/~/dev/shop     # Review what is on another computer
 ```
 
 1. **Pick a comparison.** Start with **Branch changes**, or choose **Uncommitted**, **Staged** or **Unstaged**. Ctrl+W lists worktrees and local branches. Ctrl+Shift+R opens GitHub, GitLab and Forgejo reviews.
@@ -34,6 +35,6 @@ tercet old/ new/               # Compare two folders, or two files, outside Git
 
 Use F1 to find commands and shortcuts. On macOS, use Command for Ctrl and Option for Alt.
 
-The [guide](docs/guide.md) covers [comparisons](docs/guide.md#choose-a-comparison), [private servers](docs/guide.md#hosted-reviews), [language servers](docs/guide.md#language-servers), [file viewers](docs/guide.md#file-viewers) and [what Tercet stores and sends](docs/guide.md#storage-and-network-access).
+The [guide](docs/guide.md) covers [comparisons](docs/guide.md#choose-a-comparison), [private servers](docs/guide.md#hosted-reviews), [other computers](docs/guide.md#files-on-another-computer), [language servers](docs/guide.md#language-servers), [file viewers](docs/guide.md#file-viewers) and [what Tercet stores and sends](docs/guide.md#storage-and-network-access).
 
 Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). See [credits](docs/guide.md#credits).

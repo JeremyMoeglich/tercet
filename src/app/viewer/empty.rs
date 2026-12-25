@@ -19,6 +19,11 @@ impl App {
             }
             return;
         }
+        if let Some(large) = error.downcast_ref::<crate::ssh::Withheld>() {
+            let (host, sizes) = (large.host.clone(), large.sizes);
+            self.offer_download(ui, &host, sizes);
+            return;
+        }
         let format = r.view.options.format;
         let labels = r.file_labels();
         let failed = error
@@ -74,6 +79,52 @@ impl App {
             }
         } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
             self.refresh();
+        }
+    }
+
+    // Nothing large comes from another computer before the reader asks.
+    fn offer_download(&mut self, ui: &mut Ui, host: &str, sizes: [Option<u64>; 2]) {
+        let r = &self.session;
+        let host = crate::host::name(host);
+        let total = size_label(sizes.iter().flatten().sum());
+        let (root, path) = match (r.location.root(), &r.current) {
+            (Some(root), Some(hit)) => (root, &hit.path),
+            _ => return,
+        };
+        if r.download.as_ref() == Some(path) {
+            let (done, of) = crate::ssh::downloading(root, path).unwrap_or_default();
+            let share = done as f32 / of.max(1) as f32;
+            ui.label(RichText::new(format!("Downloading from {host}")).size(18.));
+            ui.add(
+                ProgressBar::new(share)
+                    .desired_width(260.)
+                    .text(format!("{} of {total}", size_label(done))),
+            );
+            ui.add_space(6.);
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            if button(ui, "Cancel", false).clicked() {
+                self.cancel_download();
+            }
+            return;
+        }
+        ui.label(RichText::new(format!("{total} on {host}")).size(18.));
+        let mut reason = "Large files aren’t loaded over SSH before you ask for it".to_owned();
+        if let [Some(before), Some(after)] = sizes {
+            let [before, after] = [before, after].map(size_label);
+            let labels = r.file_labels();
+            reason = format!(
+                "{} {before}   ·   {} {after}\n{reason}",
+                labels[0], labels[1]
+            );
+        }
+        ui.label(label(reason, DIM));
+        ui.add_space(6.);
+        if button(ui, format!("Download {total}"), true).clicked() {
+            self.download();
+        } else if self.available(commands::Action::SaveCopy)
+            && button(ui, "Save a copy…", false).clicked()
+        {
+            self.run(ui.ctx(), commands::Action::SaveCopy);
         }
     }
 

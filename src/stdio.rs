@@ -6,8 +6,8 @@
 mod files;
 mod follow;
 mod language;
-mod messages;
-mod wire;
+pub mod messages;
+pub mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -31,9 +31,11 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use follow::Follow;
 use language::Language;
-use messages::{Ask, Call, Checkout, Hello, PROTOCOL, Part, Picker, Place, Reply, Say, Scope};
+use messages::{
+    Ask, Call, Checkout, Hello, PROTOCOL, Part, Picker, Place, ROWS, Reply, Say, Scope, WHOLE,
+};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::{Read, Write},
     path::PathBuf,
     sync::{
@@ -113,6 +115,22 @@ fn serve(input: impl Read, mut output: Box<dyn Write + Send>, here: Here) -> Res
     }
     server.language.shutdown();
     result
+}
+
+/// The other end of a connection to this computer, for tests.
+#[cfg(test)]
+pub fn answer(
+    state: &std::path::Path,
+    display: &str,
+) -> Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    let here = Here {
+        marks: state.join("marks"),
+        windows: Registry::open(state.join("windows"), vec![display.into()]).ok(),
+    };
+    let (requests, out) = std::io::pipe()?;
+    let (input, answers) = std::io::pipe()?;
+    thread::spawn(move || serve(requests, Box::new(answers), here));
+    Ok((input, out))
 }
 
 struct Server {
@@ -371,6 +389,7 @@ impl Caller {
     }
 
     fn list(&self, total: usize, limit: usize, rows: Rows) -> Answer {
+        let limit = limit.min(ROWS);
         let more = total > limit;
         let first = rows(0, limit);
         if more {
@@ -385,7 +404,7 @@ impl Caller {
         Ok(match ask {
             Ask::Cancel | Ask::Ping => Say::Done.into(),
             Ask::More { of, from, count } => match server.opened(of)? {
-                Open::Rows(rows) => rows(from as usize, count).into(),
+                Open::Rows(rows) => rows(from as usize, count.min(ROWS)).into(),
                 Open::Bytes(book) => {
                     let body = files::bytes(&book, from, count, &stopped)?;
                     let size = files::size(&book);
@@ -439,15 +458,10 @@ impl Caller {
                 Say::Done.into()
             }
             Ask::Projects { roots } => Say::Projects(git::project_branches(roots, &stopped)).into(),
-            Ask::List {
-                scope,
-                folder,
-                deep,
-                limit,
-            } => {
-                let items = files::list(&server.files(&scope)?, &folder, deep, &stopped)?;
-                self.rows(items, limit, Say::List)
+            Ask::List { folder, limit } => {
+                self.rows(files::list(&folder, &stopped)?, limit, Say::List)
             }
+            Ask::Tree { root, query, folds } => follow::tree(self, root, query, folds)?,
 
             Ask::Follow { location, marks } => follow::start(self, location, marks)?,
             Ask::Observe { root, folders } => follow::observe(self, root, folders)?,
@@ -465,6 +479,7 @@ impl Caller {
             }
 
             Ask::Read { file, limit, known } => files::read(self, file, limit, known)?,
+            Ask::Download { file } => files::download(self, file)?,
             Ask::Archive {
                 scope,
                 path,
@@ -497,25 +512,13 @@ impl Caller {
                 let edits = files::edits(&server.files(&scope)?, &path, &stopped)?;
                 self.rows(edits, limit, Say::Edits)
             }
-            Ask::Overlap { scope, path } => {
-                let Scope::Scan { follow, scan } = scope else {
-                    return Ok(Say::Overlap(None).into());
-                };
-                let found = server.follow(follow)?.scan(scan)?.findings;
-                let overlap = found.and_then(|f| Some(f.overlaps.get(&path)?.as_ref().clone()));
-                Say::Overlap(overlap).into()
-            }
-            Ask::Patch {
-                scope,
-                path,
-                hunk,
-                limit,
-            } => {
+            Ask::Patch { scope, path, hunk } => {
                 let files = server.files(&scope)?;
                 let s = files.comparison().context("Nothing to compare")?;
                 let mut patch = vec![];
                 git::patch::write(s, &path, hunk, &mut patch, stopped)?;
-                files::send(self, crate::pages::Source::bytes(patch), path, limit)?
+                ensure!(patch.len() <= WHOLE, "The patch is larger than 1 MiB");
+                Answer::with(Say::Patch, patch)
             }
             Ask::Converts { root, path } => {
                 Say::Converts(git::converts_endings(&root, &path)).into()
@@ -543,7 +546,7 @@ impl Caller {
                 )?;
                 let more = self.found(found, limit);
                 let mut found = search::definitions(&files, &query, false, &disk, stopped)?;
-                found.truncate(limit);
+                found.truncate(limit.min(ROWS));
                 self.after(more, Say::Definitions(found))
             }
             Ask::Search {
@@ -568,7 +571,7 @@ impl Caller {
                 if more {
                     self.keep(Open::Rows(hits(found, Origin::Search)));
                 }
-                within.truncate(limit);
+                within.truncate(limit.min(ROWS));
                 self.after(more, Say::Within(within))
             }
             Ask::Again { scope, places } => {
@@ -617,19 +620,9 @@ impl Caller {
                 if deepen {
                     request.deepen(&s, stopped)?;
                 }
-                let page = history::load(&s, request, limit, stopped)?;
-                let reviewed = match &scope {
-                    Scope::Scan { follow, .. } => {
-                        let follow = server.follow(*follow)?;
-                        marks::reviewed(&server.here.marks, follow.location(), &page.rows)
-                    }
-                    Scope::Folder(_) => Default::default(),
-                };
-                Say::Log {
-                    page,
-                    reviewed: reviewed.into_iter().collect(),
-                }
-                .into()
+                let page = history::load(&s, request, limit.min(ROWS), stopped)?;
+                let reviewed = self.reviewed(&scope, &page.rows)?;
+                Say::Log { page, reviewed }.into()
             }
             Ask::Mentions {
                 scope,
@@ -637,7 +630,10 @@ impl Caller {
                 text,
             } => {
                 let s = self.compared(&scope)?;
-                Say::Commits(history::changed_text(&s, request, &text, stopped)?).into()
+                let mut rows = history::changed_text(&s, request, &text, stopped)?;
+                rows.truncate(ROWS);
+                let reviewed = self.reviewed(&scope, &rows)?;
+                Say::Commits { rows, reviewed }.into()
             }
             Ask::Commit { root, base, id } => {
                 let s = git::touched(&root, &base, &id, &stopped)?;
@@ -664,15 +660,6 @@ impl Caller {
             } => Say::Choice(Choice::check(&root, compare, pick)?).into(),
 
             Ask::Remotes { root } => Say::Remotes(remote::remotes(&root)?).into(),
-            Ask::Reviews {
-                project,
-                page,
-                number,
-            } => Say::Reviews(project.list(page, number, stopped)?).into(),
-            Ask::Resolve { remote, last } => {
-                let last = last.as_ref().and_then(|last| last.review.as_ref());
-                Say::Tip(Ok(remote.resolve(last, stopped)?)).into()
-            }
             Ask::Checkout { repo, goal, update } => {
                 let known = Places::load().checkouts();
                 let plan = Arc::new(Plan::prepare(repo, goal, known, update, stopped)?);
@@ -709,6 +696,16 @@ impl Caller {
         }
     }
 
+    // The commits with a mark on every file.
+    fn reviewed(&self, scope: &Scope, rows: &[history::Commit]) -> Result<BTreeSet<String>> {
+        let Scope::Scan { follow, .. } = scope else {
+            return Ok(Default::default());
+        };
+        let follow = self.server.follow(*follow)?;
+        let reviewed = marks::reviewed(&self.server.here.marks, follow.location(), rows);
+        Ok(reviewed.into_iter().collect())
+    }
+
     // A folder on its own has the history that led to its files.
     fn compared(&self, scope: &Scope) -> Result<Arc<git::Snapshot>> {
         match self.server.files(scope)? {
@@ -720,7 +717,7 @@ impl Caller {
     // What a slow search has found so far.
     fn partly(&self, mut rows: Vec<Hit>, limit: usize) {
         let total = rows.len();
-        rows.truncate(limit);
+        rows.truncate(limit.min(ROWS));
         self.say(Say::Hits {
             origin: Origin::Search,
             hits: Part {
@@ -734,6 +731,7 @@ impl Caller {
 
     // Says the first results. Returns whether there are more to ask for.
     fn found(&self, found: Vec<Hit>, limit: usize) -> bool {
+        let limit = limit.min(ROWS);
         let more = found.len() > limit;
         let rows = hits(found, Origin::Search);
         let first = rows(0, limit);

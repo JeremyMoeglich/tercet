@@ -206,6 +206,8 @@ pub struct Request {
     pub link: Option<Link>,
     /// In bytes of the file.
     pub largest_image: u64,
+    /// The reader asked for a file that is too large to come by itself.
+    pub download: bool,
 }
 
 impl Request {
@@ -231,6 +233,7 @@ impl Request {
             detected: None,
             link: None,
             largest_image: 512 << 20,
+            download: false,
         }
     }
 }

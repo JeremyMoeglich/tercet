@@ -352,6 +352,7 @@ pub fn scan(
             exact,
             statuses,
             deferred,
+            ..Default::default()
         }))
     })
 }

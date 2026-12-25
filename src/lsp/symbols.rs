@@ -3,7 +3,7 @@ use super::{Language, Question, Session};
 use crate::{
     document::Text,
     files::{self, Files},
-    ibm_i,
+    host, ibm_i,
     symbols::{self, Symbol},
 };
 use anyhow::{Result, ensure};
@@ -103,7 +103,12 @@ impl Session {
         cancel: impl Fn() -> bool,
     ) -> Result<Outline> {
         let mut items = vec![];
-        if let Some((files, path)) = source
+        if let Some((files, path)) = &source
+            && host::away(files.root())
+        {
+            let found = crate::ssh::outline(files, path, language, base, &cancel);
+            items = found.ok().flatten().unwrap_or_default();
+        } else if let Some((files, path)) = source
             && self
                 .agree(&files, &path, language, base, Question::Here, &cancel)
                 .is_ok()

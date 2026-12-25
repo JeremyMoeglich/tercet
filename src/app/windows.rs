@@ -402,7 +402,7 @@ impl App {
         let change = r.s.as_ref().and_then(|s| s.changes.get(path));
         if let Some(cmp) = change.and_then(|c| c.submodule(!r.snapshot())) {
             self.select_place(ctx, Location::local(folder, Some(cmp)));
-        } else if folder.join(".git").exists() {
+        } else if folder.join(".git").exists() || crate::host::away(&folder) {
             self.open_folder(Folder::Open(folder.into()));
         } else {
             self.select_place(ctx, Location::local(folder, None));

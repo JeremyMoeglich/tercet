@@ -11,7 +11,10 @@ use nucleo_matcher::{Config, pattern::CaseMatching};
 use std::{
     collections::{BinaryHeap, VecDeque},
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -185,6 +188,16 @@ pub fn files(
 pub struct Listing {
     names: Mutex<Names>,
     project: OnceLock<Vec<String>>,
+    id: OnceLock<u64>,
+}
+
+impl Listing {
+    /// Tells another computer, which does the reading, whether this is still
+    /// the same picker.
+    pub fn id(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        *self.id.get_or_init(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 // More than this is read again for every query.

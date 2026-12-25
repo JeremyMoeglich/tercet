@@ -384,6 +384,7 @@ impl App {
             PreviousPlace => self.has_previous(),
             OnDisk => r.location.comparison().is_some() && (r.snapshot() || self.unavailable()),
             ReopenPlace => self.forgotten.is_some(),
+            FileOnDisk(_) if r.location.host().is_some() => false,
             FileOnDisk(Desktop::DefaultApp) => r.current.as_ref().is_some_and(|hit| {
                 !hit.external
                     && !r.archive.inside()
