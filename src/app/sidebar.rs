@@ -418,8 +418,12 @@ impl Session {
         let Some(change) = self.s.as_ref().and_then(|s| s.changes.get(path)) else {
             return true;
         };
-        let empty = || self.stats.get(path) == Some(&Counts::default());
-        change.moved() || matches!(change.kind, 'A' | 'D') && empty()
+        // To Git, a file with its lines in another order is 100% the same.
+        match self.stats.get(path) {
+            Some(counts) if *counts != Counts::default() => false,
+            Some(_) if matches!(change.kind, 'A' | 'D') => true,
+            _ => change.moved(),
+        }
     }
 
     pub(super) fn neighbor(&self, back: bool, next: Next) -> Option<String> {
@@ -1768,8 +1772,11 @@ fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
         ("e.rs", 2),
         ("f.rs", 1),
     ] {
+        // Renamed with its lines in another order.
+        let renamed = path == "e.rs";
         let change = crate::git::Change {
-            kind: 'A',
+            kind: if renamed { 'R' } else { 'A' },
+            similarity: renamed.then_some(100),
             ..Default::default()
         };
         s.changes.insert(path.into(), change);
