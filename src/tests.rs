@@ -176,7 +176,7 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         crate::files::Files::Folder(root.into()),
     ] {
         let find = |query| -> Result<Vec<_>> {
-            let hits = search::definitions(&source, query, &Default::default(), || false)?;
+            let hits = search::definitions(&source, query, false, &Default::default(), || false)?;
             Ok(hits.iter().map(|h| h.location(None)).collect())
         };
         let all = [
@@ -828,6 +828,7 @@ fn semantic_navigation() -> Result<()> {
         column: 19,
         word: "sum".into(),
         base: false,
+        prose: false,
     };
     let jump = client.lookup(&files, &pos, || false)?.remove(0);
     let hover = client.hover(&files, &pos, || false)?;
@@ -865,6 +866,7 @@ fn rust_definition_across_modules() -> Result<()> {
         column: 39,
         word: "sum".into(),
         base: false,
+        prose: false,
     };
     let start = std::time::Instant::now();
     client.prepare(&files, &pos.path, pos.language, || false)?;
@@ -910,6 +912,7 @@ fn ts_definition_across_modules() -> Result<()> {
         column: 10,
         word: "sum".into(),
         base: false,
+        prose: false,
     };
     let start = std::time::Instant::now();
     client.prepare(&files, &pos.path, pos.language, || false)?;
@@ -977,6 +980,7 @@ fn ts_hears_what_changed_between_two_versions() -> Result<()> {
         column: 6,
         word: "n".into(),
         base: false,
+        prose: false,
     };
     let sum = lsp::Position {
         column: 10,
@@ -1884,6 +1888,7 @@ fn all_uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<(Vec<Strin
         column,
         word: word.into(),
         base: false,
+        prose: false,
     };
     let files = Files::Folder(root.into());
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));

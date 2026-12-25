@@ -215,6 +215,7 @@ interface Ring { size: 3 }
             column,
             word: String::new(),
             base: false,
+            prose: false,
         };
         let found = found.iter().map(|&(line, column)| hit(line, column));
         let list = distinguish(dir.path(), found.collect(), &pos);

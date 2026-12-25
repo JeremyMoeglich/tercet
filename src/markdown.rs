@@ -614,6 +614,22 @@ mod tests {
     }
 
     #[test]
+    fn the_caret_leads_on_from_a_name_or_path() {
+        let mut p = preview(None, "|a|b|\n|-|-|\n|`Cart::add()`|src/cart.rs|\n");
+        let mut at = |byte| {
+            p.selection = Some([Point { piece: 1, byte }; 2]);
+            let name = p.name().map(|(name, _)| name);
+            (name, p.links().map(|found| found.name().to_owned()))
+        };
+        assert_eq!(at(4), (Some("Cart".to_owned()), None));
+        assert_eq!(at(9), (Some("add".into()), None));
+        assert_eq!(at(11), (None, None));
+        let path = Some("src/cart.rs".to_owned());
+        assert_eq!(at(12), (Some("src".into()), path.clone()));
+        assert_eq!(at(23), (Some("rs".into()), path));
+    }
+
+    #[test]
     fn a_description_keeps_its_lines_and_links_bare_addresses() {
         let text = "See https://a.test/x_y_z, or\nhttps://b.test.\n`https://code.test`";
         for breaks in [true, false] {

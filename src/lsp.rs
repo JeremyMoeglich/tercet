@@ -41,9 +41,25 @@ pub struct Position {
     pub column: usize,
     pub word: String,
     pub base: bool,
+    // In a comment, a string or a document. A server only knows about such a
+    // name if it is part of a link or the like.
+    pub prose: bool,
 }
 
 impl Position {
+    /// A name in a document as it is shown, which has no place in the source.
+    pub fn prose(path: &str, word: String, base: bool) -> Self {
+        Self {
+            language: Language::MARKDOWN,
+            path: files::relative(path).into_owned(),
+            line: 0,
+            column: 0,
+            word,
+            base,
+            prose: true,
+        }
+    }
+
     pub fn at(&self, hit: &Hit) -> bool {
         (hit.base, hit.line, hit.column) == (self.base, Some(self.line), self.column)
             && hit.relative() == self.path
@@ -71,11 +87,8 @@ const RA: &str = "rust-analyzer";
 const NIX: &str = "nil";
 
 // Reuse the dialect groups for offline lookups (C/C++ and JS/TS).
-// Plain text has no reliable language information.
 pub fn compatible(from: Language, to: Language) -> bool {
-    from == to
-        || from == Language::PLAIN
-        || matches!((server(from), server(to)), (Some((a, _)), Some((b, _))) if a == b)
+    from == to || matches!((server(from), server(to)), (Some((a, _)), Some((b, _))) if a == b)
 }
 
 pub fn supported(language: Language) -> bool {
@@ -1078,6 +1091,7 @@ mod tests {
             column: 0,
             word: "one".into(),
             base: false,
+            prose: false,
         };
         assert!(session.prepare(&files, &pos.path, rust, || false).is_err());
         assert!(session.hover(&files, &pos, || false).is_err());

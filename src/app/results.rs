@@ -313,6 +313,10 @@ impl App {
         target: crate::lsp::Target,
     ) {
         let Some(files) = self.session.project() else {
+            self.message(format!(
+                "Definitions and uses need the project · {}",
+                self.session.around()
+            ));
             return;
         };
         let v = &mut self.session.view;

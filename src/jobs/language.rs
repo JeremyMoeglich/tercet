@@ -89,7 +89,7 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
 }
 
 // Where a server can't answer, search the text of the version on screen. An
-// empty answer from a server stays empty.
+// empty answer from a server stays empty, except about prose.
 fn navigate(
     session: &mut lsp::Session,
     files: Files,
@@ -103,12 +103,16 @@ fn navigate(
     };
     match target {
         Target::References => {
-            if let Ok(uses) = session.uses(&files, &pos, cancel) {
+            if let Ok(uses) = session.uses(&files, &pos, cancel)
+                && !(pos.prose && uses.items.is_empty())
+            {
                 return Event::Uses(uses);
             }
         }
         Target::Definition => {
-            if let Ok(hits) = session.lookup(&files, &pos, cancel) {
+            if let Ok(hits) = session.lookup(&files, &pos, cancel)
+                && !(pos.prose && hits.is_empty())
+            {
                 return Event::Results(Ok(hits), origin);
             }
         }
@@ -116,19 +120,16 @@ fn navigate(
     if pos.path.is_absolute() || cancel() {
         return Event::Results(Ok(vec![]), origin);
     }
-    let options = match target {
-        Target::Definition => search::Options::definition(pos.language),
-        Target::References => search::Options::word(pos.language),
+    let disk = Default::default();
+    let find =
+        |options| search::content(&files, &pos.word, pos.base, &options, &disk, |_| {}, cancel);
+    let mut hits = match target {
+        Target::Definition if pos.prose => {
+            search::definitions(&files, &pos.word, pos.base, &disk, cancel)
+        }
+        Target::Definition => find(search::Options::definition(pos.language)),
+        Target::References => find(search::Options::word(pos.language)),
     };
-    let mut hits = search::content(
-        &files,
-        &pos.word,
-        pos.base,
-        &options,
-        &Default::default(),
-        |_| {},
-        cancel,
-    );
     if let Ok(hits) = &mut hits
         && hits.len() > 1
     {
@@ -137,4 +138,34 @@ fn navigate(
         }
     }
     Event::Results(hits.map_err(|e| format!("{e:#}")), Origin::Words)
+}
+
+#[test]
+fn a_name_in_prose_can_be_in_any_language() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "fn load() {\n    let size = 1;\n}\n",
+    )?;
+    std::fs::write(dir.path().join("b.py"), "def load():\n")?;
+    let mut session = lsp::Session::new(Arc::new(|_, _| {}));
+    let mut find = |word: &str, language, prose| {
+        let pos = Position {
+            language,
+            prose,
+            ..Position::prose("notes", word.into(), false)
+        };
+        let files = Files::Folder(dir.path().into());
+        match navigate(&mut session, files, pos, Target::Definition, || false) {
+            Event::Results(Ok(hits), _) => hits.into_iter().map(|h| h.path).collect(),
+            _ => vec!["No results".into()],
+        }
+    };
+    let lua = Syntax("Lua");
+    assert_eq!(find("load", Syntax::MARKDOWN, true), ["a.rs", "b.py"]);
+    assert_eq!(find("load", lua, true), ["a.rs", "b.py"]);
+    assert_eq!(find("load", lua, false), [""; 0]);
+    // Prose hardly means a local value.
+    assert_eq!(find("size", lua, true), [""; 0]);
+    Ok(())
 }

@@ -1,7 +1,7 @@
 //! Text interpretation is independent of the file's byte encoding and viewer.
 use crate::theme;
 use eframe::egui::Color32;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{collections::HashMap, ops::Range, sync::LazyLock};
 use syntect::{
     highlighting::{HighlightState, Highlighter as Stylist, RangedHighlightIterator, Theme},
     parsing::{
@@ -317,11 +317,12 @@ impl Language {
         }
     }
 
-    fn code(self) -> bool {
+    pub fn code(self) -> bool {
         !self.0.starts_with("Git ")
             && !matches!(
                 self.0,
                 "Plain Text"
+                    | "Terminal output"
                     | "Markdown"
                     | "reStructuredText"
                     | "JSON"
@@ -394,17 +395,13 @@ impl Language {
             offset += if *c == '\t' { 4 } else { 1 };
             offset > index
         })?;
-        let valid = |c| self.name_char(c);
-        if !valid(c) {
+        if !self.name_char(c) {
             return None;
         }
-        let start = line[..byte].trim_end_matches(valid).len();
-        let end = line[byte..]
-            .find(|c| !valid(c))
-            .map_or(line.len(), |i| byte + i);
+        let name = self.name_at(line, byte);
         Some((
-            line[..start].encode_utf16().count(),
-            line[start..end].to_owned(),
+            line[..name.start].encode_utf16().count(),
+            line[name].to_owned(),
         ))
     }
 
@@ -413,6 +410,14 @@ impl Language {
             Self::RPG | Self::CL => &IBM_I,
             _ => &SYNTAX,
         }
+    }
+
+    /// The name around a byte or right before it. Empty if there is none.
+    pub fn name_at(self, line: &str, byte: usize) -> Range<usize> {
+        let valid = |c| self.name_char(c);
+        let start = line[..byte].trim_end_matches(valid).len();
+        let end = line[byte..].find(|c| !valid(c));
+        start..end.map_or(line.len(), |i| byte + i)
     }
 
     pub fn syntax(self) -> &'static SyntaxReference {

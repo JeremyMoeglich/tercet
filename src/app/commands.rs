@@ -321,17 +321,24 @@ impl Session {
             && crate::desktop::document(&crate::files::relative(key))
     }
     fn links(&self) -> Option<crate::links::Candidates> {
-        let Document::Text(t) = self.doc.as_ref()? else {
-            return None;
-        };
-        self.view.links(t)
+        match self.doc.as_ref()? {
+            Document::Text(t) => self.view.links(t),
+            Document::Markdown(page) => page.links(),
+            _ => None,
+        }
     }
     pub(super) fn symbol(&self) -> Option<crate::lsp::Position> {
-        let Document::Text(t) = self.doc.as_ref()? else {
-            return None;
-        };
-        self.view
-            .symbol(t, self.current.as_ref()?, self.s.as_deref())
+        let hit = self.current.as_ref()?;
+        match self.doc.as_ref()? {
+            Document::Text(t) => self.view.symbol(t, hit, self.s.as_deref()),
+            Document::Markdown(page) => {
+                let (word, side) = page.name()?;
+                let base = side.map_or(self.view.mode == Mode::Previous, |side| side == 0);
+                let path = hit.path_on_side(self.s.as_deref(), base);
+                Some(crate::lsp::Position::prose(path, word, base))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -896,10 +903,6 @@ impl App {
             }
             StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
             StepResult(back) => self.step_result(back),
-            Symbol(_) if self.needs_project(action) => self.message(format!(
-                "Definitions and uses need the project · {}",
-                self.session.around()
-            )),
             Symbol(target) if let Some(Document::Table(table)) = &mut self.session.doc => {
                 if target == Target::References {
                     table.find_uses(ctx);

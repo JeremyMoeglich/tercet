@@ -86,6 +86,7 @@ impl Review {
                 .show(ui, icons, &mut Default::default(), frames, &mut None, false);
         let link = match action? {
             markdown::Action::Look(link) => link.name().to_owned(),
+            markdown::Action::Follow => self.description.links()?.name().to_owned(),
             markdown::Action::Open(links::Target::Url(url)) => url.into(),
             _ => return None,
         };

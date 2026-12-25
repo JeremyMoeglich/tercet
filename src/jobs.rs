@@ -253,7 +253,7 @@ impl Jobs {
                             search::paths::lookup(&s, &q, changes, &recent, &disk, partial, cancel)
                         });
                         emit(Some(&id), Event::Results(hits, Origin::Search));
-                        let hits = answer(|| search::definitions(&s, &q, &disk, cancel));
+                        let hits = answer(|| search::definitions(&s, &q, false, &disk, cancel));
                         emit(Some(&id), Event::Definitions(hits));
                         continue;
                     }

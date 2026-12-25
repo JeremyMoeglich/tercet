@@ -634,6 +634,7 @@ pub fn content(
 pub fn definitions(
     source: &Files,
     query: &str,
+    base: bool,
     disk: &DiskPaths,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
@@ -651,7 +652,7 @@ pub fn definitions(
         case: true,
         ..Options::default()
     };
-    content(source, name, false, &options, disk, |_| {}, cancel)
+    content(source, name, base, &options, disk, |_| {}, cancel)
 }
 
 /// The function or type around each hit, if the syntax of its file tells.

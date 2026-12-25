@@ -131,7 +131,9 @@ version on screen is what the server sees, and which of the places it returns
 are in that version. Nothing watches the disk behind a fixed version, so a jump
 or a list of uses makes that check again. A hover or a list of symbols is about
 one file and relies on the last check until that file is written. The window
-only knows whether there is a project to ask about.
+only knows whether there is a project to ask about. An empty answer is final
+for code. A name in prose is then [searched for](../src/jobs/language.rs) as in
+Go to file.
 
 [Usage](../src/usage.rs) parses the source around each reference to say what it
 does there, and never resolves anything itself. It also tells overloads of one

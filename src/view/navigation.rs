@@ -143,16 +143,18 @@ impl View {
         let raw = &t.lines[side][n].raw;
         let at = crate::selection::byte_at(raw, col);
         let language = self.options.language_of(t.file_info);
-        let prose = !crate::lsp::supported(language)
-            || t.styles(language).is_some_and(|styles| {
-                styles.get(side, n).is_some_and(|spans| {
-                    let i = spans.partition_point(|(end, _)| *end <= at);
-                    spans
-                        .get(i)
-                        .is_some_and(|(_, ink)| matches!(*ink, STRING | COMMENT))
-                })
-            });
+        let prose = !crate::lsp::supported(language) || self.quoted(t, side, n, at);
         crate::links::at(raw, at, prose)
+    }
+
+    // Whether this is in a comment or a string.
+    fn quoted(&self, t: &Text, side: usize, n: usize, at: usize) -> bool {
+        let styles = t.styles(self.options.language_of(t.file_info));
+        let spans = styles.as_ref().and_then(|styles| styles.get(side, n));
+        spans.is_some_and(|spans| {
+            let i = spans.partition_point(|(end, _)| *end <= at);
+            (spans.get(i)).is_some_and(|(_, ink)| matches!(*ink, STRING | COMMENT))
+        })
     }
 
     pub(super) fn symbol_at(
@@ -168,14 +170,17 @@ impl View {
             return None;
         }
         let language = self.options.language_of(t.file_info);
-        let (column, word) = language.identifier(&t.lines[side][n].raw, col)?;
+        let raw = &t.lines[side][n].raw;
+        let (column, word) = language.identifier(raw, col)?;
         let (line, start) = t.position(side, n);
+        let at = crate::selection::byte_at(raw, col);
         Some(Position {
             language,
             line,
             column: start + column,
             word,
             base: side == 0,
+            prose: !language.code() || self.quoted(t, side, n, at),
             path: crate::files::relative(hit.path_on_side(snapshot, side == 0)).into_owned(),
         })
     }

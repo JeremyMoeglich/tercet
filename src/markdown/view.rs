@@ -6,6 +6,7 @@ use crate::{
     document::media::Frames,
     find::{self, Find, Pattern},
     icons::{Icon, Icons},
+    language::Language,
     links::{self, Candidates},
     scroll::Paging,
     text_menu,
@@ -23,6 +24,8 @@ const CELL: f32 = 12.;
 pub enum Action {
     Source,
     Look(Candidates),
+    /// Go where the path or name at the caret leads.
+    Follow,
     Open(links::Target),
 }
 
@@ -561,13 +564,41 @@ impl Preview {
             })
     }
 
-    // A path or address in the text, read as in a source file.
-    fn candidates(&self, cells: &[Cell], at: Pos2) -> Option<HoverTarget> {
+    // The text right under the pointer.
+    fn covered(&self, cells: &[Cell], at: Pos2) -> Option<Point> {
         let cell = cells.iter().find(|c| c.covers(at))?;
-        let point = self.point(std::slice::from_ref(cell), at)?;
-        let text = &self.pages.pieces[cell.piece].text[cell.bytes.clone()];
-        let found = links::at(text, point.byte - cell.bytes.start, true)?;
-        Some(HoverTarget::Links((0, cell.piece, cell.bytes.start), found))
+        self.point(std::slice::from_ref(cell), at)
+    }
+
+    // Paths and addresses, read as in a source file.
+    fn candidates(&self, at: Point) -> Option<Candidates> {
+        let text = &self.pages.pieces[at.piece].text;
+        let find = |byte| links::at(text, byte, true);
+        find(at.byte).or_else(|| find(at.byte.checked_sub(1)?))
+    }
+
+    fn name_at(&self, at: Point) -> Option<&str> {
+        let text = &self.pages.pieces[at.piece].text;
+        let name = Language::MARKDOWN.name_at(text, at.byte);
+        Some(&text[name]).filter(|name| !name.is_empty())
+    }
+
+    // Where the reader clicked last, or the start of a selection within one
+    // paragraph, line of code or row.
+    fn caret(&self) -> Option<Point> {
+        let [a, b] = self.selection?;
+        (a.piece == b.piece).then_some(a.min(b))
+    }
+
+    pub fn links(&self) -> Option<Candidates> {
+        self.candidates(self.caret()?)
+    }
+
+    /// The name at the caret, and its version if only one has this text.
+    pub fn name(&self) -> Option<(String, Option<usize>)> {
+        let at = self.caret()?;
+        let name = self.name_at(at)?.to_owned();
+        Some((name, self.pages.pieces[at.piece].side))
     }
 
     fn marks(&self, i: usize) -> Vec<(Range<usize>, Color32)> {
@@ -609,10 +640,10 @@ impl Preview {
     ) -> Option<Action> {
         self.layout.target = match &*hover {
             Some(Hover {
-                target: HoverTarget::Links((_, piece, start), _),
+                target: HoverTarget::Links((_, piece, _), _),
                 link: Some(link),
                 ..
-            }) => Some((*piece, start + link.span.start..start + link.span.end)),
+            }) => Some((*piece, link.span.clone())),
             _ => None,
         };
         if self.compare && self.edits.is_empty() {
@@ -728,10 +759,14 @@ impl Preview {
         };
         let link = at.and_then(|at| self.link(&cells, &images, at));
         let command = ui.input(|i| i.modifiers.command);
-        let pointed = at
+        let covered = at
             .filter(|_| link.is_none() && (menu || command))
-            .and_then(|at| self.candidates(&cells, at));
-        Hover::follow(hover, pointed);
+            .and_then(|at| self.covered(&cells, at));
+        let candidates = covered.and_then(|at| {
+            let found = self.candidates(at)?;
+            Some(HoverTarget::Links((0, at.piece, 0), found))
+        });
+        Hover::follow(hover, candidates);
         let found = hover.as_ref().and_then(|h| h.link.as_ref());
         if menu {
             let target = found.map(|l| &l.target);
@@ -752,12 +787,9 @@ impl Preview {
         } else if response.clicked() {
             if let Some(link) = link {
                 action = self.open(link);
-            } else if let Some(Hover {
-                target: HoverTarget::Links(_, candidates),
-                ..
-            }) = &*hover
-            {
-                action = Some(Action::Look(candidates.clone()));
+            } else if let Some(at) = covered {
+                self.selection = Some([at, at]);
+                action = Some(Action::Follow);
             } else {
                 let at = pointer.and_then(|at| self.point(&cells, at));
                 self.select_unit(at, &response, ui.input(|i| i.modifiers.shift));
@@ -769,7 +801,10 @@ impl Preview {
             response
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text_at_pointer(url);
-        } else if found.is_some() && !menu {
+        } else if !menu
+            && (found.is_some()
+                || !self.layout.embedded && covered.is_some_and(|at| self.name_at(at).is_some()))
+        {
             ui.set_cursor_icon(CursorIcon::PointingHand);
         } else if response.hovered() && (drag || !cells.is_empty()) {
             ui.set_cursor_icon(CursorIcon::Text);

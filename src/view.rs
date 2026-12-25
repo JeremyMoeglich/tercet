@@ -39,7 +39,7 @@ pub enum HoverTarget {
     Symbol(Position),
     Field(usize, usize, usize),
     // The text around the pointer: a page, side and line of a source, or a
-    // piece of a preview and where in it.
+    // piece of a preview.
     Links((usize, usize, usize), Candidates),
 }
 

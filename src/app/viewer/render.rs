@@ -83,6 +83,10 @@ impl App {
                 match action {
                     Some(crate::markdown::Action::Source) => self.switch_view(),
                     Some(crate::markdown::Action::Look(link)) => self.look_for_link(link, None),
+                    Some(crate::markdown::Action::Follow) => {
+                        let target = crate::lsp::Target::Definition;
+                        self.run(ui.ctx(), commands::Action::Symbol(target));
+                    }
                     Some(crate::markdown::Action::Open(target)) => self.open_target(target),
                     None => self.look_up_hover(ui.ctx(), &hit, was_hovering),
                 }
