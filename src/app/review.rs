@@ -118,6 +118,21 @@ impl Session {
         nothing || change.moved()
     }
 
+    fn position(&self, tree: &Tree, listed: bool) -> Option<usize> {
+        match self.route {
+            Route::Gap(at) if !listed || !self.list.all() => Some(at),
+            _ => tree.position(&self.current.as_ref()?.path),
+        }
+    }
+
+    // The step to this changed file leads past the end of the list.
+    fn starts_over(&self, back: bool, path: &str) -> bool {
+        self.list.changes().is_some_and(|tree| {
+            let steps = self.position(tree, false).zip(tree.position(path));
+            steps.is_some_and(|(at, next)| (next < at) != back)
+        })
+    }
+
     pub(super) fn neighbor(&self, back: bool, next: Next) -> Option<String> {
         let listed = next == Next::Listed;
         let tree = if listed {
@@ -125,14 +140,10 @@ impl Session {
         } else {
             self.list.changes()?
         };
-        let gap = match self.route {
-            Route::Gap(at) if !listed || !self.list.all() => Some(at),
-            _ => None,
-        };
         let current = self.current.as_ref().map(|h| h.path.as_str());
         // Page shortcuts follow the displayed list. If the file isn't in
         // it, keep our place even after a lookup or a change of filters.
-        let at = gap.or_else(|| current.and_then(|p| tree.position(p)));
+        let at = self.position(tree, listed);
         let prior = if at.is_none() && listed && current.is_some() {
             self.history
                 .files
@@ -270,6 +281,10 @@ impl App {
             return false;
         };
         let jump = (next != Next::Listed).then_some(Jump::Change { back });
+        if next == Next::Change && self.session.starts_over(back, &hit.path) {
+            let end = if back { "last" } else { "first" };
+            self.message(format!("Continuing at the {end} change"));
+        }
         self.open_at(hit, mode, jump);
         true
     }
@@ -473,4 +488,7 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
         read,
         ["b.rs", "d.rs", "a.rs", "g.txt", "f.png", "c.rs", "e.ttf"]
     );
+    r.current = Some(Hit::file("d.rs"));
+    assert!(!r.starts_over(false, "g.txt") && !r.starts_over(true, "b.rs"));
+    assert!(r.starts_over(false, "b.rs") && r.starts_over(true, "g.txt"));
 }
