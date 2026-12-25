@@ -3,23 +3,21 @@
 use crate::{
     document::{
         Text,
-        media::{Picture, Textures},
+        media::{Cancel, Picture, Textures},
     },
     pages::Spool,
     selection::{SMALL_TEXT_LIMIT, Selection},
     theme::{BORDER, DIM, MINUS, POPUP, button, label},
+    work::Work,
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
 use std::{
     fs::File,
     io::{self, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    time::{Duration, Instant},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+    time::Instant,
 };
 
 const INLINE: usize = 1024 * 1024;
@@ -137,16 +135,6 @@ pub enum Content {
     #[cfg(target_os = "linux")]
     Png,
 }
-struct Task {
-    since: Instant,
-    rx: mpsc::Receiver<Result<Prepared>>,
-    stop: Arc<AtomicBool>,
-}
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
 #[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
 #[cfg(target_os = "linux")]
@@ -161,7 +149,7 @@ impl Drop for Owner {
 
 #[derive(Default)]
 pub struct Transfer {
-    task: Option<Task>,
+    task: Option<(Instant, Work<Result<Prepared>>)>,
     confirm: Option<(Request, Option<u64>)>,
     error: Option<String>,
     #[cfg(target_os = "linux")]
@@ -171,20 +159,14 @@ impl Transfer {
     fn spawn(
         &mut self,
         ctx: &Context,
-        work: impl FnOnce(&AtomicBool) -> Result<Prepared> + Send + 'static,
+        work: impl FnOnce(Cancel) -> Result<Prepared> + Send + 'static,
     ) {
-        let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        self.task = Some(Task {
-            since: Instant::now(),
-            rx,
-            stop: stop.clone(),
+        let work = Work::thread(ctx, move |cancel| {
+            // Without a result it would seem to go on forever.
+            catch_unwind(AssertUnwindSafe(|| work(cancel)))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Copy worker stopped")))
         });
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(work(&stop));
-            ctx.request_repaint();
-        });
+        self.task = Some((Instant::now(), work));
     }
     fn copy_now(&mut self, ctx: &Context, value: String) {
         self.task = None;
@@ -199,9 +181,7 @@ impl Transfer {
             return self.copy_now(ctx, value.to_owned());
         }
         let request = Request::Text { text, selection };
-        self.spawn(ctx, move |stop| {
-            request.prepare(|| stop.load(Ordering::Relaxed))
-        });
+        self.spawn(ctx, move |cancel| request.prepare(cancel));
     }
     pub fn patch(
         &mut self,
@@ -210,17 +190,15 @@ impl Transfer {
         path: String,
         hunk: Option<(usize, usize)>,
     ) {
-        self.spawn(ctx, move |stop| {
-            Request::Patch(s, path, hunk).prepare(|| stop.load(Ordering::Relaxed))
+        self.spawn(ctx, move |cancel| {
+            Request::Patch(s, path, hunk).prepare(cancel)
         });
     }
     pub fn raw(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
         if range.len() <= SMALL_TEXT_LIMIT {
             return self.copy_now(ctx, data[range].to_owned());
         }
-        self.spawn(ctx, move |stop| {
-            Request::Raw(data, range).prepare(|| stop.load(Ordering::Relaxed))
-        });
+        self.spawn(ctx, move |cancel| Request::Raw(data, range).prepare(cancel));
     }
     pub fn cells(&mut self, ctx: &Context, cells: crate::table::Cells) {
         if let Some(text) = cells.single()
@@ -228,9 +206,7 @@ impl Transfer {
         {
             return self.copy_now(ctx, text.to_owned());
         }
-        self.spawn(ctx, move |stop| {
-            Request::Cells(cells).prepare(|| stop.load(Ordering::Relaxed))
-        });
+        self.spawn(ctx, move |cancel| Request::Cells(cells).prepare(cancel));
     }
     pub fn json_string(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
         if range.len() <= SMALL_TEXT_LIMIT
@@ -238,7 +214,7 @@ impl Transfer {
         {
             return self.copy_now(ctx, value);
         }
-        self.spawn(ctx, move |stop| {
+        self.spawn(ctx, move |cancel| {
             let raw = &data[range.clone()];
             let request = if raw.contains('\\') {
                 let text: String = serde_json::from_str(raw)?;
@@ -247,13 +223,13 @@ impl Transfer {
             } else {
                 Request::Raw(data, range.start + 1..range.end - 1)
             };
-            request.prepare(|| stop.load(Ordering::Relaxed))
+            request.prepare(cancel)
         });
     }
     /// Encode a picture and offer it without a file.
     pub fn picture(&mut self, ctx: &Context, picture: Arc<Picture>, textures: Textures) {
-        self.spawn(ctx, move |stop| {
-            let image = picture.image(&textures, &|| stop.load(Ordering::Relaxed))?;
+        self.spawn(ctx, move |cancel| {
+            let image = picture.image(&textures, cancel)?;
             drop(textures);
             #[cfg(target_os = "linux")]
             {
@@ -270,7 +246,7 @@ impl Transfer {
                     height: image.height() as usize,
                     bytes: image.into_raw().into(),
                 };
-                if !stop.load(Ordering::Relaxed) {
+                if !cancel() {
                     arboard::Clipboard::new()?.set_image(data)?;
                 }
                 Ok(Prepared::Saved)
@@ -282,7 +258,7 @@ impl Transfer {
     }
     /// Since when, if anything is being copied.
     pub fn since(&self) -> Option<Instant> {
-        self.task.as_ref().map(|task| task.since)
+        self.task.as_ref().map(|(since, _)| *since)
     }
     pub fn modal(&self) -> bool {
         self.confirm.is_some() || self.error.is_some()
@@ -302,16 +278,8 @@ impl Transfer {
             }
             self.owner = None;
         }
-        let Some(task) = &self.task else {
+        let Some(result) = self.task.as_mut().and_then(|(_, work)| work.take()) else {
             return;
-        };
-        let result = match task.rx.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Copy worker stopped")),
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(150));
-                return;
-            }
         };
         self.task = None;
         match result {
@@ -319,9 +287,9 @@ impl Transfer {
             Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
             #[cfg(not(target_os = "linux"))]
             Ok(Prepared::Large(file, Content::Text)) => {
-                self.spawn(ctx, move |stop| {
+                self.spawn(ctx, move |cancel| {
                     let text = io::read_to_string(file)?;
-                    if !stop.load(Ordering::Relaxed) {
+                    if !cancel() {
                         arboard::Clipboard::new()?.set_text(text)?;
                     }
                     Ok(Prepared::Saved)
@@ -408,8 +376,7 @@ impl Transfer {
         if let Some(save) = action
             && let Some((req, _)) = self.confirm.take()
         {
-            self.spawn(ctx, move |stop| {
-                let cancelled = || stop.load(Ordering::Relaxed);
+            self.spawn(ctx, move |cancel| {
                 if save {
                     let Some(path) = rfd::FileDialog::new()
                         .set_file_name(if matches!(req, Request::Patch(..)) {
@@ -424,15 +391,15 @@ impl Transfer {
                     let mut temp =
                         tempfile::NamedTempFile::new_in(path.parent().context("No folder")?)?;
                     let mut out = io::BufWriter::new(temp.as_file_mut());
-                    req.write(&mut out, cancelled)?;
+                    req.write(&mut out, cancel)?;
                     out.flush()?;
                     drop(out);
-                    ensure!(!cancelled(), "Cancelled");
+                    ensure!(!cancel(), "Cancelled");
                     temp.persist(path)?;
                     Ok(Prepared::Saved)
                 } else {
                     let mut out = io::BufWriter::new(Spool::default());
-                    req.write(&mut out, cancelled)?;
+                    req.write(&mut out, cancel)?;
                     Ok(Prepared::Large(out.into_inner()?.finish()?, Content::Text))
                 }
             });

@@ -23,7 +23,6 @@ pub(super) struct Scanner {
     pub generation: Generation,
     queue: Sender<(Scan, Receiver<()>)>,
     cancel: Option<Sender<()>>,
-    analysis: Arc<Mutex<Option<Sender<()>>>>,
     session: Arc<remote::Session>,
 }
 
@@ -38,7 +37,8 @@ const RETRY: Duration = Duration::from_secs(1);
 
 struct Analysis {
     snapshot: Arc<Snapshot>,
-    cancel: Receiver<()>,
+    // The scan it belongs to, and its place among the analyses of that scan.
+    tickets: [Ticket; 2],
     // Nobody receives here once the snapshot is out.
     early: SyncSender<Repeats>,
 }
@@ -47,7 +47,6 @@ struct Analysis {
 struct Worker {
     emit: Emit,
     analyze: Sender<Analysis>,
-    analysis: Arc<Mutex<Option<Sender<()>>>>,
     session: Arc<remote::Session>,
 }
 
@@ -58,14 +57,16 @@ impl Scanner {
         let (analyze, work) = mpsc::channel::<Analysis>();
         let send = emit.clone();
         thread::spawn(move || {
-            while let Ok(job) = work.recv() {
-                let Analysis {
-                    snapshot,
-                    cancel,
-                    early,
-                } = work.try_iter().last().unwrap_or(job);
-                let cancel = Mutex::new(cancel);
-                let stale = || cancelled(&cancel.lock().unwrap());
+            for Analysis {
+                snapshot,
+                tickets,
+                early,
+            } in work
+            {
+                let stale = || tickets.iter().any(Ticket::stale);
+                if stale() {
+                    continue;
+                }
                 let id = Arc::downgrade(&snapshot);
                 let links = crate::overlap::find(&snapshot, stale, |repeats| {
                     if let Err(mpsc::SendError(repeats)) = early.send(repeats) {
@@ -81,7 +82,6 @@ impl Scanner {
         let worker = Worker {
             emit,
             analyze,
-            analysis: Default::default(),
             session: Default::default(),
         };
         // One worker can take the new selection while Git finishes a slow
@@ -104,7 +104,6 @@ impl Scanner {
             generation: Generation::default(),
             queue,
             cancel: None,
-            analysis: worker.analysis,
             session: worker.session,
         }
     }
@@ -117,7 +116,6 @@ impl Scanner {
     pub fn stop(&mut self) {
         self.generation.cancel();
         self.cancel = None;
-        *self.analysis.lock().unwrap() = None;
     }
 
     pub fn submit(
@@ -136,15 +134,9 @@ impl Scanner {
             preview,
         };
         let (tx, rx) = mpsc::channel();
-        let mut analysis = self.analysis.lock().unwrap();
         self.cancel = Some(tx);
-        *analysis = None;
         let _ = self.queue.send((scan, rx));
     }
-}
-
-fn cancelled(cancel: &Receiver<()>) -> bool {
-    matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Disconnected))
 }
 
 // Whether the folders this compares or was opened from are no longer there.
@@ -191,6 +183,7 @@ impl Worker {
         let emit = |event| (self.emit)(Some(&id), event);
         let mut watch: Option<Watch> = None;
         let mut pair = location.pair().map(|pair| pair::Scanner::new(pair.clone()));
+        let analyses = Generation::default();
         let mut missed_edits = false;
         let mut lost = false;
         let mut changes = Changes::All;
@@ -240,23 +233,14 @@ impl Worker {
                         s.files.len(),
                         start.elapsed()
                     );
-                    let early = {
-                        let mut analysis = self.analysis.lock().unwrap();
-                        if stale() {
-                            return;
-                        }
-                        let (tx, cancel) = mpsc::channel();
-                        *analysis = Some(tx);
-                        // Without a buffer, a result is either received
-                        // or left for the worker to deliver itself.
-                        let (early, rx) = mpsc::sync_channel(0);
-                        let _ = self.analyze.send(Analysis {
-                            snapshot: s.snapshot.clone(),
-                            cancel,
-                            early,
-                        });
-                        rx
-                    };
+                    // Without a buffer, a result is either received
+                    // or left for the worker to deliver itself.
+                    let (send, early) = mpsc::sync_channel(0);
+                    let _ = self.analyze.send(Analysis {
+                        snapshot: s.snapshot.clone(),
+                        tickets: [id.clone(), analyses.start()],
+                        early: send,
+                    });
                     let mut count = || match &mut pair {
                         Some(pair) => Ok(pair.count(&s, crate::diff::counts, &stale)),
                         None => git::scan_stats(&s, &stale),
@@ -377,7 +361,7 @@ impl Worker {
 }
 
 #[test]
-fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
+fn returning_does_not_wait_for_previous_work_or_skip_anything() {
     let dir = tercet_repo::fixtures::init();
     let root = dir.path();
     let cmp = Compare {
@@ -389,7 +373,11 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     let (events, rx) = mpsc::channel();
     let (release, gate) = mpsc::channel();
     let gate = Mutex::new(gate);
+    let (moves, analyzed) = mpsc::channel();
     let mut scanner = Scanner::new(Arc::new(move |ticket, event| {
+        if let Event::Moves(snapshot, _) = &event {
+            let _ = moves.send(snapshot.clone());
+        }
         if let Event::Snapshot {
             snapshot,
             changes,
@@ -418,9 +406,12 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     assert!(changes.affects(&previous, &fresh, "file"));
     std::fs::write(root.join("new"), "new").unwrap();
     scanner.submit(location.clone(), Some(previous.clone()), Preview::default());
-    let (id, _, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
+    let (id, latest, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
     assert_eq!(id, 3);
     assert!(tree_changed);
+    // However many scans were replaced, the last one is analyzed.
+    let latest = Arc::downgrade(&latest);
+    while !analyzed.recv_timeout(timeout).unwrap().ptr_eq(&latest) {}
 }
 
 #[test]

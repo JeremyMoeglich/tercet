@@ -6,10 +6,11 @@ use crate::{
     pages::{Book, ROWS},
     scroll::Extent,
     theme::*,
+    work::Work,
     wrap::Flow,
 };
 use eframe::egui::{Mesh, Rect, Shape, Ui, pos2, vec2};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 #[derive(Default)]
 pub struct Overview {
@@ -21,7 +22,7 @@ pub struct Overview {
     tail: usize,
     book: Weak<Book>,
     count: usize,
-    samples: Arc<OnceLock<Vec<Sample>>>,
+    samples: Work<Vec<Sample>>,
 }
 
 pub enum Ink<'a> {
@@ -49,19 +50,16 @@ impl Overview {
         self.count = extent.count;
         self.tail = extent.tail_rows;
         self.mesh = None;
-        self.samples = Arc::default();
-        let slot = Arc::downgrade(&self.samples);
-        let ctx = ui.ctx().clone();
         let marks_only = self.marks_only;
-        std::thread::spawn(move || {
+        self.samples = Work::thread(ui.ctx(), move |cancel| {
             const N: usize = 1024;
             let blocks = (extent.count - 1) as f64 + extent.tail_rows as f64 / ROWS as f64;
             let mut samples = Vec::with_capacity(N);
             for i in 0..N {
-                let Some(book) = key.upgrade() else { return };
-                if slot.strong_count() == 0 {
-                    return;
-                }
+                // Nobody looks at the rest any more.
+                let Some(book) = key.upgrade().filter(|_| !cancel()) else {
+                    break;
+                };
                 let at = |i| blocks * i as f64 / N as f64;
                 let block = at(i);
                 let text = if marks_only {
@@ -75,10 +73,7 @@ impl Overview {
                 let changes = [0, 1].map(|s| book.change_at(s, first, end));
                 samples.push(Sample { text, changes });
             }
-            if let Some(slot) = slot.upgrade() {
-                let _ = slot.set(samples);
-                ctx.request_repaint();
-            }
+            samples
         });
     }
 

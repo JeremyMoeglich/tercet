@@ -180,11 +180,11 @@ that replaces them. The [content search](../src/app/results.rs) is the only
 list kept after its picker closes. The session owns it, and the dialog and F4
 work on that one copy.
 
-Keep blocking I/O off the UI thread and the small CPU pool. Use
-[Work](../src/work.rs) for bounded calculations that can finish in the
-current frame or continue in the pool. Keep caches in memory, scoped to
-the source that makes them valid. New viewer state needs no entry in
-the recent places file. Decoded content of any size goes into a
+Keep blocking I/O off the UI thread. A view that waits for one result holds
+it as [Work](../src/work.rs), which is done in the current frame, in a small
+pool or on its own thread. Keep caches in memory, scoped to the source that
+makes them valid. New viewer state needs no entry in the recent places file.
+Decoded content of any size goes into a
 [Spool](../src/pages/spool.rs), which turns to the disk only for the largest. A program
 that needs a path gets a [scratch folder](../repo/src/scratch.rs), which the
 next window removes after a crash. Nothing else leaves temporary files.

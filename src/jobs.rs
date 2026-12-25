@@ -467,15 +467,9 @@ impl Jobs {
         name: String,
         open: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) {
-        let id = self.scan.generation.current();
-        let emit = self.send.clone();
-        thread::spawn(move || {
-            if let Err(e) = open() {
-                emit(
-                    Some(&id),
-                    Event::Error(format!("Could not open {name} · {e}")),
-                );
-            }
+        self.background(self.scan.generation.current(), move |_| {
+            let e = open().err()?;
+            Some(Event::Error(format!("Could not open {name} · {e}")))
         });
     }
     pub fn cancel(&self) {
@@ -517,15 +511,16 @@ impl Jobs {
         self.background(self.query.start(), task);
     }
 
-    fn background(
+    // Always runs, since it may be something the user asked the desktop to do.
+    // Only the result is dropped when nobody waits for it any more.
+    fn background<E: Into<Option<Event>>>(
         &self,
         ticket: Ticket,
-        task: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Event + Send + 'static,
+        task: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> E + Send + 'static,
     ) {
         let emit = self.send.clone();
         thread::spawn(move || {
-            if !ticket.stale() {
-                let event = task(&|| ticket.stale());
+            if let Some(event) = task(&|| ticket.stale()).into() {
                 emit(Some(&ticket), event);
             }
         });
@@ -609,15 +604,14 @@ impl Jobs {
         });
     }
     pub fn desktop(&self, action: crate::desktop::Desktop, root: PathBuf, path: PathBuf) {
-        let id = self.scan.generation.current();
-        let emit = self.send.clone();
-        thread::spawn(move || {
-            let event = match action.run(&root, &path) {
-                Ok(None) => return,
-                Ok(Some(message)) => Event::Message(message),
-                Err(e) => Event::Error(format!("{} · {} · {e}", action.label(), path.display())),
-            };
-            emit(Some(&id), event);
+        self.background(self.scan.generation.current(), move |_| {
+            match action.run(&root, &path) {
+                Ok(message) => message.map(Event::Message),
+                Err(e) => {
+                    let (label, path) = (action.label(), path.display());
+                    Some(Event::Error(format!("{label} · {path} · {e}")))
+                }
+            }
         });
     }
     pub fn folder(&self, request: Folder) {

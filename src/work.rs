@@ -83,9 +83,25 @@ impl<T: Send + Sync + 'static> Work<T> {
         }
     }
 
+    /// Move a finished result out. One that isn't ready goes on.
+    pub fn take(&mut self) -> Option<T> {
+        self.get()?;
+        match std::mem::take(self) {
+            Self::Empty => None,
+            Self::Ready(value) => Some(value),
+            Self::Pending(result) => match Arc::try_unwrap(result) {
+                Ok(result) => result.into_inner(),
+                Err(result) => {
+                    *self = Self::Pending(result);
+                    None
+                }
+            },
+        }
+    }
+
     pub fn background(
         ctx: &Context,
-        run: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+        run: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> T + Send + 'static,
     ) -> Self {
         let (work, job) = Self::job(ctx, run);
         POOL.send(job).unwrap();
@@ -95,7 +111,7 @@ impl<T: Send + Sync + 'static> Work<T> {
     // For a job that reads from disk.
     pub fn thread(
         ctx: &Context,
-        run: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+        run: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> T + Send + 'static,
     ) -> Self {
         let (work, job) = Self::job(ctx, run);
         std::thread::spawn(job);
@@ -104,7 +120,7 @@ impl<T: Send + Sync + 'static> Work<T> {
 
     fn job(
         ctx: &Context,
-        run: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+        run: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> T + Send + 'static,
     ) -> (Self, Job) {
         let result = Arc::new(OnceLock::new());
         let target = Arc::downgrade(&result);
@@ -117,6 +133,8 @@ impl<T: Send + Sync + 'static> Work<T> {
             let value = run(&cancelled);
             if let Some(target) = target.upgrade() {
                 let _ = target.set(value);
+                // The frame that this asks for may want to take the value.
+                drop(target);
                 ctx.request_repaint();
             }
         };
@@ -162,4 +180,28 @@ impl Slice<'_> {
             Self::Worker(cancel) => cancel(),
         }
     }
+}
+
+#[test]
+fn a_result_can_be_taken_in_the_frame_that_it_asks_for() {
+    let ctx = Context::default();
+    let (repaint, frame) = mpsc::channel();
+    let (drawn, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = repaint.send(());
+        // Hold the worker here while the frame is drawn.
+        let _ = wait.lock().unwrap().recv();
+    });
+    let (finish, gate) = mpsc::channel::<()>();
+    let mut work = Work::thread(&ctx, move |cancel| {
+        let _ = gate.recv();
+        cancel()
+    });
+    assert_eq!(work.take(), None);
+    finish.send(()).unwrap();
+    frame.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(work.take(), Some(false));
+    assert!(matches!(work, Work::Empty));
+    drop(drawn);
 }
