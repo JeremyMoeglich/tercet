@@ -12,6 +12,8 @@ use std::{
 };
 
 const SEGMENT: usize = 4096;
+// Longer lines go on in the next block.
+const BLOCK_BYTES: usize = 512 * 1024;
 
 // One sparse record per changed block, shared by both sides of the
 // minimap and change navigation. Each mask bit covers sixteen rows.
@@ -303,7 +305,7 @@ fn index_utf8(file: File, output: &Output, mut block: Block) -> Result<()> {
         }
         let mut start = 0;
         for (i, &byte) in buffer[..n].iter().enumerate() {
-            if block.len >= 512 * 1024 && byte & 0xC0 != 0x80 && byte != b'\n' {
+            if block.len >= BLOCK_BYTES && byte & 0xC0 != 0x80 && byte != b'\n' {
                 column = tail_column(column, &buffer[start..i]);
                 start = i;
                 publish(&mut block, (line, column));
@@ -377,7 +379,21 @@ fn stream(
                 read == n && result == encoding_rs::CoderResult::InputEmpty,
                 "Decoder buffer exhausted"
             );
-            for s in data.split_inclusive('\n') {
+            for mut s in data.split_inclusive('\n') {
+                // At the same places as in a file, however little of it the
+                // input returns at a time.
+                while block.len() + s.len() > BLOCK_BYTES {
+                    let end = s.ceil_char_boundary(BLOCK_BYTES.saturating_sub(block.len()));
+                    if matches!(&s[end..], "" | "\n") {
+                        break;
+                    }
+                    block.extend_from_slice(&s.as_bytes()[..end]);
+                    at.1 += s[..end].encode_utf16().count();
+                    s = &s[end..];
+                    flush(&mut block, start, rows)?;
+                    start = at;
+                    rows = 0;
+                }
                 block.extend_from_slice(s.as_bytes());
                 if s.ends_with('\n') {
                     rows += 1;
@@ -385,7 +401,7 @@ fn stream(
                 } else {
                     at.1 += s.encode_utf16().count();
                 }
-                if rows == ROWS || block.len() >= 512 * 1024 {
+                if rows == ROWS {
                     flush(&mut block, start, rows)?;
                     start = at;
                     rows = 0;

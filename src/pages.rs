@@ -595,6 +595,32 @@ mod tests {
     }
 
     #[test]
+    fn long_lines_are_cut_at_the_same_places_wherever_they_come_from() -> Result<()> {
+        struct Pipe(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Pipe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(4099);
+                self.0.read(&mut buf[..n])
+            }
+        }
+        let line = "東京ü 🦀 item ".repeat(300) + "\n";
+        let text = line.repeat(400) + &line.trim_end().repeat(300) + "\n\nend";
+        let (_dir, file) = live(text.as_bytes())?;
+        let pipe = Input::Expanded(Box::new(Pipe(std::io::Cursor::new(text.into()))));
+        let [file, pipe] = [file, Source::new(pipe, vec![], 0)].map(|src| {
+            let side = Side::new(src, false, UTF_8)?;
+            side.reach(usize::MAX, &|| false)?;
+            let index = side.index();
+            let blocks = index.blocks.iter().map(|b| (b.offset, b.len, b.at));
+            anyhow::Ok((blocks.collect::<Vec<_>>(), index.tail_rows))
+        });
+        let file = file?;
+        assert!(file.0.len() > 4);
+        assert_eq!(file, pipe?);
+        Ok(())
+    }
+
+    #[test]
     fn an_error_leaves_what_was_read_before_it() -> Result<()> {
         struct Broken;
         impl std::io::Read for Broken {
