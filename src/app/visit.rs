@@ -123,6 +123,10 @@ impl Session {
             context,
             bookmark: self.bookmark.clone(),
             archive: self.archive.clone(),
+            within: (self.within())
+                .filter(|_| pending.is_none())
+                .map(|(_, symbol)| symbol.within.clone())
+                .unwrap_or_default(),
             viewport: matches!(pending, None | Some(Jump::Restore { .. })).then_some(position),
             mode: self.file_mode,
             split: view.split,
@@ -236,13 +240,14 @@ impl Session {
         self.forward = History::default();
     }
 
-    fn visit_row(&self, ui: &mut Ui, visit: &Visit) -> Response {
+    // Which version it shows, or how.
+    fn version(&self, visit: &Visit) -> &str {
         let [before, after] = self.side_labels();
         let format = match (visit.options.format, visit.bookmark.as_deref()) {
             (Format::Auto, Some(Bookmark::Table(_))) => Format::Table,
             (format, _) => format,
         };
-        let version = match self.only_for(&visit.hit).unwrap_or(visit.mode) {
+        match self.only_for(&visit.hit).unwrap_or(visit.mode) {
             _ if !matches!(format, Format::Auto | Format::Lines | Format::Text) => {
                 format.about().short
             }
@@ -252,13 +257,26 @@ impl Session {
             Mode::Previous => before,
             Mode::Current => after,
             Mode::Compare => "Diff",
-        };
+        }
+    }
+
+    // The version is only worth a word where it isn't the one on screen.
+    fn visit_row(&self, ui: &mut Ui, visit: &Visit, shown: &str) -> Response {
         let path = visit.archive.location(visit, self.s.as_deref());
         let width = ui.available_width();
-        let name = fit(ui, &path, width - measure(ui, version) - 34.);
+        let version = Some(self.version(visit)).filter(|v| *v != shown);
+        let within = fit_within(ui, &visit.within, width * 0.5, 13.);
+        let mut detail = within.unwrap_or_default();
+        if let Some(version) = version.filter(|v| !v.is_empty()) {
+            if !detail.is_empty() {
+                detail.push_str("  ·  ");
+            }
+            detail.push_str(version);
+        }
+        let name = fit(ui, &path, width - measure(ui, &detail) - 34.);
         ui.add(
             Button::new(name)
-                .shortcut_text(version)
+                .shortcut_text(detail)
                 .min_size(vec2(width, 25.)),
         )
         .on_hover_text(path)
@@ -381,6 +399,7 @@ impl App {
             context: None,
             bookmark: prior.and_then(|v| v.bookmark.clone()),
             archive: prior.map(|v| v.archive.clone()).unwrap_or_default(),
+            within: String::new(),
             viewport: resume.and_then(|v| v.viewport),
             mode,
             split: resume.map_or(self.preferences.split, |v| v.split),
@@ -666,7 +685,7 @@ impl App {
         let mut steps = button.clicked().then_some(1);
         if !visits.is_empty() || comparison.is_some() {
             button.context_menu(|ui| {
-                ui.set_width(330.);
+                ui.set_width((ui.ctx().content_rect().width() - 24.).min(450.));
                 if let Some(c) = comparison {
                     if ui.add(Button::new(c.location.label()).truncate()).clicked() {
                         steps = Some(visits.len() + 1);
@@ -676,10 +695,14 @@ impl App {
                         ui.separator();
                     }
                 }
+                let here = r.visit();
+                let shown = here.as_ref().map_or("", |v| r.version(v));
                 let list = ScrollArea::vertical().max_height(300.);
                 list.show_rows(ui, 25., visits.len(), |ui, rows| {
                     for i in rows {
-                        if r.visit_row(ui, &visits[visits.len() - i - 1]).clicked() {
+                        if r.visit_row(ui, &visits[visits.len() - i - 1], shown)
+                            .clicked()
+                        {
                             steps = Some(i + 1);
                             ui.close();
                         }

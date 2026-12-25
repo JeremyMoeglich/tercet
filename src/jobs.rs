@@ -64,6 +64,8 @@ pub enum Event {
     DefaultBranch(Option<(String, String)>),
     Remotes(Result<Vec<(String, remote::Link)>, String>),
     Listing(Result<remote::Listing, String>),
+    // The function or type around each result of a text search.
+    Around(Vec<String>),
     // With the IDs of the commits that are completely reviewed.
     Log(Result<(history::Page, HashSet<String>), String>),
     Revisions(Result<History, String>),
@@ -252,7 +254,13 @@ impl Jobs {
                         search::content(&s, &p, base, &options, &disk, cancel)
                     }
                 };
+                // The places are worth no wait.
+                let places = hits.as_ref().map_or(vec![], Clone::clone);
                 emit(Some(&id), Event::Results(readable(hits), Origin::Search));
+                emit(
+                    Some(&id),
+                    Event::Around(search::around(&s, &places, cancel)),
+                );
             }
         });
         let hovers = Generation::default();

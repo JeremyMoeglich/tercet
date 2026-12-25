@@ -33,6 +33,7 @@ mod repeats;
 mod scroll;
 mod search;
 mod selection;
+mod symbols;
 mod table;
 mod text_menu;
 mod theme;

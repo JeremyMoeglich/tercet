@@ -415,6 +415,7 @@ impl App {
                     r.view.find.invalidate();
                 }
                 r.view.layouts = Default::default();
+                r.view.symbols = Default::default();
                 r.view.selection = None;
                 r.view.occurrences = Default::default();
             }

@@ -81,6 +81,7 @@ pub struct View {
     pub reading_page: usize,
     pub layouts: crate::wrap::Cache,
     pub overview: crate::minimap::Overview,
+    pub symbols: crate::symbols::Symbols,
     pub mode: Mode,
     // The rows that positions here count in. The preference can change
     // while this view is out of sight.

@@ -4,11 +4,12 @@ use crate::{
     document::Text,
     files::{self, Files},
     language::SYNTAX,
+    symbols::{self, Symbol},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use serde_json::{Value, json};
-use std::{borrow::Cow, path::PathBuf};
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
 use two_face::re_exports::syntect::{
     easy::ScopeRangeIterator,
     parsing::{ParseState, Scope, ScopeStack},
@@ -16,22 +17,15 @@ use two_face::re_exports::syntect::{
 
 const LIMIT: usize = 10_000;
 
-pub struct Symbol {
-    pub name: String,
-    pub detail: String,
-    pub line: usize,
-    pub column: usize,
-}
-
 #[derive(Default)]
 pub struct Outline {
-    items: Vec<Symbol>,
+    items: Arc<[Symbol]>,
     matches: Vec<usize>,
     pub local: bool,
 }
 
 impl Outline {
-    pub fn new(items: Vec<Symbol>) -> Self {
+    pub fn new(items: Arc<[Symbol]>) -> Self {
         Self {
             items,
             ..Self::default()
@@ -70,14 +64,15 @@ impl Outline {
         self.matches = scores.into_iter().map(|(_, i)| i).collect();
     }
 
-    /// The last symbol up to this position, or else the first. A line that
-    /// declares something belongs to it from its start.
+    /// The symbol around this position, or else the last one before it or the
+    /// first of all. A line that declares something belongs to it from its start.
     pub fn at(&self, line: usize, column: usize) -> usize {
         let next = (self.items).partition_point(|s| (s.line, s.column) <= (line, column));
         let starts = |i: usize| self.items.get(i).is_some_and(|s| s.line == line);
         match next.checked_sub(1) {
-            Some(last) if starts(last) || !starts(next) => last,
+            Some(last) if starts(last) => last,
             _ if starts(next) => next,
+            Some(last) => symbols::around(&self.items, line).unwrap_or(last),
             _ => 0,
         }
     }
@@ -119,29 +114,11 @@ impl Session {
         }
         let local = items.is_empty();
         if local {
-            ensure!(!cancel(), "Cancelled");
-            let side = usize::from(!base);
-            if let Some(book) = &text.book {
-                let size = book
-                    .output_size(side)
-                    .context("Wait for file indexing to finish")?;
-                ensure!(
-                    size <= 16 << 20,
-                    "Outline limited to 16 MiB · Use Find in file"
-                );
-                let mut data = Vec::with_capacity(size as usize);
-                book.write_side(side, &mut data, &cancel)?;
-                items = declarations(language, std::str::from_utf8(&data)?.lines(), cancel)?;
-            } else {
-                items = declarations(
-                    language,
-                    text.lines[side].iter().map(|l| l.raw.as_str()),
-                    cancel,
-                )?;
-            }
+            let text = symbols::contents(text, usize::from(!base), &cancel)?;
+            items = declarations(language, text.lines(), cancel)?;
         }
         Ok(Outline {
-            items,
+            items: items.into(),
             local,
             ..Outline::default()
         })
@@ -213,12 +190,12 @@ fn collect(entries: &Value, uri: &str, parent: &str, out: &mut Vec<Symbol>) {
                     detail.extend(first.chars().take(120));
                 }
             }
-            out.push(Symbol {
-                name: name.chars().take(256).collect(),
+            out.push(Symbol::new(
+                name,
                 detail,
-                line: p["line"].as_u64().unwrap() as usize,
-                column: p["character"].as_u64().unwrap_or(0) as usize,
-            });
+                p["line"].as_u64().unwrap() as usize,
+                p["character"].as_u64().unwrap_or(0) as usize,
+            ));
         }
         collect(&item["children"], uri, name, out);
     }
@@ -316,12 +293,8 @@ fn declarations<'a>(
                 whole.name.push_str(name);
                 continue;
             }
-            items.push(Symbol {
-                name: name.into(),
-                detail: kind.into(),
-                line: n,
-                column: line[..r.start].encode_utf16().count(),
-            });
+            let column = line[..r.start].encode_utf16().count();
+            items.push(Symbol::new(name, kind, n, column));
             if items.len() == LIMIT {
                 break 'lines;
             }
@@ -384,12 +357,7 @@ fn patched<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Symbol> {
             None
         };
         before = line;
-        items.extend(name.map(|name| Symbol {
-            name: name.chars().take(256).collect(),
-            detail: "file".into(),
-            line: n,
-            column: 0,
-        }));
+        items.extend(name.map(|name| Symbol::new(&name, "file", n, 0)));
     }
     items.truncate(LIMIT);
     items
@@ -397,12 +365,7 @@ fn patched<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Symbol> {
 
 #[test]
 fn a_position_belongs_to_the_last_symbol_before_it() {
-    let symbol = |(line, column)| Symbol {
-        name: String::new(),
-        detail: String::new(),
-        line,
-        column,
-    };
+    let symbol = |(line, column)| Symbol::new("", "", line, column);
     let outline = Outline::new([(4, 7), (9, 5), (9, 12), (20, 3)].map(symbol).into());
     for (position, expected) in [
         ((0, 0), 0),
@@ -430,8 +393,8 @@ fn snapshot_symbols_are_declarations_with_whole_names() -> Result<()> {
     };
     for (language, text, expected) in [
         (
-            "TypeScript",
-            "// function decoy() {}\nclass Test {\n  /*🦀*/ run(a: N.IR): Set<IR> { hello(); }\n}\nfunction hello() {}",
+            "Svelte",
+            "<script lang=\"ts\">\nclass Test {\n  /*🦀*/ run(a: N.IR): Set<IR> { hello(); }\n}\nfunction hello() {}\n</script>",
             "Test 1:6, run 2:9, hello 4:9",
         ),
         (

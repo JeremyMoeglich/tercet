@@ -2229,3 +2229,25 @@ fn a_link_stands_for_its_file_unless_the_link_itself_changed() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn text_results_know_the_function_around_them() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("a.rs"), "fn old() {\n    find();\n}\n")?;
+    fs::write(root.join("b.txt"), "find\n")?;
+    commit(root);
+    fs::write(root.join("a.rs"), "// 1\nfn new() {\n    find();\n}\n")?;
+    let s = git::index(root, &git::Local::All.comparison())?.snapshot;
+    let names = |files: Files, base| -> Result<Vec<String>> {
+        let disk = Default::default();
+        let mut hits = search::content(&files, "find", base, &Default::default(), &disk, || false)?;
+        // A fuzzy search puts the best matches first, whatever their file.
+        hits.reverse();
+        Ok(search::around(&files, &hits, || false))
+    };
+    assert_eq!(names(Files::Comparison(s.clone()), true)?, ["", "old"]);
+    assert_eq!(names(Files::Comparison(s), false)?, ["", "new"]);
+    assert_eq!(names(Files::Folder(root.into()), false)?, ["", "new"]);
+    Ok(())
+}

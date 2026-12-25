@@ -29,7 +29,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
-pub use symbols::{Outline, Symbol};
+pub use symbols::Outline;
 use url::Url;
 pub use uses::Uses;
 

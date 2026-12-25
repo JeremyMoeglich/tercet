@@ -118,7 +118,7 @@ fn navigate(
         Target::Definition => search::Options::definition(pos.language),
         Target::References => search::Options::WORD,
     };
-    let hits = search::content(
+    let mut hits = search::content(
         &files,
         &pos.word,
         pos.base,
@@ -126,5 +126,12 @@ fn navigate(
         &Default::default(),
         cancel,
     );
+    if let Ok(hits) = &mut hits
+        && hits.len() > 1
+    {
+        for (within, hit) in search::around(&files, hits, cancel).into_iter().zip(hits) {
+            hit.within = within;
+        }
+    }
     Event::Results(hits.map_err(|e| format!("{e:#}")), Origin::Words)
 }

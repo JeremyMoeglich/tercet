@@ -2,7 +2,8 @@
 //! the references. The syntax around each one tells a call from a mention and
 //! a write from a read, so nothing here resolves names or types.
 use crate::language::Language;
-use tree_sitter::{Node, Parser, Range, Tree};
+use std::ops::ControlFlow;
+use tree_sitter::{Node, ParseOptions, Parser, Range, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -11,6 +12,18 @@ pub enum Kind {
     Field,
     Variant,
     Value,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Type => "type",
+            Self::Field => "field",
+            Self::Variant => "variant",
+            Self::Value => "value",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,15 +76,42 @@ pub struct Source<'a> {
     tree: Tree,
 }
 
-fn parser(language: Language) -> Option<Parser> {
+/// What a node declares, such as a function.
+pub struct Declared<'a, 't> {
+    pub word: &'a str,
+    pub name: &'a str,
+    pub node: Node<'t>,
+}
+
+impl Declared<'_, '_> {
+    // A type gives its name to the functions in it.
+    pub fn owns(&self) -> bool {
+        matches!(self.word, "impl" | "trait" | "interface" | "class")
+    }
+
+    // A value is local to the function that has it.
+    pub fn value(&self) -> bool {
+        matches!(self.word, "const" | "static" | "let" | "var")
+    }
+}
+
+fn grammar(language: Language) -> Option<tree_sitter::Language> {
     let grammar = match language.0 {
         "Rust" => tree_sitter_rust::LANGUAGE,
         "TypeScript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
         "TSX" | "JavaScript" | "JSX" => tree_sitter_typescript::LANGUAGE_TSX,
         _ => return None,
     };
+    Some(grammar.into())
+}
+
+pub fn reads(language: Language) -> bool {
+    grammar(language).is_some()
+}
+
+fn parser(language: Language) -> Option<Parser> {
     let mut parser = Parser::new();
-    parser.set_language(&grammar.into()).ok()?;
+    parser.set_language(&grammar(language)?).ok()?;
     Some(parser)
 }
 
@@ -105,7 +145,23 @@ fn declares_type(node: Node) -> bool {
 
 impl<'a> Source<'a> {
     pub fn parse(language: Language, text: &'a str) -> Option<Self> {
-        let tree = parser(language)?.parse(text, None)?;
+        Self::parse_until(language, text, || false)
+    }
+
+    pub fn parse_until(
+        language: Language,
+        text: &'a str,
+        cancel: impl Fn() -> bool,
+    ) -> Option<Self> {
+        let mut progress = |_: &_| match cancel() {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        };
+        let tree = parser(language)?.parse_with_options(
+            &mut |at, _| text.as_bytes().get(at..).unwrap_or_default(),
+            None,
+            Some(ParseOptions::new().progress_callback(&mut progress)),
+        )?;
         Some(Self {
             text,
             lines: std::iter::once(0)
@@ -130,13 +186,23 @@ impl<'a> Source<'a> {
             .map(|(i, _)| start + i)
     }
 
-    fn position(&self, node: Node) -> (usize, usize) {
+    pub fn position(&self, node: Node) -> (usize, usize) {
         let line = node.start_position().row;
         let before = &self.text[self.lines[line]..node.start_byte()];
         (line, before.encode_utf16().count())
     }
 
-    fn text(&self, node: Node) -> &'a str {
+    /// Whether nobody wrote this line by hand or could read it.
+    pub fn minified(&self, line: usize) -> bool {
+        let end = self.lines.get(line + 1).copied();
+        end.unwrap_or(self.text.len()) - self.lines[line] > 4096
+    }
+
+    pub fn root(&self) -> Node<'_> {
+        self.tree.root_node()
+    }
+
+    pub fn text(&self, node: Node) -> &'a str {
         &self.text[node.byte_range()]
     }
 
@@ -153,10 +219,7 @@ impl<'a> Source<'a> {
         let declares = is(node, "name", name) || is(node, "key", name);
         if let Some(outer) = above(name).find(|n| declares_type(*n)) {
             let own = outer == node && declares;
-            let mut members = vec![];
-            for part in children(outer) {
-                self.members(part, "", &mut members);
-            }
+            let members = self.members_of(outer);
             let here = self.position(name);
             let member = members.iter().position(|m| (m.line, m.column) == here);
             if (own || member.is_some())
@@ -197,6 +260,16 @@ impl<'a> Source<'a> {
             members: vec![],
             member: None,
         })
+    }
+
+    pub fn members_of(&self, node: Node) -> Vec<Member> {
+        let mut members = vec![];
+        if declares_type(node) {
+            for part in children(node) {
+                self.members(part, "", &mut members);
+            }
+        }
+        members
     }
 
     // Stop at each member. An object type nested in a field has its own fields.
@@ -581,70 +654,86 @@ impl<'a> Source<'a> {
         if kind == Kind::Type { mention } else { read }
     }
 
-    fn within(&self, node: Node) -> String {
-        let mut inner = String::new();
-        for n in above(node) {
-            if inner.is_empty() {
-                inner = match n.kind() {
-                    "function_item"
-                    | "function_signature_item"
-                    | "const_item"
-                    | "static_item"
-                    | "macro_definition"
-                    | "struct_item"
-                    | "enum_item"
-                    | "union_item"
-                    | "trait_item"
-                    | "type_item"
-                    | "function_declaration"
-                    | "generator_function_declaration"
-                    | "function_signature"
-                    | "method_definition"
-                    | "method_signature"
-                    | "abstract_method_signature"
-                    | "public_field_definition"
-                    | "class_declaration"
-                    | "abstract_class_declaration"
-                    | "interface_declaration"
-                    | "type_alias_declaration"
-                    | "enum_declaration" => self.name(n).to_owned(),
-                    "variable_declarator"
-                        if function_value(n)
-                            || above(n)
-                                .all(|a| !matches!(a.kind(), "statement_block" | "class_body")) =>
-                    {
-                        self.name(n).to_owned()
-                    }
-                    "call_expression" => self.test_name(n).unwrap_or_default(),
-                    _ => continue,
-                };
-                continue;
+    pub fn declared<'t>(&self, node: Node<'t>) -> Option<Declared<'a, 't>> {
+        let word = match node.kind() {
+            "function_item"
+            | "function_signature_item"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "function_signature" => "function",
+            "method_definition" | "method_signature" | "abstract_method_signature" => "method",
+            "public_field_definition" if function_value(node) => "method",
+            "public_field_definition" => "field",
+            "variable_declarator" if function_value(node) => "function",
+            "variable_declarator" => self.text(node.parent()?.child(0)?),
+            "const_item" => "const",
+            "static_item" => "static",
+            "struct_item" => "struct",
+            "union_item" => "union",
+            "enum_item" | "enum_declaration" => "enum",
+            "trait_item" => "trait",
+            "type_item" | "type_alias_declaration" => "type",
+            "class_declaration" | "abstract_class_declaration" => "class",
+            "interface_declaration" => "interface",
+            "macro_definition" => "macro",
+            "mod_item" => "module",
+            "internal_module" | "module" => "namespace",
+            "impl_item" => {
+                let node = node.child_by_field_name("type")?;
+                let name = self.text(node).split('<').next()?;
+                return Some(Declared {
+                    word: "impl",
+                    name,
+                    node,
+                });
             }
-            let owner = match n.kind() {
-                "impl_item" => n.child_by_field_name("type"),
-                "trait_item"
-                | "interface_declaration"
-                | "class_declaration"
-                | "abstract_class_declaration" => n.child_by_field_name("name"),
-                _ => continue,
-            };
-            if let Some(owner) = owner {
-                let owner = self.text(owner).split('<').next().unwrap_or_default();
-                let dot = if self.rust { "::" } else { "." };
-                return format!("{owner}{dot}{inner}");
+            "call_expression" => {
+                let node = self.test_name(node)?;
+                let name = self.text(node);
+                return Some(Declared {
+                    word: "test",
+                    name,
+                    node,
+                });
             }
-        }
-        // Destructuring at the top level can span lines.
-        inner.lines().next().unwrap_or_default().to_owned()
+            _ => return None,
+        };
+        let node = node.child_by_field_name("name")?;
+        // Destructuring can span lines.
+        let name = self.text(node).lines().next()?;
+        Some(Declared { word, name, node })
     }
 
-    fn test_name(&self, call: Node) -> Option<String> {
+    /// The name of something in a type.
+    pub fn qualified(&self, owner: Option<&str>, name: &str) -> String {
+        let dot = if self.rust { "::" } else { "." };
+        owner.map_or_else(|| name.into(), |owner| format!("{owner}{dot}{name}"))
+    }
+
+    fn within(&self, node: Node) -> String {
+        let mut inner: Option<Declared> = None;
+        for n in above(node) {
+            let outer = self.declared(n);
+            match &inner {
+                Some(d) if function(n) && !d.value() => break,
+                Some(d) if !function(n) => {
+                    if let Some(owner) = outer.filter(Declared::owns) {
+                        return self.qualified(Some(owner.name), d.name);
+                    }
+                }
+                _ => inner = outer,
+            }
+        }
+        inner.map_or_else(String::new, |d| d.name.into())
+    }
+
+    fn test_name<'t>(&self, call: Node<'t>) -> Option<Node<'t>> {
         let function = self.text(call.child_by_field_name("function")?);
-        if !matches!(function.split('.').next(), Some("test" | "it")) {
+        if !matches!(function.split('.').next(), Some("test" | "it" | "describe")) {
             return None;
         }
         let title = call.child_by_field_name("arguments")?.named_child(0)?;
-        matches!(title.kind(), "string" | "template_string").then(|| self.text(title).to_owned())
+        matches!(title.kind(), "string" | "template_string").then_some(title)
     }
 }
 
@@ -672,12 +761,27 @@ fn property(parameter: Node) -> bool {
 }
 
 fn function_value(declarator: Node) -> bool {
-    declarator.child_by_field_name("value").is_some_and(|v| {
-        matches!(
-            v.kind(),
-            "arrow_function" | "function_expression" | "generator_function"
-        )
-    })
+    (declarator.child_by_field_name("value")).is_some_and(function)
+}
+
+/// Whether what is declared in here is out of reach for the rest of the file.
+pub fn function(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "function_item"
+            | "closure_expression"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "arrow_function"
+            | "function_expression"
+            | "generator_function"
+    )
+}
+
+/// Whether this is the title of a test. It has no uses and can contain dots.
+pub fn title(name: &str) -> bool {
+    name.starts_with(['"', '\'', '`'])
 }
 
 fn comparison(node: Node) -> bool {

@@ -80,11 +80,13 @@ Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, w
 
 ### Look up code and come back
 
-Press **F12** or Ctrl+click a name to follow its definition. On the definition itself, this lists [its uses](#find-what-uses-a-name), as **Shift+F12** does from anywhere. A name with several definitions, such as a field that every type in a union has, lists them with the type or function around each. **Ctrl+Shift+O** lists the symbols declared in this file, the headings of a Markdown document or the files in a patch. It opens on the one you are in, so Up and Down lead to its neighbors. A definition in a dependency outside the folder opens read-only. A file opened on its own has no project to look in, so **Open worktree** or **Open folder** comes first.
+Press **F12** or Ctrl+click a name to follow its definition. On the definition itself, this lists [its uses](#find-what-uses-a-name), as **Shift+F12** does from anywhere. A name with several definitions, such as a field that every type in a union has, lists them with the type or function around each. **Ctrl+Shift+O** lists the symbols declared in this file, the headings of a Markdown document or the files in a patch, starting with the one you are in. A definition in a dependency outside the folder opens read-only. A file opened on its own has no project to look in, so **Open worktree** or **Open folder** comes first.
 
 Hold Ctrl over a web link or a path to underline it, then click to open it. This works in any text, including logs, comments, strings and Markdown previews. The right-click menu has the same links. A path is a link only if it exists, so Ctrl+click on anything else still follows the definition. Relative paths start at the file's folder, then each folder above it up to the project or worktree. Positions such as `src/main.rs:12:5`, `src/main.rs:12-20`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder is selected in **All files** and a file outside the project opens read-only. A folder outside the project opens as a place of its own, and **Ctrl+Tab** returns. In an older revision, a path inside the project links only to what that revision contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`, because it could be a field.
 
-**Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
+In Rust, TypeScript and JavaScript, the function or type you are in stands beside the file name. Click it to go to its declaration, and again to list its uses. Repeat this to climb from caller to caller.
+
+**Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to choose a stop. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
 
 After a lookup, press **Ctrl+Enter** or click the return arrow to go back without marking anything. The arrow shows the file you left, or the line number for a jump within that file. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.
 
@@ -102,7 +104,7 @@ An author who wrote nearly every commit in a list is left out of its rows. The s
 
 ### Find what uses a name
 
-**Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Each result names the function around it. Uses in tests come last. Type to narrow the list by function, path or code. **F4** steps through what is left.
+**Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Uses in tests come last. Type to narrow the list by function, path or code. **F4** steps through what is left.
 
 - On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code. On a method of a trait, interface or base class, **Implemented** leads to each version of it.
 - On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field or an enum variant from the menu to see only that one. A trait has no values of its own and starts with where it is **Implemented**. Types that extend another are listed there too.
@@ -142,7 +144,7 @@ Text search covers what the sidebar filter lists, so `src/ !test` in the filter 
 
 Find works the same in text, tables, the JSON explorer and Markdown previews. It starts from where you are, with the text you selected or else your last query. Its bar opens below the page, so what you are reading stays in place. Esc closes it, and F3 goes on from the last match. When the file changes, the matches follow without moving you.
 
-Large text searches group matching lines by file. Use F4 between files and F3 within one. Back returns to the position before the first result. Start a project search from Find to carry the query over.
+More than 300 matching lines are grouped by file. Use F4 between files and F3 within one. Back returns to the position before the first result. Start a project search from Find to carry the query over.
 
 Click the filename to copy its path. On Unix, copy a name containing invalid bytes or line breaks and paste the Git-quoted spelling directly into Ctrl+P.
 

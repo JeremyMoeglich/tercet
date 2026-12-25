@@ -15,7 +15,7 @@ use nucleo_matcher::{
 };
 use paths::{DiskPaths, Project};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::FileType,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -600,6 +600,44 @@ pub fn definitions(
     let mut hits = content(source, name, false, &options, disk, cancel)?;
     hits.sort_by_cached_key(|h| Purpose::of(&h.path));
     Ok(hits)
+}
+
+/// The function or type around each hit, if the syntax of its file tells.
+pub fn around(source: &Files, hits: &[Hit], cancel: impl Fn() -> bool) -> Vec<String> {
+    let mut names = vec![String::new(); hits.len()];
+    let mut versions = source.comparison().map(|s| Versions::new(s));
+    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+    for (i, hit) in hits.iter().enumerate().filter(|(_, h)| h.lines == 0) {
+        groups.entry(&hit.path).or_default().push(i);
+    }
+    for (path, group) in groups {
+        let language = Language::detect(path, "");
+        if cancel() || !crate::usage::reads(language) {
+            continue;
+        }
+        let version = match &mut versions {
+            Some(versions) => versions.read(hits[group[0]].base, path, &cancel),
+            None => Source::disk(source.root(), path),
+        };
+        let small = version.and_then(|v| {
+            ensure!(v.size <= 16 << 20, "Too large");
+            Ok(v)
+        });
+        let Ok(text) = decoded(small) else { continue };
+        if let Some(tree) = crate::usage::Source::parse_until(language, &text, &cancel) {
+            for i in group {
+                let at = (hits[i].line.unwrap_or(0), hits[i].column);
+                names[i] = tree.around(at).unwrap_or_default();
+            }
+        }
+    }
+    names
+}
+
+fn decoded(source: Result<Source>) -> Result<String> {
+    let data = source?.all()?;
+    let text = String::from_utf8_lossy(&data);
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
 }
 
 // Many files of one comparison share a Git process.

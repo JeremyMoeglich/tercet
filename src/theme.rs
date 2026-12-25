@@ -229,6 +229,19 @@ pub fn fit(ui: &Ui, text: &str, width: f32) -> String {
     fit_at(ui, text, width, 13.)
 }
 
+/// A name such as `Cart::add`. Its type goes first where there is no room, and
+/// a few letters say less than nothing.
+pub fn fit_within(ui: &Ui, name: &str, width: f32, size: f32) -> Option<String> {
+    if measure_at(ui, name, size) <= width {
+        return Some(name.to_owned());
+    }
+    let own = match crate::usage::title(name) {
+        true => name,
+        false => name.rsplit(['.', ':']).next().unwrap_or(name),
+    };
+    (width >= 90.).then(|| fit_at(ui, own, width, size))
+}
+
 // Keep both ends of a name, clipping at grapheme boundaries. Balance
 // their visual widths even when the two sides use different scripts.
 pub fn fit_at(ui: &Ui, text: &str, width: f32, size: f32) -> String {

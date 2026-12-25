@@ -9,8 +9,8 @@ use crate::{
     diff,
     document::{Jump, Side, media::Picture},
     format::FileInfo,
-    lsp::Symbol,
     pages::{SMALL_FILE, Source},
+    symbols::Symbol,
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{Align, Color32};
@@ -250,16 +250,13 @@ impl Preview {
     }
 
     pub fn headings(&self) -> Vec<Symbol> {
-        let symbol = |(_, p): (usize, &Piece)| Symbol {
-            name: p.text.clone(),
-            detail: match p.side {
+        let symbol = |(_, p): (usize, &Piece)| {
+            let detail = match p.side {
                 Some(0) => "section  ·  removed",
                 Some(_) => "section  ·  added",
                 None => "section",
-            }
-            .into(),
-            line: p.lines.start,
-            column: 0,
+            };
+            Symbol::new(&p.text, detail, p.lines.start, 0)
         };
         self.heading_pieces().map(symbol).collect()
     }

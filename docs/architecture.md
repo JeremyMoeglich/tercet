@@ -138,6 +138,10 @@ returns several places. [Uses](../src/lsp/uses.rs) joins the two and asks for
 the fields of a type one by one. Supporting another language means adding its
 grammar and the node names it uses. Nothing is indexed ahead of time or saved.
 
+[Symbols](../src/symbols.rs) takes the declarations of both versions of the open
+text from the same grammars. The header, the list of symbols and Back read that
+one list. A server is only asked for the symbols of other languages.
+
 A list of uses is asked for once and then only [followed](../src/search/follow.rs).
 Asking again would lose what is left to do as soon as the definition has a new
 name. After a change, each use is found by the text of its line, and the

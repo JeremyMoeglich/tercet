@@ -286,6 +286,9 @@ impl App {
             Dialog::Definition(_) => "Definitions of",
             Dialog::Symbols => "Go to symbol",
         };
+        if d == Dialog::Symbols {
+            self.take_symbols(ctx);
+        }
         let mut pick = None;
         let switch_key = d == Dialog::Trees
             && !self.picker.searching
@@ -635,8 +638,11 @@ impl App {
                         }
                         let detail = if h.within.is_empty() {
                             name
-                        } else {
+                        } else if named || definitions {
                             format!("{}    ·    {name}", h.within)
+                        } else {
+                            // It arrives after the rows.
+                            format!("{name}    ·    {}", h.within)
                         };
                         (h.preview.replace('\t', " "), detail)
                     };

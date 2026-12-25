@@ -367,6 +367,8 @@ struct Visit {
     route: Route,
     bookmark: Option<Arc<Bookmark>>,
     archive: archive::Place,
+    // The function or type around it, for the list of visits.
+    within: String,
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(crate::wrap::Anchor, Option<usize>)>,
     caret: crate::track::Caret,

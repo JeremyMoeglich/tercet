@@ -1,4 +1,6 @@
 use super::*;
+use crate::symbols::{Symbol, Symbols};
+use commands::Action;
 
 fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usize)> {
     let input = input.trim();
@@ -31,6 +33,38 @@ fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usi
 }
 
 impl Session {
+    /// The function or type the reader is in, and the version it belongs to.
+    pub(super) fn within(&self) -> Option<(usize, &Symbol)> {
+        let Some(Document::Text(t)) = self.doc.as_ref() else {
+            return None;
+        };
+        let language = self.view.options.language_of(t.file_info);
+        let (side, line, _) = self.view.reading_position(t)?;
+        let symbol = self.view.symbols.around(language, side, line)?;
+        Some((side, symbol))
+    }
+
+    /// Whether the caret is on the name that this symbol declares.
+    pub(super) fn declares(&self, side: usize, symbol: &Symbol) -> bool {
+        let at = (side == 0, symbol.line, symbol.column);
+        (self.symbol()).is_some_and(|p| (p.base, p.line, p.column) == at)
+    }
+
+    pub(super) fn read_symbols(
+        &mut self,
+        ctx: &Context,
+        side: usize,
+    ) -> Option<Result<Arc<[Symbol]>, String>> {
+        let Some(Document::Text(t)) = &self.doc else {
+            return None;
+        };
+        let language = self.view.options.language_of(t.file_info);
+        if !Symbols::available(t, language) {
+            return None;
+        }
+        self.view.symbols.read(ctx, t, language, side).cloned()
+    }
+
     // What Go to line starts with, and where a relative line counts from.
     pub(super) fn line_query(&self, base: bool) -> String {
         match &self.doc {
@@ -79,7 +113,7 @@ impl App {
             };
             self.jobs.cancel();
             self.picker.searching = false;
-            self.outline_received(crate::lsp::Outline::new(headings));
+            self.outline_received(crate::lsp::Outline::new(headings.into()));
             return;
         };
         let language = r.view.options.language_of(t.file_info);
@@ -87,10 +121,28 @@ impl App {
             .project()
             .filter(|_| t.file_info.source_lines())
             .map(|files| (files, hit.relative().into_owned()));
-        self.jobs
-            .outline(source, language, t.clone(), self.picker.base);
         self.picker.searching = true;
         self.picker.error.clear();
+        if Symbols::available(t, language) {
+            self.jobs.cancel();
+        } else {
+            self.jobs
+                .outline(source, language, t.clone(), self.picker.base);
+        }
+    }
+
+    // The header names one of them, so they are usually here already.
+    pub(super) fn take_symbols(&mut self, ctx: &Context) {
+        let side = usize::from(!self.picker.base);
+        if self.picker.searching
+            && let Some(found) = self.session.read_symbols(ctx, side)
+        {
+            self.picker.searching = false;
+            match found {
+                Ok(items) => self.outline_received(crate::lsp::Outline::new(items)),
+                Err(e) => self.picker.error = e,
+            }
+        }
     }
 
     // Editing the file must not move the cursor to another symbol.
@@ -354,9 +406,45 @@ impl App {
             }
         } else {
             let symbol = self.picker.outline.get(chosen);
-            self.seek(self.picker.base, symbol.line, symbol.column);
-            self.session.leave_text();
+            let (line, column) = (symbol.line, symbol.column);
+            let name = symbol.name.clone();
+            self.go_to_declaration(self.picker.base, line, column, name);
         }
+    }
+
+    // Mark the name, so that a look at its uses can follow. An entry such as
+    // `impl Go for S` isn't spelled like its place and only gets the caret.
+    fn go_to_declaration(&mut self, base: bool, line: usize, column: usize, name: String) {
+        self.seek(base, line, column);
+        let r = &mut self.session;
+        let Some(Document::Text(t)) = &r.doc else {
+            return;
+        };
+        let language = r.view.options.language_of(t.file_info);
+        if name.chars().all(|c| language.name_char(c)) {
+            match &mut r.current {
+                Some(hit) if r.pending.is_some() => {
+                    hit.mark = Some(0..name.len());
+                    hit.preview = name;
+                }
+                _ => (r.view).mark_result(t, usize::from(!base), line, column, &name),
+            }
+        }
+        r.leave_text();
+    }
+
+    /// From inside a function to its declaration, and from there to its uses.
+    pub(super) fn climb(&mut self, ctx: &Context) {
+        let Some((side, symbol)) = self.session.within() else {
+            return;
+        };
+        if self.session.declares(side, symbol) {
+            self.run(ctx, Action::Symbol(crate::lsp::Target::References));
+            return;
+        }
+        let (line, column) = (symbol.line, symbol.column);
+        let name = symbol.name.clone();
+        self.go_to_declaration(side == 0, line, column, name);
     }
 
     pub(super) fn seek(&mut self, base: bool, line: usize, column: usize) {

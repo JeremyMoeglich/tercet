@@ -2,7 +2,7 @@
 //! their lines was kept, so that is how each one is found again.
 use super::*;
 use crate::document::Comparison;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 /// Where each place is now and whether the comparison changed it. None if its
 /// name no longer stands there. A hit comes with the number of lines below it
@@ -19,11 +19,6 @@ pub fn follow(
     }
     let mut found = vec![None; places.len()];
     let mut versions = comparison.map(Versions::new);
-    let text = |source: Result<Source>| {
-        let data = source?.all()?;
-        let text = String::from_utf8_lossy(&data);
-        anyhow::Ok(text.trim_start_matches('\u{feff}').to_owned())
-    };
     for (path, group) in groups {
         if cancel() {
             break;
@@ -33,7 +28,7 @@ pub fn follow(
             Some(versions) if !hits[0].disk => versions.read(false, path, &cancel),
             _ => Source::disk(root, path),
         };
-        let Ok(now) = text(now) else {
+        let Ok(now) = decoded(now) else {
             continue;
         };
         let change = hits[0].change(comparison);
@@ -41,7 +36,7 @@ pub fn follow(
             .zip(versions.as_mut())
             .and_then(|(change, versions)| match change.kind {
                 'A' => Some(String::new()),
-                _ => text(versions.read(true, path, &cancel)).ok(),
+                _ => decoded(versions.read(true, path, &cancel)).ok(),
             });
         let edits: Vec<_> = old.map_or(vec![], |old| {
             let diff = Comparison::Exact.diff(old.as_bytes(), now.as_bytes());

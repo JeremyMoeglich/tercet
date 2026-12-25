@@ -32,6 +32,9 @@ impl Session {
 
 impl App {
     pub(super) fn file_header(&mut self, ui: &mut Ui, hit: &Hit) -> Option<Format> {
+        for side in [1, 0] {
+            self.session.read_symbols(ui.ctx(), side);
+        }
         let path = hit.path_on_side(
             self.session.s.as_deref(),
             self.session.view.mode == Mode::Previous,
@@ -52,6 +55,7 @@ impl App {
         let mut follow = None;
         let mut up = None;
         let mut linked = false;
+        let mut climb = false;
         let mut action = None;
         let mut layout = None;
         let mut anchor = Rect::NOTHING;
@@ -171,6 +175,7 @@ impl App {
                         .on_hover_text(format!("Go to {}", link.target))
                         .clicked();
                 }
+                climb = self.within_label(ui);
                 response.context_menu(|ui| {
                     let links: Vec<_> = links
                         .into_iter()
@@ -207,6 +212,10 @@ impl App {
             self.follow_link();
             return None;
         }
+        if climb {
+            self.climb(ui.ctx());
+            return None;
+        }
         if let Some(link) = follow {
             let line = link.there.start;
             self.follow(link, line);
@@ -232,6 +241,34 @@ impl App {
             self.interpret(options);
         }
         Some(format)
+    }
+
+    // The function or type around the reading position. It only takes room
+    // that the path leaves empty.
+    fn within_label(&self, ui: &mut Ui) -> bool {
+        let Some((side, symbol)) = self.session.within() else {
+            return false;
+        };
+        let gap = 8.;
+        let room = ui.available_width() - gap - 3.;
+        let Some(name) = fit_within(ui, &symbol.within, room, PATH) else {
+            return false;
+        };
+        ui.add_space(gap);
+        let text = RichText::new(name).size(PATH).color(DIM);
+        ui.add(Label::new(text).sense(Sense::click()))
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_ui(|ui| {
+                if self.session.declares(side, symbol) {
+                    ui.label(hint(ui, "Find its uses", keys::REFERENCES));
+                } else {
+                    ui.label(format!("Go to its declaration in line {}", symbol.line + 1));
+                    if !crate::usage::title(&symbol.name) {
+                        ui.weak("Click again there to find its uses");
+                    }
+                }
+            })
+            .clicked()
     }
 
     // Keep review actions against a fixed edge. The file type and its

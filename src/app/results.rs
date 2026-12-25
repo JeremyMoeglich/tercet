@@ -41,6 +41,8 @@ pub(super) struct Search {
     pub base: bool,
     pub disk: bool,
     pub options: search::Options,
+    // The hits know the function around them.
+    pub(super) named: bool,
     // The name whose uses are listed. The query only narrows the list.
     pub symbol: String,
     pub uses: Option<super::uses::UsesList>,
@@ -67,6 +69,13 @@ impl Search {
     // The old matches are anchors, never destinations after a change.
     pub fn changed(&mut self) {
         self.stale = true;
+    }
+
+    pub(super) fn name(&mut self, places: Vec<String>) {
+        self.named = true;
+        for (hit, within) in self.list.hits.iter_mut().zip(places) {
+            hit.within = within;
+        }
     }
 
     // The sidebar filter also narrows the search. Following results after
@@ -412,7 +421,9 @@ impl App {
             // for the next search in the comparison.
             saved.list.hits.clear();
         }
-        let stale = saved.outdated(&r.filter);
+        // The dialog can close before the places of its results arrive.
+        let unnamed = saved.origin == Origin::Search && !saved.named;
+        let stale = saved.outdated(&r.filter) || unnamed;
         let list = &mut saved.list;
         if let Some(text) = seed {
             if text != list.query || base != saved.base {
@@ -453,6 +464,7 @@ impl App {
         };
         let query = query.clone();
         r.search.options.paths = paths;
+        r.search.named = false;
         let (options, base, disk) = (r.search.options.clone(), r.search.base, r.search.disk);
         let ready = Instant::now() + delay;
         Query::Content(query, options, base, self.disk_paths(disk), ready)
