@@ -199,7 +199,18 @@ fn reflowed(sides: &[Side; 2], at: [usize; 2]) -> bool {
 }
 
 fn spaced(sides: &[Side; 2], at: [usize; 2]) -> bool {
-    sides[0].space(at[0]) == sides[1].space(at[1]) || reflowed(sides, at)
+    sides[0].space(at[0]) == sides[1].space(at[1])
+        || reflowed(sides, at)
+        || blank_lines_differ(sides, at)
+}
+
+// Whether blank lines came or went there and nothing else did.
+fn blank_lines_differ(sides: &[Side; 2], at: [usize; 2]) -> bool {
+    let spaces = [0, 1].map(|i| sides[i].space(at[i]));
+    let above = spaces.map(|s| s.split_once('\n').map(|(end, _)| end));
+    let below = spaces.map(|s| s.rsplit('\n').next());
+    let line_ends = above[0].is_some() && above[0] == above[1];
+    spaces[0] != spaces[1] && below[0] == below[1] && (line_ends || at == [0; 2])
 }
 
 // Whether what follows on the same line could be part of a comment.
@@ -399,38 +410,53 @@ fn compare(sides: &[Side; 2], rows: [Range<u32>; 2]) -> Vec<Piece> {
     let mut line = rows.each_ref().map(|r| r.start);
     let mut start = [0; 2];
     let mut first = 0;
-    // Blank lines belong to the edit before them, or else to what follows.
-    let mut close = |at: [usize; 2], next: usize, edited: bool, kept: bool| {
-        let to = [0, 1].map(|i| {
-            let above = sides[i].tokens[..at[i]].last();
-            let below = sides[i].tokens.get(at[i]);
-            if edited {
-                below.map_or(rows[i].end, |t| rows[i].start + t.line)
-            } else {
-                above.map_or(rows[i].start, |t| rows[i].start + t.line + 1)
-            }
+    let mut close = |at: [usize; 2], next: usize, kept: bool| {
+        let above = [0, 1].map(|i| {
+            let last = sides[i].tokens[..at[i]].last();
+            last.map_or(rows[i].start, |t| rows[i].start + t.line + 1)
         });
+        let below = [0, 1].map(|i| {
+            let next = sides[i].tokens.get(at[i]);
+            next.map_or(rows[i].end, |t| rows[i].start + t.line)
+        });
+        // Blank lines belong to lines that came or went next to them. If none
+        // did, those that differ are a change of their own.
+        let whole = |h: Option<&Hunk>, end: fn(&Hunk) -> [usize; 2]| {
+            h.is_some_and(|h| h.iter().any(Range::is_empty) && end(h) == at)
+        };
+        let follows = whole(hunks.get(next), starts);
+        let apart = !follows && !whole(hunks[..next].last(), ends) && blank_lines_differ(sides, at);
+        let to = if follows || apart { above } else { below };
         let hunks = &hunks[std::mem::replace(&mut first, next)..next];
         let start = std::mem::replace(&mut start, at);
         let within = [start[0]..at[0], start[1]..at[1]];
-        let line = std::mem::replace(&mut line, to);
+        let from = std::mem::replace(&mut line, if apart { below } else { to });
         pieces.push(Piece {
-            lines: [line[0]..to[0], line[1]..to[1]],
+            lines: [from[0]..to[0], from[1]..to[1]],
             edits: kept.then(|| named(sides, hunks, within)).flatten(),
         });
+        if apart {
+            pieces.push(Piece {
+                lines: [above[0]..below[0], above[1]..below[1]],
+                edits: None,
+            });
+        }
     };
     let cut = |at: [usize; 2]| at != end && (0..2).all(|i| sides[i].stops(at[i], newline));
     let mut at = [0; 2];
     let mut next = 0;
     // Whether everything between the edits stayed as it was.
     let mut kept = true;
+    if cut(at) && blank_lines_differ(sides, at) {
+        close(at, next, kept);
+    }
     loop {
         if let Some(h) = hunks.get(next).filter(|h| starts(h) == at) {
             kept &= undisturbed(sides, h);
             at = ends(h);
             next += 1;
             if cut(at) {
-                close(at, next, true, kept);
+                close(at, next, kept);
                 // The next line is only as good as its indentation.
                 let [a, b] = [0, 1].map(|i| sides[i].space(at[i]).rsplit('\n').next());
                 kept = a == b;
@@ -443,10 +469,10 @@ fn compare(sides: &[Side; 2], rows: [Range<u32>; 2]) -> Vec<Piece> {
         }
         at = at.map(|n| n + 1);
         if cut(at) {
-            close(at, next, false, std::mem::replace(&mut kept, true));
+            close(at, next, std::mem::replace(&mut kept, true));
         }
     }
-    close(end, next, true, kept);
+    close(end, next, kept);
     pieces
 }
 
@@ -917,7 +943,12 @@ fn a_line_recedes_if_nothing_else_happened_to_it() {
     assert_eq!(lines(&files), [const { Vec::<u32>::new() }; 2]);
     files.push(file("&Store, store", "&Rows, rows"));
     assert_eq!(lines(&files), [[1, 3, 5], [3, 5, 7]]);
-    // Or if one file does it often enough.
+    // A blank line is a change of its own, wherever it was added.
+    let old = "store.a\nb(store)\nc()\nb(1, store\n";
+    let new = "\nrows.a\n\nb(rows)\n\nc()\n\nb(1, rows\n\n";
+    files[0] = file(old, new);
+    assert_eq!(lines(&files), [[0, 1, 3], [1, 3, 7]]);
+    // One file can also do it often enough.
     let [old, new] = ["store.a();\n", "rows.a();\n"].map(|l| l.repeat(PLACES));
     let sides = [old.as_bytes(), new.as_bytes()];
     let files = [File::new("a", &change, sides, None)];

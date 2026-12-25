@@ -976,11 +976,16 @@ impl App {
                     };
                     Some((after + hidden, view.pin(&text, line + hidden)?))
                 });
+                // Enter at the end of a line leaves that line where it is.
+                let lines = data.lines().zip(&text.lines[1]);
+                let kept = lines.take_while(|(new, old)| *new == old.raw).count();
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
                 let delta = after.lines[1].len() as isize - before as isize;
                 let follow = |line: usize| {
                     let shifted = line.saturating_add_signed(delta);
-                    if shifted >= head.0 {
+                    if line < kept {
+                        line
+                    } else if shifted >= head.0 {
                         shifted
                     } else {
                         line.min(head.0)
