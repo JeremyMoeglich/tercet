@@ -8,10 +8,7 @@ use crate::{
     remote::{Provider, PullRequest, State, Target},
     work::Work,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::collections::{HashMap, HashSet};
 
 const ROW_HEIGHT: f32 = 52.;
 const FILE_HEIGHT: f32 = 24.;
@@ -827,12 +824,11 @@ impl App {
             // keeping an active filter in place as results narrow.
             let mut inspect = keys.enter;
             let mut file = None;
-            let mut visible = 0..0;
+            let mut visible = vec![];
             let list = List {
                 log,
-                foil: &self.foil,
+                rows: Rows::new(&self.foil, self.hover_rows, ROW_HEIGHT, height),
                 icons: &self.icons,
-                pointer: self.hover_rows,
             };
             let mut details = |ui: &mut Ui, i: usize| match &mut review {
                 Some(review) if list.log.row(i).id.is_empty() => {
@@ -847,23 +843,13 @@ impl App {
                         vec2((width * 0.48).min(WIDTH - MESSAGE), height),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            let area = picker_list(
-                                ui,
-                                height,
-                                ROW_HEIGHT,
-                                count,
-                                &mut self.picker.list.chosen,
-                                reset,
-                                keys.step,
-                            );
-                            let (hit, rows) = list.commits(
-                                ui,
-                                area,
-                                &mut self.picker.list.chosen,
-                                self.picker.list.query.trim(),
-                            );
-                            inspect |= hit;
-                            visible = rows;
+                            let chosen = &mut self.picker.list.chosen;
+                            let query = self.picker.list.query.trim();
+                            list.rows.show(ui, count, chosen, &keys, reset, |ui, row| {
+                                visible.push(row.index);
+                                inspect |= row.response.double_clicked();
+                                list.commit(ui, row, query);
+                            });
                         },
                     );
                     ui.separator();
@@ -981,49 +967,14 @@ impl App {
 
 struct List<'a> {
     log: &'a Log,
-    foil: &'a Foil,
+    rows: Rows<'a>,
     icons: &'a Icons,
-    pointer: bool,
 }
 
 impl List<'_> {
-    fn commits(
-        &self,
-        ui: &mut Ui,
-        area: ScrollArea,
-        chosen: &mut usize,
-        query: &str,
-    ) -> (bool, Range<usize>) {
-        let mut inspect = false;
-        let count = self.log.matches.len();
-        let area = area.auto_shrink([false, false]);
-        let visible = area.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
-            for i in range.clone() {
-                let (rect, hit) = picker_row(ui, ROW_HEIGHT);
-                if hit.clicked() {
-                    *chosen = i;
-                    inspect |= hit.double_clicked();
-                }
-                let ink = self.foil.row(
-                    ui.painter(),
-                    Surface::Picker,
-                    rect,
-                    (*chosen == i).then_some(hit.id),
-                    self.pointer && hit.hovered(),
-                );
-                let clipped = self.commit(ui, rect.shrink2(vec2(10., 0.)), i, query, &ink);
-                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                if clipped && self.pointer {
-                    hit.on_hover_text(&self.log.row(i).subject);
-                }
-            }
-            range
-        });
-        (inspect, visible.inner)
-    }
-
-    // Returns whether the subject is cut off.
-    fn commit(&self, ui: &Ui, r: Rect, index: usize, query: &str, ink: &RowInk) -> bool {
+    fn commit(&self, ui: &Ui, item: Row, query: &str) {
+        let r = item.rect.shrink2(vec2(10., 0.));
+        let (index, ink) = (item.index, &item.ink);
         let row = self.log.row(index);
         let p = ui.painter();
         let line = |x, dy| pos2(x, r.center().y + dy);
@@ -1085,7 +1036,9 @@ impl List<'_> {
         if self.log.usual_author.as_ref() != Some(&row.author) {
             put(x, end, &row.author, ink.dim);
         }
-        clipped
+        if clipped {
+            item.tooltip(&row.subject);
+        }
     }
 
     // Returns the file that was clicked.
@@ -1158,25 +1111,23 @@ impl List<'_> {
         let rest = files.list.iter().filter(|(p, _)| !wanted.contains(p));
         let rows = first.map(|f| (f, true)).chain(rest.map(|f| (f, false)));
         let mut clicked = None;
-        for ((path, n), wanted) in rows {
+        for (i, ((path, n), wanted)) in rows.enumerate() {
             let (r, hit) = ui.allocate_exact_size(size, Sense::CLICK);
             if !ui.is_rect_visible(r) {
                 continue;
             }
-            let over = self.pointer && hit.hovered();
-            let mut ink = self.foil.row(ui.painter(), Surface::Picker, r, None, over);
+            let mut row = self.rows.row(ui, i, r, hit, false);
             if wanted {
-                ink.fg = ink.accent;
+                row.ink.fg = row.ink.accent;
             }
             let end = n.map_or(r.right(), |n| counts(ui, r, n));
             let label = r.with_min_x(r.left() - 8.).with_max_x(end - 8.);
-            let clipped = chooser::path_label(ui, self.icons, label, path, None, &ink, false);
-            if hit.clicked() {
+            let clipped = chooser::path_label(ui, self.icons, label, path, None, &row.ink, false);
+            if row.response.clicked() {
                 clicked = Some(path.clone());
             }
-            let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-            if clipped && over {
-                hit.on_hover_text(path);
+            if clipped {
+                row.tooltip(path);
             }
         }
         clicked

@@ -1,5 +1,5 @@
 use super::*;
-use crate::revisions::{Choice, History, Kind, Node, Row};
+use crate::revisions::{self, Choice, History, Kind, Node};
 
 const HEIGHT: f32 = 30.;
 const BLUE: Color32 = Color32::from_rgb(141, 211, 251);
@@ -271,7 +271,7 @@ impl Picker {
     }
 }
 
-fn graph(p: &Painter, rect: Rect, step: f32, row: &Row, selected: bool) {
+fn graph(p: &Painter, rect: Rect, step: f32, row: &revisions::Row, selected: bool) {
     let Node {
         lane,
         color,
@@ -348,7 +348,7 @@ fn badge(p: &Painter, left: Pos2, title: &str, color: Color32, selected: bool) -
 
 struct List<'a> {
     history: &'a History,
-    foil: &'a Foil,
+    rows: Rows<'a>,
     icons: &'a Icons,
     after: Option<&'a str>,
     through: Option<&'a str>,
@@ -356,14 +356,14 @@ struct List<'a> {
     pick: Pick,
     graph: bool,
     navigating: bool,
-    pointer: bool,
 }
 
 impl List<'_> {
     // A branch label is its own hit target, even on a disabled commit.
     fn show_row(&self, ui: &mut Ui, index: usize, selected: bool) -> (Option<usize>, bool, bool) {
         let row = &self.history.rows[index];
-        let (r, response) = picker_row(ui, HEIGHT);
+        let size = vec2(ui.available_width(), HEIGHT);
+        let (r, response) = ui.allocate_exact_size(size, Sense::CLICK);
         let p = ui.painter().with_clip_rect(r);
         let source = self.after == Some(&row.name);
         let target = self.through == Some(&row.name);
@@ -376,13 +376,13 @@ impl List<'_> {
         } else {
             self.current == Some(&row.name)
         };
-        let ink = self.foil.row(
-            &p,
-            Surface::Picker,
-            r,
-            (selected || (active && !self.navigating)).then_some(response.id),
-            self.pointer && response.hovered(),
-        );
+        let lit = selected || (active && !self.navigating);
+        let Row {
+            ink,
+            hover,
+            response,
+            ..
+        } = self.rows.row(ui, index, r, response, lit);
         let mut left = r.left_center();
         let y = left.y;
         let mut right = r.right() - 12.;
@@ -390,7 +390,7 @@ impl List<'_> {
         let enabled = row.disabled.is_none();
         let fg = if enabled { ink.fg } else { muted };
         let dim = if enabled { ink.dim } else { muted };
-        let mut hovered = (self.pointer && response.hovered()).then_some(index);
+        let mut hovered = hover.then_some(index);
         if self.graph {
             // The text follows the last lane of its own row, so one busy
             // stretch of history doesn't indent all of it.
@@ -473,7 +473,7 @@ impl List<'_> {
                 let title = fit_at(ui, item.title(), room, 11.5);
                 let over = response.hover_pos();
                 let rect = badge(&p, left, &title, color, self.current == Some(&item.name));
-                if self.pointer && over.is_some_and(|pos| rect.contains(pos)) {
+                if hover && over.is_some_and(|pos| rect.contains(pos)) {
                     hovered = Some(i);
                     p.rect_stroke(rect, 4, Stroke::new(1., color), StrokeKind::Inside);
                 }
@@ -693,9 +693,10 @@ impl App {
         if reset {
             picker.filter(&self.picker.list.query);
         }
+        let mut rows = Rows::new(&self.foil, self.hover_rows, HEIGHT, height);
         let ListKeys { step, enter, .. } = self.picker.keys.read(
             !picker.loaded,
-            picker_step(ui, field.id, (height / HEIGHT) as usize),
+            picker_step(ui, field.id, rows.fit()),
             picker_enter(ui, field.id),
         );
         let s = self.session.s.as_deref();
@@ -749,6 +750,9 @@ impl App {
         for _ in 0..step.unsigned_abs() {
             picker.selected = picker.step(step > 0, anchor);
         }
+        if reset && let Some(i) = anchor {
+            rows.top = Some(i.saturating_sub(rows.fit() / 2));
+        }
         let mut pick = if enter && !picker.checking {
             picker.submit(&self.picker.list.query)
         } else {
@@ -757,7 +761,7 @@ impl App {
 
         let list = List {
             history: &picker.history,
-            foil: &self.foil,
+            rows,
             icons: &self.icons,
             after,
             through,
@@ -765,17 +769,12 @@ impl App {
             pick: kind,
             graph,
             navigating: picker.selected.is_some(),
-            pointer: self.hover_rows,
         };
         let mut hover = None;
         let mut inspect = None;
         let count = picker.matches.len();
         let reveal = (reset || step != 0).then_some(picker.selected.unwrap_or_default());
-        let mut area = picker_scroll(ui, height, HEIGHT, reveal);
-        if reset && let Some(i) = anchor {
-            let offset = (i as f32 - (height / (2. * HEIGHT)).floor()) * HEIGHT;
-            area = area.vertical_scroll_offset(offset.max(0.));
-        }
+        let area = rows.area(ui, count, reveal);
         area.show_rows(ui, HEIGHT, count, |ui, range| {
             let from = ui.next_widget_position();
             for j in range.clone() {

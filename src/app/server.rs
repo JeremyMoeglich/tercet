@@ -589,53 +589,22 @@ impl App {
         ui.add_space(6.);
         const ROW: f32 = 48.;
         let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 78.).clamp(ROW, 480.);
-        let keys = self.picker.keys.read(
-            self.picker.searching && count == 0,
-            picker_step(ui, field.id, (room / ROW) as usize),
-            picker_enter(ui, field.id),
-        );
-        let mut target = None;
-        let list = picker_list(
-            ui,
-            room,
-            ROW,
-            count,
-            &mut self.picker.list.chosen,
-            reset || field.changed() || keys.enter,
-            keys.step,
-        )
-        .auto_shrink([false, false]);
-        list.show_rows(ui, ROW, count, |ui, range| {
-            for i in range {
-                let row = s.row(i);
-                let (rect, hit) = picker_row(ui, ROW);
-                if hit.clicked() || (keys.enter && i == self.picker.list.chosen) {
-                    target = Some(row.target.clone());
-                }
-                let ink = self.foil.row(
-                    ui.painter(),
-                    Surface::Picker,
-                    rect,
-                    (self.picker.list.chosen == i).then_some(hit.id),
-                    self.hover_rows && hit.hovered(),
-                );
-                let rect = rect.shrink2(vec2(9., 0.));
-                let title = if let Target::Review(n) = row.target {
-                    format!("{}{n}     {}", provider.prefix(), row.title)
-                } else {
-                    row.title.clone()
-                };
-                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                picker_details(
-                    ui,
-                    self.hover_rows.then_some(hit),
-                    rect,
-                    &ink,
-                    &title,
-                    &row.detail,
-                );
-            }
+        let rows = Rows::new(&self.foil, self.hover_rows, ROW, room);
+        let keys = self.picker.read_keys(ui, field.id, rows.fit(), count == 0);
+        let s = &self.picker.server;
+        let chosen = &mut self.picker.list.chosen;
+        let reset = reset || field.changed();
+        let picked = rows.show(ui, count, chosen, &keys, reset, |ui, row| {
+            let item = s.row(row.index);
+            let title = if let Target::Review(n) = item.target {
+                format!("{}{n}     {}", provider.prefix(), item.title)
+            } else {
+                item.title.clone()
+            };
+            let text = row.rect.shrink2(vec2(9., 0.));
+            row.details(ui, text, &title, &item.detail);
         });
+        let target = picked.map(|i| s.row(i).target.clone());
         let mut more = false;
         if count > 0 || s.more {
             ui.add_space(7.);

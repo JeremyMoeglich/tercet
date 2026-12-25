@@ -168,32 +168,16 @@ impl App {
                     self.picker.list.chosen = 0;
                 }
                 ui.add_space(3.);
-                let step = picker_step(ui, edit.id, (height / 27.) as usize);
-                let scroll = picker_list(
-                    ui,
-                    height,
-                    27.,
-                    choices.len(),
-                    &mut self.picker.list.chosen,
-                    first || edit.changed(),
-                    step,
-                );
-                if picker_enter(ui, edit.id) {
-                    picked = Some(choices[self.picker.list.chosen]);
-                }
-                scroll.show_rows(ui, 27., choices.len(), |ui, range| {
-                    for i in range {
-                        let c = choices[i];
+                let rows = Rows::new(&self.foil, self.hover_rows, 27., height);
+                let keys = self.picker.read_keys(ui, edit.id, rows.fit(), false);
+                let reset = first || edit.changed();
+                let chosen = &mut self.picker.list.chosen;
+                picked = rows
+                    .show(ui, choices.len(), chosen, &keys, reset, |ui, row| {
+                        let c = choices[row.index];
                         let lang = c.language.unwrap_or_default();
-                        let (rect, r) = picker_row(ui, 27.);
+                        let (rect, ink) = (row.rect, row.ink);
                         let p = ui.painter().with_clip_rect(rect);
-                        let ink = self.foil.row(
-                            &p,
-                            Surface::Picker,
-                            rect,
-                            (i == self.picker.list.chosen).then_some(r.id),
-                            r.hovered(),
-                        );
                         let at = rect.left_center();
                         let icon = at + vec2(16., 0.);
                         let about = c.format.about();
@@ -240,20 +224,15 @@ impl App {
                                 ACCENT,
                             );
                         }
-                        if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            picked = Some(c);
-                        }
-                    }
-                });
+                    })
+                    .map(|i| choices[i]);
             },
         )
         .response;
         if let Some(c) = picked {
             self.close();
             self.interpret(c);
-        } else if ctx.input(|i| i.key_pressed(Key::Escape))
-            || (!opening && ctx.input(|i| i.pointer.any_pressed()) && !menu.contains_pointer())
-        {
+        } else if dismiss_picker(ctx, opening, Rect::NOTHING, &menu) {
             self.close();
         }
     }

@@ -230,6 +230,14 @@ pub fn one_line(name: &str) -> std::borrow::Cow<'_, str> {
     text.into()
 }
 
+// Keep the beginning. A sentence says less from the middle on.
+pub fn cut(ui: &Ui, text: &str, width: f32, size: f32, color: Color32) -> std::sync::Arc<Galley> {
+    let font = FontId::proportional(size);
+    let mut job = text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
+    ui.painter().layout_job(job)
+}
+
 pub fn fit(ui: &Ui, text: &str, width: f32) -> String {
     fit_at(ui, text, width, 13.)
 }

@@ -138,7 +138,7 @@ impl App {
     }
 
     // The header names one of them, so they are usually here already.
-    pub(super) fn take_symbols(&mut self, ctx: &Context) {
+    fn take_symbols(&mut self, ctx: &Context) {
         let side = usize::from(!self.picker.base);
         if self.picker.searching
             && let Some(found) = self.session.read_symbols(ctx, side)
@@ -149,6 +149,83 @@ impl App {
                 Err(e) => self.picker.error = e,
             }
         }
+    }
+
+    pub(super) fn symbol_picker(&mut self, ctx: &Context) {
+        self.take_symbols(ctx);
+        let modal = list_modal(ctx, Id::unique("symbols"));
+        if let Some(i) = self.list_dialog(ctx, modal, 700., Self::symbol_list) {
+            self.go_to_symbol(i);
+        }
+    }
+
+    fn symbol_list(&mut self, ui: &mut Ui) -> Option<usize> {
+        let d = Dialog::Symbols;
+        let source = match self.picker.outline.local {
+            true => "From syntax",
+            false => "",
+        };
+        let searching = self.picker.searching;
+        list_title(ui, "Go to symbol", "", searching, source, |ui| {
+            // A preview has the headings of both versions on one page.
+            if self.session.view.mode == Mode::Compare
+                && matches!(self.session.doc, Some(Document::Text(_)))
+            {
+                let was = self.picker.base;
+                let [before, after] = self.session.side_labels();
+                ui.selectable_value(&mut self.picker.base, false, after);
+                ui.selectable_value(&mut self.picker.base, true, before);
+                if was != self.picker.base {
+                    self.picker.list.chosen = 0;
+                    self.picker.list.new_query = true;
+                    self.picker.focus = true;
+                    self.load_outline();
+                }
+            }
+        })
+        .on_hover_text("Inferred from the text of this version");
+        ui.add_space(6.);
+        let hint = "Symbol name, kind or container";
+        let (field, reset) = self.list_query(ui, d, hint, f32::INFINITY);
+        if field.changed() {
+            self.picker.outline.filter(&self.picker.list.query);
+            self.choose_symbol_here();
+        }
+        let mut chosen = self.picker.list.chosen;
+        let mut rows = Rows::new(&self.foil, self.hover_rows, 48., list_room(ui));
+        if std::mem::take(&mut self.picker.center) {
+            let above = rows.fit().saturating_sub(1) / 2;
+            rows.top = Some(chosen.saturating_sub(above));
+        }
+        let keys = self.picker.read_keys(ui, query_id(d), rows.fit(), true);
+        let outline = &self.picker.outline;
+        let count = outline.len();
+        let picked = rows.show(ui, count, &mut chosen, &keys, reset, |ui, row| {
+            let symbol = outline.get(row.index);
+            let r = row.rect;
+            let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
+            p.text(
+                r.left_top() + vec2(10., 14.),
+                Align2::LEFT_CENTER,
+                &symbol.name,
+                FontId::monospace(13.),
+                row.ink.fg,
+            );
+            let place = format!("Line {}    ·    {}", symbol.line + 1, symbol.detail);
+            row.place(ui, place, r.width() - 20.);
+        });
+        let none = if self.picker.list.query.is_empty() {
+            "No symbols found in this version"
+        } else {
+            "No matches"
+        };
+        if !self.picker.note(ui, count, none) {
+            let more = if outline.limited() { "+" } else { "" };
+            let counter = format!("{} of {count}{more}", chosen + 1);
+            list_footer(ui, &counter, "Enter   Open", |_| {});
+        }
+        self.picker.list.chosen = chosen;
+        picked
     }
 
     // Editing the file must not move the cursor to another symbol.
@@ -171,7 +248,7 @@ impl App {
     }
 
     // Without a query, the list starts where the reader is.
-    pub(super) fn choose_symbol_here(&mut self) {
+    fn choose_symbol_here(&mut self) {
         if !self.picker.list.query.is_empty() {
             return;
         }
@@ -273,7 +350,7 @@ impl App {
         }
     }
 
-    pub(super) fn go_to_symbol(&mut self, chosen: usize) {
+    fn go_to_symbol(&mut self, chosen: usize) {
         if let Some(Document::Markdown(_)) = &self.session.doc {
             let heading = self.picker.outline.index(chosen);
             self.close();

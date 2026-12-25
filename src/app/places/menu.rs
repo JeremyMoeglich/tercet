@@ -13,14 +13,14 @@ impl Entry {
 
 // Titles and branch names describe what we can show now. They are never
 // written to the list, and opening it makes no server requests.
-struct Row<'a> {
+struct Item<'a> {
     entry: &'a Entry,
     name: Cow<'a, str>,
     target: String,
     detail: String,
 }
 
-impl<'a> Row<'a> {
+impl<'a> Item<'a> {
     fn new(
         entry: &'a Entry,
         tree: Option<&'a crate::git::WorktreeLabel>,
@@ -336,7 +336,7 @@ impl App {
                         .chain(self.recent.iter())
                         .find(|r| s.matches(r))
                 });
-                Row::new(
+                Item::new(
                     s,
                     tree,
                     session,
@@ -348,6 +348,7 @@ impl App {
         items.sort_by_key(|row| !row.entry.pinned);
         let room = ui.ctx().content_rect().height() - 205.;
         let height = room.clamp(ROW, ROW * 9.);
+        let rows = Rows::new(&self.foil, self.hover_rows, ROW, height);
         // Never let a comparison containing "since main" intercept Enter
         // while Git is still finding the worktree on main. Paths and URLs
         // open immediately, as do clicks and Ctrl+O followed by Enter.
@@ -356,11 +357,10 @@ impl App {
             step,
             enter,
             reveal,
-        } = self.picker.keys.read(
-            waiting,
-            picker_step(ui, field(), (height / ROW) as usize),
-            enter,
-        );
+        } = self
+            .picker
+            .keys
+            .read(waiting, picker_step(ui, field(), rows.fit()), enter);
         if waiting && (items.is_empty() || self.picker.keys.enter) {
             ui.label(label("Looking up worktrees…", DIM));
             return pick;
@@ -410,14 +410,15 @@ impl App {
                 items[self.picker.list.chosen].entry.location.clone(),
             ));
         }
-        self.place_rows(ui, &items, height, reveal || reset || step != 0)
+        self.place_rows(ui, &items, &rows, height, reveal || reset || step != 0)
             .or(pick)
     }
 
     fn place_rows(
         &self,
         ui: &mut Ui,
-        items: &[Row<'_>],
+        items: &[Item<'_>],
+        rows: &Rows,
         height: f32,
         reveal: bool,
     ) -> Option<Choice> {
@@ -442,24 +443,18 @@ impl App {
                     ui.add_space(3.);
                 }
                 let active = entry.matches(&self.session);
-                let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
-                let selected = self.picker.list.chosen == i;
-                if reveal && selected {
-                    ui.scroll_to_rect(row, None);
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+                let chosen = self.picker.list.chosen == i;
+                if reveal && chosen {
+                    ui.scroll_to_rect(rect, None);
                 }
-                if !ui.is_rect_visible(row) {
+                if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let body = row.with_max_x(row.right() - 66.);
+                // A miss of its buttons doesn't open it.
+                let body = rect.with_max_x(rect.right() - 66.);
                 let hit = ui.interact(body, ui.scope_id().with(("entry", i)), Sense::CLICK);
-                let hover = self.hover_rows && ui.rect_contains_pointer(row);
-                let ink = self.foil.row(
-                    ui.painter(),
-                    Surface::Picker,
-                    row,
-                    selected.then_some(hit.id),
-                    hover,
-                );
+                let row = rows.row(ui, i, rect, hit, chosen);
                 let clip = ui.painter().with_clip_rect(body);
                 self.icons.paint(
                     &clip,
@@ -472,9 +467,9 @@ impl App {
                     } else {
                         Icon::GitCompare
                     },
-                    row.left_center() + vec2(16., 0.),
+                    rect.left_center() + vec2(16., 0.),
                     16.,
-                    if active { ACCENT } else { ink.dim },
+                    if active { ACCENT } else { row.ink.dim },
                 );
                 let address = entry.location.address();
                 let width = body.width() - 38.;
@@ -484,23 +479,23 @@ impl App {
                 } else {
                     navigation::fit_pair(ui, &item.detail, "   ·   ", &address, width)
                 };
-                for (line, y, color) in [(&title, 16., ink.fg), (&path, 36., ink.dim)] {
+                for (line, y, color) in [(&title, 16., row.ink.fg), (&path, 36., row.ink.dim)] {
                     clip.text(
-                        row.left_top() + vec2(32., y),
+                        rect.left_top() + vec2(32., y),
                         Align2::LEFT_CENTER,
                         line,
                         FontId::proportional(13.),
                         color,
                     );
                 }
-                if hit.clicked() {
+                if row.response.clicked() {
                     pick = Some(Choice::Open(entry.location.clone()));
-                } else if hit.middle_clicked() {
+                } else if row.response.middle_clicked() {
                     pick = Some(Choice::Forget(entry.clone()));
                 }
-                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                if hover && (path.contains('…') || title.contains('…')) {
-                    hit.on_hover_text(format!(
+                let hover = row.hover;
+                if path.contains('…') || title.contains('…') {
+                    row.tooltip(format!(
                         "{}    {}\n{}\n{address}",
                         item.name,
                         item.target,
@@ -509,7 +504,7 @@ impl App {
                 }
                 let action = |offset, icon, title| {
                     let rect = Rect::from_center_size(
-                        row.right_center() - vec2(offset as f32, 0.),
+                        rect.right_center() - vec2(offset as f32, 0.),
                         vec2(30., 30.),
                     );
                     let response = ui.interact(rect, ui.scope_id().with((i, offset)), Sense::CLICK);

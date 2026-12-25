@@ -198,9 +198,10 @@ impl App {
         let height = (height.clamp(ROW, ROW * 12.) / ROW).floor() * ROW;
         self.picker.entered.follow(ui.ctx(), typed);
         self.picker.entered.tab |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+        let rows = Rows::new(&self.foil, self.hover_rows, ROW, height);
         let keys = self.picker.keys.read(
             self.picker.entered.found.is_none(),
-            picker_step(ui, menu::field(), (height / ROW) as usize),
+            picker_step(ui, menu::field(), rows.fit()),
             enter,
         );
         let tab =
@@ -209,64 +210,44 @@ impl App {
         // A folder typed to its end is the first choice itself.
         let first = usize::from(typed.name.is_empty());
         let top = ui.cursor().top();
-        let list = picker_list(
-            ui,
-            height,
-            ROW,
-            found.len() + first,
-            &mut self.picker.list.chosen,
-            keys.enter,
-            keys.step,
-        );
-        let chosen = self
-            .picker
-            .list
-            .chosen
-            .checked_sub(first)
-            .and_then(|i| found.get(i));
-        let mut complete = chosen.filter(|_| tab).map(|f| typed.complete(f));
-        let mut pick = (keys.enter || exact).then(|| typed.open(chosen));
-        list.show_rows(ui, ROW, found.len() + first, |ui, range| {
-            for i in range {
-                let item = i.checked_sub(first).map(|i| &found[i]);
-                let (row, hit) = picker_row(ui, ROW);
-                let hover = self.hover_rows && ui.rect_contains_pointer(row);
-                let ink = self.foil.row(
-                    ui.painter(),
-                    Surface::Picker,
-                    row,
-                    (self.picker.list.chosen == i).then_some(hit.id),
-                    hover,
-                );
-                let icon = row.left_center() + vec2(16., 0.);
-                match item {
-                    Some(f) if !f.folder => self.icons.file(ui.painter(), &f.name, icon, ink.dim),
-                    _ => self
-                        .icons
-                        .paint(ui.painter(), Icon::FolderOpen, icon, 16., ink.dim),
-                }
-                let name = item.map_or(&typed.text, |f| &f.name);
-                ui.painter().text(
-                    row.left_center() + vec2(32., 0.),
-                    Align2::LEFT_CENTER,
-                    fit(ui, name, row.width() - 72.),
-                    FontId::proportional(13.),
-                    ink.fg,
-                );
-                if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    pick = Some(typed.open(item));
-                }
-                if let Some(folder) = item.filter(|f| f.folder && hover) {
-                    let rect =
-                        Rect::from_center_size(row.right_center() - vec2(17., 0.), vec2(30., 30.));
-                    let action = ui.interact(rect, ui.scope_id().with(("into", i)), Sense::CLICK);
-                    let title = "List this folder   Tab";
-                    if self.icons.row_action(ui, action, Icon::ChevronRight, title) {
-                        complete = Some(typed.complete(folder));
-                    }
+        let item = |i: usize| i.checked_sub(first).and_then(|i| found.get(i));
+        let mut complete = None;
+        let chosen = &mut self.picker.list.chosen;
+        let count = found.len() + first;
+        let picked = rows.show(ui, count, chosen, &keys, false, |ui, row| {
+            let r = row.rect;
+            let item = item(row.index);
+            let icon = r.left_center() + vec2(16., 0.);
+            match item {
+                Some(f) if !f.folder => self.icons.file(ui.painter(), &f.name, icon, row.ink.dim),
+                _ => self
+                    .icons
+                    .paint(ui.painter(), Icon::FolderOpen, icon, 16., row.ink.dim),
+            }
+            let name = item.map_or(&typed.text, |f| &f.name);
+            ui.painter().text(
+                r.left_center() + vec2(32., 0.),
+                Align2::LEFT_CENTER,
+                fit(ui, name, r.width() - 72.),
+                FontId::proportional(13.),
+                row.ink.fg,
+            );
+            if let Some(folder) = item.filter(|f| f.folder && row.hover) {
+                let rect = Rect::from_center_size(r.right_center() - vec2(17., 0.), vec2(30., 30.));
+                let action =
+                    ui.interact(rect, ui.scope_id().with(("into", row.index)), Sense::CLICK);
+                let title = "List this folder   Tab";
+                if self.icons.row_action(ui, action, Icon::ChevronRight, title) {
+                    complete = Some(typed.complete(folder));
                 }
             }
         });
+        let chosen = item(*chosen);
+        if tab && let Some(found) = chosen {
+            complete = Some(typed.complete(found));
+        }
+        // What was typed can also be opened when nothing here starts with it.
+        let pick = (picked.is_some() || keys.enter || exact).then(|| typed.open(chosen));
         if !self.picker.error.is_empty() {
             ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
         } else if let Some(message) = self.picker.entered.empty(typed) {

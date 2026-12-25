@@ -5,6 +5,7 @@ mod commands;
 mod edit;
 mod events;
 mod file_list;
+mod list;
 mod loading;
 mod location;
 mod log;
@@ -22,6 +23,7 @@ pub use places::remembered;
 mod viewer;
 mod visit;
 mod windows;
+mod worktrees;
 use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
@@ -43,6 +45,7 @@ use crate::{
     words::Words,
 };
 use eframe::egui::{Frame, *};
+use list::*;
 use places::{Name, Switch};
 use review::Next;
 use session::{Recent, Session};
@@ -110,219 +113,6 @@ enum Dialog {
     Checkout,
     Places,
     Server,
-}
-
-fn picker_frame(margin: i8) -> Frame {
-    Frame::new()
-        .fill(POPUP)
-        .inner_margin(margin)
-        .corner_radius(10)
-        .stroke(Stroke::new(1., BORDER))
-}
-
-fn picker_modal(id: Id) -> Modal {
-    Modal::new(id)
-        .area(Modal::default_area(id).fade_in(false))
-        .backdrop_color(Color32::from_black_alpha(100))
-        .frame(picker_frame(16))
-}
-
-// A list grows down from the search field as results arrive.
-fn list_top(ctx: &Context) -> f32 {
-    (ctx.content_rect().height() * 0.14).clamp(32., 130.)
-}
-
-fn list_modal(ctx: &Context, id: Id) -> Modal {
-    picker_modal(id).area(
-        Modal::default_area(id)
-            .anchor(Align2::CENTER_TOP, vec2(0., list_top(ctx)))
-            .fade_in(false),
-    )
-}
-
-fn anchored<T>(
-    ctx: &Context,
-    id: Id,
-    anchor: Rect,
-    right: bool,
-    width: f32,
-    draw: impl FnOnce(&mut Ui) -> T,
-) -> InnerResponse<T> {
-    // Register the picker as a popup so tooltips from the toolbar can't
-    // cover its contents. Keep the anchors directly clickable.
-    let align = if right {
-        RectAlign::BOTTOM_END
-    } else {
-        RectAlign::BOTTOM_START
-    };
-    Popup::new(id, ctx.clone(), anchor, LayerId::background())
-        .align(align)
-        .align_alternatives(&[])
-        .gap(3.)
-        .frame(picker_frame(12))
-        .show(|ui| {
-            if ui.is_sizing_pass() {
-                ui.ctx().request_discard("Place picker");
-            }
-            ui.set_width(picker_width(ctx, width));
-            draw(ui)
-        })
-        .expect("always open with a fixed anchor")
-}
-
-// An outside button (including a recovery action) can open a picker.
-// Its press and release may both arrive in the opening frame.
-fn dismiss_picker(ctx: &Context, opening: bool, anchor: Rect, menu: &Response) -> bool {
-    ctx.input(|i| {
-        i.key_pressed(Key::Escape)
-            || !opening
-                && i.pointer.any_pressed()
-                && i.pointer.hover_pos().is_some_and(|p| {
-                    !anchor.expand(4.).contains(p) && !menu.rect.expand(4.).contains(p)
-                })
-    })
-}
-
-// Pickers handle Enter themselves. A failed or disabled choice should
-// leave the query editable without a mouse click.
-fn query_field(query: &mut String) -> TextEdit<'_> {
-    TextEdit::singleline(query)
-        .return_key(None)
-        .desired_width(f32::INFINITY)
-        .margin(7)
-}
-
-// Consume all repeats delivered in this frame, including a final arrow
-// immediately before Enter. Keep the action inside the open picker.
-fn list_step(ui: &Ui, page: usize) -> isize {
-    ui.input_mut(|input| {
-        let mut step = 0;
-        input.events.retain(|e| {
-            let Some((key, Modifiers::NONE, _)) = keys::press(e) else {
-                return true;
-            };
-            step += match key {
-                Key::ArrowUp => -1,
-                Key::ArrowDown => 1,
-                Key::PageUp => -(page.max(1) as isize),
-                Key::PageDown => page.max(1) as isize,
-                _ => return true,
-            };
-            false
-        });
-        step
-    })
-}
-
-// The query has the focus unless the reader moved on to a control beside it.
-// The arrows lead back from there. An open menu takes them itself.
-fn picker_step(ui: &Ui, query: Id, page: usize) -> isize {
-    if Popup::is_any_open(ui.ctx()) {
-        return 0;
-    }
-    let step = list_step(ui, page);
-    // Tab passes through no focus at all on its way around.
-    let tab = ui.input(|i| i.key_pressed(Key::Tab));
-    let layer = ui.layer_id();
-    let behind = (ui.memory(|m| m.focused()))
-        .and_then(|id| ui.ctx().read_response(id))
-        .is_some_and(|r| r.layer_id != layer);
-    let back = ui.memory_mut(|m| {
-        if tab {
-            // It must not go on to the window behind a picker.
-            m.set_modal_layer(layer);
-        }
-        let focused = m.focused();
-        let back = focused.is_none() && !tab || behind || step != 0 && focused != Some(query);
-        if back {
-            m.request_focus(query);
-            // Or egui moves on from there in the same frame.
-            m.move_focus(FocusDirection::None);
-        }
-        back
-    });
-    if tab || back {
-        // What gains or loses the focus is already painted.
-        ui.ctx().request_repaint();
-    }
-    step
-}
-
-// Enter on a button or in a menu is meant for that alone, even if its click
-// has already returned the focus to the query.
-fn picker_enter(ui: &Ui, query: Id) -> bool {
-    let free = ui.memory(|m| match m.focused() {
-        Some(id) => id == query && m.had_focus_last_frame(query),
-        None => true,
-    });
-    free && !Popup::is_any_open(ui.ctx()) && ui.input(keys::enter)
-}
-
-// Use the full available height in the first frame. Otherwise egui starts
-// from the previous popup size and grows the list a few rows per frame.
-fn picker_scroll(ui: &mut Ui, height: f32, row: f32, reveal: Option<usize>) -> ScrollArea {
-    ui.spacing_mut().item_spacing.y = 0.;
-    let height = (height / row).floor() * row;
-    row_list(ui, "results", row, height, reveal)
-        .min_scrolled_height(height)
-        .max_height(height)
-        .animated(false)
-}
-
-// Two-line destinations share the same clipping and full-name tooltip.
-fn picker_details(
-    ui: &Ui,
-    hit: Option<Response>,
-    rect: Rect,
-    ink: &RowInk,
-    title: &str,
-    detail: &str,
-) {
-    let painter = ui.painter().with_clip_rect(rect);
-    let mut clipped = false;
-    for (line, dy, color) in [(title, -10., ink.fg), (detail, 10., ink.dim)] {
-        let display = fit(ui, line, rect.width());
-        clipped |= display != line;
-        painter.text(
-            rect.left_center() + vec2(0., dy),
-            Align2::LEFT_CENTER,
-            display,
-            FontId::proportional(13.),
-            color,
-        );
-    }
-    if clipped && let Some(hit) = hit {
-        hit.on_hover_text(format!("{title}\n{detail}"));
-    }
-}
-
-// Keep the beginning. A sentence says less from the middle on.
-fn cut(ui: &Ui, text: &str, width: f32, size: f32, color: Color32) -> Arc<Galley> {
-    let font = FontId::proportional(size);
-    let mut job = text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
-    ui.painter().layout_job(job)
-}
-
-// The rows of a picker follow the query. Tab goes on to its controls.
-fn picker_row(ui: &mut Ui, height: f32) -> (Rect, Response) {
-    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::CLICK)
-}
-
-fn picker_list(
-    ui: &mut Ui,
-    height: f32,
-    row: f32,
-    count: usize,
-    chosen: &mut usize,
-    reset: bool,
-    step: isize,
-) -> ScrollArea {
-    *chosen = chosen
-        .saturating_add_signed(step)
-        .min(count.saturating_sub(1));
-    let height = height.min(count as f32 * row);
-    picker_scroll(ui, height, row, (reset || step != 0).then_some(*chosen))
 }
 
 // What the open picker holds. Closing it drops everything at once, together
@@ -920,45 +710,4 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
     }
-}
-
-#[test]
-fn a_control_beside_the_query_keeps_enter_and_the_arrows_lead_back() {
-    let ctx = Context::default();
-    let (mut query, mut on) = (String::new(), false);
-    let mut frame = |key: Option<Key>| {
-        let press = |pressed| {
-            key.map(|key| eframe::egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            })
-        };
-        let input = RawInput {
-            events: [press(true), press(false)].into_iter().flatten().collect(),
-            ..Default::default()
-        };
-        let mut result = (0, false, false);
-        let mut output = ctx.run_ui(input, |ui| {
-            let field = search_field(ui, query_field(&mut query), false);
-            if ui.button("Match case").clicked() {
-                on ^= true;
-                field.request_focus();
-            }
-            result = (picker_step(ui, field.id, 9), picker_enter(ui, field.id), on);
-        });
-        output.textures_delta.clear();
-        result
-    };
-    // Nothing else has the focus, so the query takes it.
-    frame(None);
-    assert_eq!(frame(Some(Key::Enter)), (0, true, false));
-    frame(Some(Key::Tab));
-    assert_eq!(frame(Some(Key::Enter)), (0, false, true));
-    assert_eq!(frame(Some(Key::Enter)), (0, true, true));
-    frame(Some(Key::Tab));
-    assert_eq!(frame(Some(Key::ArrowDown)), (1, false, true));
-    assert_eq!(frame(Some(Key::Enter)), (0, true, true));
 }

@@ -73,11 +73,11 @@ use Dialog::*;
 
 type Command = (&'static str, Option<KeyboardShortcut>, Action);
 
-pub(super) struct Match {
-    pub name: Cow<'static, str>,
-    pub shortcut: Option<KeyboardShortcut>,
-    pub action: Action,
-    pub available: bool,
+struct Match {
+    name: Cow<'static, str>,
+    shortcut: Option<KeyboardShortcut>,
+    action: Action,
+    available: bool,
 }
 
 const COMMANDS: &[Command] = &[
@@ -669,7 +669,66 @@ impl App {
         ui.add(button).clicked()
     }
 
-    pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Match> {
+    pub(super) fn command_picker(&mut self, ctx: &Context) {
+        let modal = list_modal(ctx, Id::unique("commands"));
+        if let Some(action) = self.list_dialog(ctx, modal, 700., Self::command_list) {
+            self.close();
+            self.run(ctx, action);
+        }
+    }
+
+    fn command_list(&mut self, ui: &mut Ui) -> Option<Action> {
+        let d = Dialog::Commands;
+        list_title(ui, "Commands and shortcuts", "", false, "", |_| {});
+        ui.add_space(6.);
+        let hint = "Action or keyboard shortcut";
+        let (_, reset) = self.list_query(ui, d, hint, f32::INFINITY);
+        let commands = self.commands(ui.ctx(), &self.picker.list.query);
+        let count = commands.len();
+        let rows = Rows::new(&self.foil, self.hover_rows, 30., list_room(ui));
+        let keys = self.picker.read_keys(ui, query_id(d), rows.fit(), true);
+        let chosen = &mut self.picker.list.chosen;
+        let picked = rows.show(ui, count, chosen, &keys, reset, |ui, row| {
+            let command = &commands[row.index];
+            let r = row.rect;
+            let color = if command.available {
+                row.ink.fg
+            } else {
+                row.response.on_hover_cursor(CursorIcon::Default);
+                row.ink.dim
+            };
+            let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
+            let key = command.shortcut.map(|key| ui.ctx().format_shortcut(&key));
+            let key = p.text(
+                r.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                key.unwrap_or_default(),
+                FontId::proportional(13.),
+                row.ink.dim,
+            );
+            let start = r.left_center() + vec2(10., 0.);
+            p.text(
+                start,
+                Align2::LEFT_CENTER,
+                fit_at(ui, &command.name, key.left() - start.x - 12., 14.),
+                FontId::proportional(14.),
+                color,
+            );
+        });
+        let chosen = *chosen;
+        if !self.picker.note(ui, count, "No matches") {
+            let help = if commands[chosen].available {
+                "Enter   Run"
+            } else {
+                "Not available here"
+            };
+            list_footer(ui, &format!("{} of {count}", chosen + 1), help, |_| {});
+        }
+        let command = &commands[picked?];
+        command.available.then_some(command.action)
+    }
+
+    fn commands(&self, ctx: &Context, query: &str) -> Vec<Match> {
         let query = &query.trim().to_lowercase();
         let words = Words::new(query);
         let r = &self.session;

@@ -191,8 +191,9 @@ user starts a new search.
 
 A result never undoes what the reader did while it was on its way. Every
 request belongs either to the open picker or to a lookup, never to both, and
-is cancelled together with it. [Picker](../src/app.rs) holds everything a
-picker needs, so closing one is a single assignment. Only the reader's own
+is cancelled together with it. [Picker](../src/app.rs) holds all that one
+needs, so closing it is a single assignment. Every dialog is one function, and
+they share their [rows and keys](../src/app/list.rs). Only the reader's own
 choices call `close`. Opening a file or changing its mode calls `interrupt`,
 which leaves pickers and messages alone. So does any key or click while a
 definition, a link or the next result is on its way.
