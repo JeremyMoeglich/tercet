@@ -514,6 +514,44 @@ fn change_navigation_reaches_edits_inside_a_long_line() {
 }
 
 #[test]
+fn an_edit_scrolls_sideways_only_if_the_newer_version_does_not_show_it() {
+    use crate::document::{Jump, Mode};
+    use eframe::egui::{Context, RawInput, Rect, pos2, vec2};
+    let args = "first, second, third, fourth, fifth, sixth, seventh, ".repeat(3);
+    let line = |flag: &str| format!("    let x = call({args}self.{flag}, 1);\n");
+    let wrapped =
+        format!("    let x = call(\n        {args}\n        self.closed,\n        1,\n    );\n");
+    let mut preferences = crate::preferences::Preferences {
+        wrap: false,
+        ..Default::default()
+    };
+    for (new, scrolls) in [(line("closed"), true), (wrapped, false)] {
+        let t = std::sync::Arc::new(Text::new(&line("open"), &new, "rs"));
+        assert_eq!(emphasized(&t, 1), ["closed"]);
+        let mut view = crate::view::View {
+            mode: Mode::Compare,
+            split: true,
+            ..Default::default()
+        };
+        view.land(&t, Jump::Start, None);
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 300.))),
+                ..Default::default()
+            };
+            let ctx = Context::default();
+            ctx.run_ui(input, |ui| {
+                let hit = search::Hit::file("a.rs");
+                let input = crate::view::TextInput::Hover;
+                view.show(ui, &t, &hit, None, NAMES, input, &mut preferences);
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(view.scroll.x > 0., scrolls);
+    }
+}
+
+#[test]
 fn stepping_shows_every_changed_line_in_both_directions() {
     use crate::{
         document::{Jump, Mode},

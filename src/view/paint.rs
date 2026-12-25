@@ -95,6 +95,23 @@ impl Piece<'_> {
     }
 }
 
+impl Frame<'_> {
+    // Whether the newer side shows its edit without scrolling. A long line
+    // that was wrapped has nothing there as far right as the old edit.
+    fn edit_beside(&self, piece: &Piece) -> bool {
+        let Grid {
+            viewport, gutter, ..
+        } = self.grid;
+        let room = self.grid.pane(viewport, 1).width() - gutter - 24.;
+        let rows = &self.pages.current().rows()[self.change.clone()];
+        let mut marks = (rows.iter().filter_map(|row| row.b))
+            .flat_map(|n| piece.t.lines[1][n].highlights.iter());
+        piece.side == 0
+            && self.grid.middle.is_some()
+            && marks.any(|mark| mark.start as f32 * self.grid.advance < room)
+    }
+}
+
 /// What is known once the lines are drawn.
 #[derive(Default)]
 pub(super) struct Drawn<'a> {
@@ -316,9 +333,12 @@ impl View {
             && self.anchor.column > 0
         {
             let x = piece.reach(self.anchor.column);
-            if x < 0. || x > clip.width() - 24. {
+            if x < 0. || x > clip.width() - 24. && !frame.edit_beside(piece) {
                 let margin = if self.focus.is_some() {
-                    clip.width() / 3.
+                    // No further than it takes to show the whole edit.
+                    let marks = piece.line.highlights.last();
+                    let end = marks.map_or(x, |mark| piece.reach(mark.end).max(x));
+                    (clip.width() - 24. - (end - x)).max(clip.width() / 3.)
                 } else {
                     4.
                 };
