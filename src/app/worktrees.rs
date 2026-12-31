@@ -72,6 +72,8 @@ impl App {
                 .unwrap_or(0);
         }
         let returning = self.session.worktree_return().is_some();
+        // Checking out over SSH isn't possible yet.
+        let here = self.session.location.host().is_none();
         let count = trees.len() + branches.len();
         let mut switch = None;
         let picked = rows.show(ui, count, &mut chosen, &keys, reset, |ui, row| {
@@ -80,7 +82,7 @@ impl App {
                 // "View" must never turn into "Switch" under the cursor.
                 let area =
                     Rect::from_center_size(row.rect.right_center() - vec2(46., 0.), vec2(80., 30.));
-                if (row.chosen || row.hover) && switch_button(ui, area, row.ink.dim) {
+                if here && (row.chosen || row.hover) && switch_button(ui, area, row.ink.dim) {
                     switch = Some(name.clone());
                 }
                 let verb = if self.session.viewed_branch() == Some(name.as_str()) {
@@ -128,6 +130,8 @@ impl App {
                 "Enter   Return to previous comparison"
             } else if chosen < trees.len() {
                 "Enter   Open existing worktree"
+            } else if !here {
+                "Enter   View read-only"
             } else {
                 "Enter   View read-only      Shift+Enter   Switch…"
             };
