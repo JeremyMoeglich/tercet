@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Stdio},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -286,7 +286,7 @@ enum Incoming {
 
 fn listen(
     mut r: impl BufRead,
-    stdin: Arc<Writer>,
+    stdin: Weak<Writer>,
     tx: mpsc::Sender<Incoming>,
     mut progress: Progress,
     server: &str,
@@ -323,6 +323,7 @@ fn listen(
                 } else {
                     Value::Null
                 };
+                let stdin = stdin.upgrade().context("Nobody needs this server")?;
                 stdin.send(json!({"jsonrpc":"2.0","id":v["id"],"result":result}))?;
             }
             Some(_) => (),
@@ -416,7 +417,9 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = Writer::new(child.stdin.take().unwrap());
-        let writer = stdin.clone();
+        // A launcher can leave its server behind. That one ends with its input,
+        // which must not stay open for as long as someone reads the output.
+        let writer = Arc::downgrade(&stdin);
         let r = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
         let mut progress = Progress {
@@ -1082,6 +1085,30 @@ mod tests {
         let found = s.query("textDocument/definition", 0, 0, &|| false)?;
         assert_eq!(found, json!(["found"]));
         Ok(())
+    }
+
+    // As with the launchers that npm installs on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_behind_a_launcher_ends_with_it() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("launcher");
+        let script = "#!/bin/sh\n(mkdir started; cat >/dev/null; mkdir ended)\n:\n";
+        std::fs::write(&program, script)?;
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700))?;
+        let wait_for = |name| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !dir.path().join(name).exists() {
+                ensure!(Instant::now() < end, "It has not {name}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        };
+        let server = Server::start(dir.path(), "gopls", &program, Arc::new(|_, _| {}))?;
+        wait_for("started")?;
+        drop(server);
+        wait_for("ended")
     }
 
     #[test]
