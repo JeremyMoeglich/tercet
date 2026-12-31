@@ -5,13 +5,14 @@ use commands::Action;
 fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usize)> {
     let input = input.trim();
     if let Some(size) = bytes {
-        let offset: usize = if let Some(hex) = input
+        let hex = input
             .strip_prefix("0x")
-            .or_else(|| input.strip_prefix("0X"))
-        {
-            usize::from_str_radix(hex, 16).ok()?
-        } else {
-            input.parse().ok()?
+            .or_else(|| input.strip_prefix("0X"));
+        // The offsets beside the rows are hexadecimal without saying so.
+        let shown = input.starts_with('0') || input.contains(|c: char| c.is_ascii_alphabetic());
+        let offset = match hex.or(shown.then_some(input)) {
+            Some(hex) => usize::from_str_radix(hex, 16).ok()?,
+            None => input.parse().ok()?,
         };
         if offset as u64 >= size {
             return None;
