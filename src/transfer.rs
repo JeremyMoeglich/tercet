@@ -194,10 +194,17 @@ fn wl_copy(file: File, content: Content) -> Result<Child> {
         .context("Could not start wl-copy")
 }
 
+struct Task {
+    verb: &'static str,
+    since: Instant,
+    work: Work<Result<Prepared>>,
+}
+
 #[derive(Default)]
 pub struct Transfer {
-    // What it does, and since when.
-    task: Option<(&'static str, Instant, Work<Result<Prepared>>)>,
+    // Only the last one can be a copy. The next task replaces it, but never a
+    // file that is still being saved.
+    tasks: Vec<Task>,
     confirm: Option<(Request, Option<u64>)>,
     error: Option<String>,
     #[cfg(target_os = "linux")]
@@ -214,10 +221,15 @@ impl Transfer {
             // Without a result it would seem to go on forever.
             caught(|| work(cancel)).flatten()
         });
-        self.task = Some((verb, Instant::now(), work));
+        self.stop_copying();
+        let since = Instant::now();
+        self.tasks.push(Task { verb, since, work });
+    }
+    fn stop_copying(&mut self) {
+        self.tasks.retain(|task| task.verb != COPYING);
     }
     fn copy_now(&mut self, ctx: &Context, value: String) {
-        self.task = None;
+        self.stop_copying();
         if !value.is_empty() {
             ctx.copy_text(value);
         }
@@ -314,19 +326,18 @@ impl Transfer {
         });
     }
     pub fn busy(&self) -> bool {
-        self.task.is_some()
+        !self.tasks.is_empty()
     }
     /// What is going on, and since when.
     pub fn progress(&self) -> Option<(&'static str, Instant)> {
-        self.task.as_ref().map(|(verb, since, _)| (*verb, *since))
+        self.tasks.last().map(|task| (task.verb, task.since))
     }
     pub fn modal(&self) -> bool {
         self.confirm.is_some() || self.error.is_some()
     }
+    /// Stop what `progress` tells.
     pub fn cancel(&mut self) {
-        self.task = None;
-        self.confirm = None;
-        self.error = None;
+        self.tasks.pop();
     }
     pub fn receive(&mut self, ctx: &Context) {
         #[cfg(target_os = "linux")]
@@ -338,10 +349,17 @@ impl Transfer {
             }
             self.owner = None;
         }
-        let Some(result) = self.task.as_mut().and_then(|(.., work)| work.take()) else {
-            return;
-        };
-        self.task = None;
+        while let Some(result) = self.finished() {
+            self.deliver(ctx, result);
+        }
+    }
+    fn finished(&mut self) -> Option<Result<Prepared>> {
+        let mut tasks = self.tasks.iter_mut().enumerate();
+        let (i, result) = tasks.find_map(|(i, task)| Some((i, task.work.take()?)))?;
+        self.tasks.remove(i);
+        Some(result)
+    }
+    fn deliver(&mut self, ctx: &Context, result: Result<Prepared>) {
         match result {
             Ok(Prepared::Small(text)) => self.copy_now(ctx, text),
             Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
@@ -437,8 +455,8 @@ impl Transfer {
                     Ok(Prepared::Large(out.into_inner()?.finish()?, Content::Text))
                 }
             });
-        } else if response.should_close() {
-            self.cancel();
+        } else if response.should_close() && self.error.take().is_none() {
+            self.confirm = None;
         }
     }
 }
@@ -450,7 +468,7 @@ mod tests {
         document::Mode,
         pages::{Book, Source},
     };
-    use std::io::Read;
+    use std::{io::Read, sync::mpsc};
 
     #[test]
     fn copy_crosses_pages_and_preserves_endings() -> Result<()> {
@@ -532,6 +550,32 @@ mod tests {
             assert_eq!(book.output_size(side), Some(expected.len() as u64));
         }
         Ok(())
+    }
+    #[test]
+    fn a_copy_does_not_stop_a_file_from_being_saved() {
+        let ctx = Context::default();
+        let mut transfer = Transfer::default();
+        let (go, wait) = mpsc::channel::<()>();
+        let (done, cancelled) = mpsc::channel();
+        transfer.spawn(&ctx, SAVING, move |cancel| {
+            let _ = wait.recv();
+            let _ = done.send(cancel());
+            Ok(Prepared::Saved)
+        });
+        let slow = |cancel: Cancel| {
+            while !cancel() {
+                std::thread::yield_now();
+            }
+            Ok(Prepared::Saved)
+        };
+        transfer.spawn(&ctx, COPYING, slow);
+        transfer.copy_now(&ctx, "text".into());
+        assert_eq!(transfer.progress().map(|(verb, _)| verb), Some(SAVING));
+        go.send(()).unwrap();
+        assert_eq!(cancelled.recv(), Ok(false));
+        while transfer.busy() {
+            transfer.receive(&ctx);
+        }
     }
     #[test]
     fn warning_is_strictly_over_threshold() {
