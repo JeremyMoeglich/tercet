@@ -350,8 +350,12 @@ pub fn value(value: ValueRef, cut: Cut) -> Value {
                 let _ = write!(text, "{b:02X}");
             }
             if !whole {
-                let more = if shown < bytes.len() { "…" } else { "" };
-                let _ = write!(text, "{more} · {} bytes", bytes.len());
+                let more = match shown {
+                    0 => "",
+                    _ if shown < bytes.len() => "… · ",
+                    _ => " · ",
+                };
+                let _ = write!(text, "{more}{} bytes", bytes.len());
             }
             (Kind::Blob, text)
         }
