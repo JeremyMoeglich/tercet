@@ -419,7 +419,30 @@ fn a_lost_connection_ends_what_waits_and_keeps_what_was_read() -> Result<()> {
     let following = Following::new(root.clone(), Local::All.comparison());
     let (s, _) = following.snapshot();
     contents(Source::version(&s, false, "file", || false)?)?;
+    // A language server that was busy no longer is.
+    let (send, reports) = mpsc::channel();
+    let name = format!("{host} · clangd");
+    report(move |server, status| {
+        let _ = send.send((server, status));
+    });
+    let say = Say::Progress {
+        server: "clangd".into(),
+        status: Some("Indexing".into()),
+    };
+    let (id, open, awaited) = (0, true, false);
+    first.receive((
+        Reply {
+            id,
+            open,
+            awaited,
+            say,
+        },
+        vec![],
+    ));
     first.end();
+    let said = reports.try_iter().filter(|(server, _)| *server == name);
+    let said: Vec<_> = said.map(|(_, status)| status).collect();
+    assert_eq!(said, [Some("Indexing".into()), None]);
     assert!(ready(&host).is_none());
     let ended = following.thread.map(|thread| thread.join().unwrap());
     let error = ended.unwrap().unwrap_err().to_string();

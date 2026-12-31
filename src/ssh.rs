@@ -24,7 +24,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Stdio},
@@ -48,6 +48,8 @@ pub struct Connection {
     out: Mutex<Option<Sender<Box<dyn Write + Send>>>>,
     waiting: Mutex<HashMap<u64, mpsc::Sender<Message>>>,
     alive: AtomicBool,
+    // The language servers that said what they are doing.
+    busy: Mutex<BTreeSet<String>>,
     received: Arc<AtomicU64>,
     files: Arc<files::Cache>,
     // Ends with the connection.
@@ -298,6 +300,7 @@ impl Connection {
             out: Mutex::new(Some(Sender::new(out)?)),
             waiting: Default::default(),
             alive: AtomicBool::new(true),
+            busy: Default::default(),
             received,
             files: files::cache(host),
             process: Mutex::new(process),
@@ -316,13 +319,23 @@ impl Connection {
         Ok(connection)
     }
 
+    fn report(&self, server: String, status: Option<String>) {
+        let report = REPORT.lock().unwrap().clone();
+        if let Some(report) = report {
+            report(format!("{} · {server}", host::name(&self.host)), status);
+        }
+    }
+
     fn receive(&self, (reply, body): Message) {
         if let Say::Progress { server, status } = reply.say {
-            let report = REPORT.lock().unwrap().clone();
-            if let Some(report) = report {
-                report(format!("{} · {server}", host::name(&self.host)), status);
+            let mut busy = self.busy.lock().unwrap();
+            if status.is_some() {
+                busy.insert(server.clone());
+            } else {
+                busy.remove(&server);
             }
-            return;
+            drop(busy);
+            return self.report(server, status);
         }
         let mut waiting = self.waiting.lock().unwrap();
         let id = reply.id;
@@ -341,6 +354,9 @@ impl Connection {
         self.waiting.lock().unwrap().clear();
         self.out.lock().unwrap().take();
         CHANGED.notify_all();
+        for server in std::mem::take(&mut *self.busy.lock().unwrap()) {
+            self.report(server, None);
+        }
     }
 
     fn alive(&self) -> bool {
