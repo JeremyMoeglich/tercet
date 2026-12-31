@@ -372,6 +372,7 @@ impl App {
 
     /// Returns where its list ends.
     pub(super) fn sidebar(&mut self, ui: &mut Ui) -> f32 {
+        ui.style_mut().interaction.selectable_labels = false;
         if self.focus_filter
             || (ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()))
         {
@@ -484,16 +485,11 @@ impl App {
                 ]) else {
                     return;
                 };
-                let progress = ui.add(Label::new(label(text, PLUS)).sense(Sense::click()));
                 let tip = format!(
                     "{reviewed} of {total} files reviewed\n{listed} files listed\n\
                      Click to toggle unreviewed changes"
                 );
-                if progress
-                    .on_hover_text(tip)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
+                if link(ui, label(text, PLUS)).on_hover_text(tip).clicked() {
                     self.refilter(|f| f.unreviewed ^= true);
                 }
             } else if listed > 0 && (!r.list.all() || r.list.filter().active()) {

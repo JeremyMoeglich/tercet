@@ -472,11 +472,7 @@ impl App {
                     1 => "Definition below".to_owned(),
                     n => format!("{n} definitions below"),
                 };
-                let link = Label::new(label(text, ACCENT)).selectable(false);
-                let link = ui
-                    .add(link.sense(Sense::click()))
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                if link.clicked() {
+                if link(ui, label(text, ACCENT)).clicked() {
                     chosen = files;
                     self.picker.keys.reveal = true;
                     self.picker.focus = true;

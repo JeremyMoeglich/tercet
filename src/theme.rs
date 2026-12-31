@@ -304,6 +304,13 @@ pub fn label(t: impl Into<String>, c: Color32) -> RichText {
     RichText::new(t).color(c).size(13.)
 }
 
+/// Text to click. Its letters can't be selected, or else Ctrl+C would go on
+/// copying them after the click.
+pub fn link(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
+    let link = Label::new(text).selectable(false).sense(Sense::click());
+    ui.add(link).on_hover_cursor(CursorIcon::PointingHand)
+}
+
 // ScrollArea hashes its salt before passing it to make_persistent_id.
 pub fn scroll_top(ui: &Ui, salt: impl AsIdSalt) -> f32 {
     let id = ui.make_persistent_id(IdSalt::new(salt));

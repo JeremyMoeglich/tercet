@@ -188,9 +188,7 @@ impl Place {
         };
         if first > 0
             && width > 52.
-            && ui
-                .add(Label::new(label("…", ACCENT)).sense(Sense::click()))
-                .on_hover_cursor(CursorIcon::PointingHand)
+            && link(ui, label("…", ACCENT))
                 .on_hover_text(format!("Show files in {outer}"))
                 .clicked()
         {
@@ -204,9 +202,7 @@ impl Place {
             };
             let name = one_line(path.rsplit('/').next().unwrap_or(path));
             let short = fit(ui, &name, width / (count - first) as f32);
-            if ui
-                .add(Label::new(label(short, ACCENT)).sense(Sense::click()))
-                .on_hover_cursor(CursorIcon::PointingHand)
+            if link(ui, label(short, ACCENT))
                 .on_hover_text(if table == Some(depth) {
                     format!("Return to {path}")
                 } else {

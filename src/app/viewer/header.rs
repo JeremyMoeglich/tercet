@@ -162,14 +162,15 @@ impl App {
                         }
                     });
                 if response.clicked() {
+                    // Ctrl+C is for the text of the file again.
+                    let labels = ui.ctx().plugin::<text_selection::LabelSelectionState>();
+                    labels.lock().clear_selection();
                     action = Some(Action::CopyPath(hit.external && member.is_none()));
                 }
                 if let Some((text, _)) = link
                     && let Some(link) = &self.session.link
                 {
-                    linked = ui
-                        .add(Label::new(text).sense(Sense::click()))
-                        .on_hover_cursor(CursorIcon::PointingHand)
+                    linked = crate::theme::link(ui, text)
                         .on_hover_text(format!("Go to {}", link.target))
                         .clicked();
                 }
@@ -261,8 +262,7 @@ impl App {
         };
         ui.add_space(gap);
         let text = RichText::new(name).size(PATH).color(DIM);
-        ui.add(Label::new(text).sense(Sense::click()))
-            .on_hover_cursor(CursorIcon::PointingHand)
+        link(ui, text)
             .on_hover_ui(|ui| {
                 if self.session.declares(side, symbol) {
                     ui.label(hint(ui, "Find its uses", keys::REFERENCES));
