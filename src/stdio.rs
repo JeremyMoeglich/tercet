@@ -676,7 +676,8 @@ impl Caller {
                 if deepen {
                     request.deepen(&s, stopped)?;
                 }
-                let page = history::load(&s, request, limit.min(ROWS), stopped)?;
+                // Older ones only come one click at a time.
+                let page = history::load(&s, request, limit, stopped)?;
                 let reviewed = self.reviewed(&scope, &page.rows)?;
                 Say::Log { page, reviewed }.into()
             }
