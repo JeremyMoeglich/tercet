@@ -24,7 +24,8 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     );
     assert_eq!(index, fs::read(root.join(".git/index"))?);
     // Git would save an empty object for the untracked files.
-    assert!(!root.join(".git/objects/e6").exists());
+    let empty = ".git/objects/e6/9de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    assert!(!root.join(empty).exists());
     Ok(())
 }
 #[test]
