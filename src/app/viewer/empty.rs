@@ -66,7 +66,7 @@ impl App {
             return;
         }
         let info = r.display_info(&hit.path);
-        let media = video || info.file.format == Format::Image;
+        let media = video || matches!(info.file.format, Format::Image | Format::Pdf);
         let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
         if media && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
         {
