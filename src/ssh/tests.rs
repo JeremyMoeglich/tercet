@@ -134,7 +134,9 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
     assert!(sides.iter().all(Option::is_some));
     assert_eq!(received(&connection), 0);
 
-    // A write arrives as one to that file, and nothing else is read again.
+    // A write arrives as one to that file, and nothing else is read again. One
+    // before the folders are watched could be to any.
+    following.until(|event| matches!(event, Event::Done(None)).then_some(()));
     fs::write(there.join("src/new.rs"), "fn e() {}\n")?;
     let (next, changes) = following.until(|event| match event {
         Event::Snapshot {
