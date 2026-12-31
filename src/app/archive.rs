@@ -235,14 +235,18 @@ impl Place {
         let keyboard = active
             && (focused || !ui.ctx().egui_wants_keyboard_input())
             && !Popup::is_any_open(ui.ctx());
-        let step = if keyboard {
-            list_step(
-                ui,
-                ((ui.available_height() / ROW) as usize).saturating_sub(1),
-            )
-        } else {
-            0
-        };
+        let mut step = 0;
+        if keyboard {
+            let page = ((ui.available_height() / ROW) as usize).saturating_sub(1);
+            step = list_step(ui, page);
+            // In the filter, these move the cursor.
+            let end = listing.index.rows.len() as isize;
+            for (key, to) in [(Key::Home, -end), (Key::End, end)] {
+                if !focused && ui.input(|i| i.key_pressed(key)) {
+                    step = to;
+                }
+            }
+        }
         let mut reset = false;
         if active && focused && ui.input(|i| i.key_pressed(Key::Escape)) {
             reset = !pos.query.is_empty();
