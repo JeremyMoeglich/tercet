@@ -591,6 +591,8 @@ impl App {
             _ if self.loading.is_some() || r.list.filtering() || r.s.is_none() && self.busy => {
                 "Still loading · Try again in a moment".into()
             }
+            // Two files compared with each other have no review marks.
+            StepChange(_) if r.location.single_file().is_some() => "No other changes".into(),
             StepChange(_) => "No unreviewed changes".into(),
             _ => format!("Not available here · {}", title(action)),
         }
