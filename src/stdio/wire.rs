@@ -47,10 +47,10 @@ impl<W: Write> Sender<W> {
     pub fn send(&mut self, message: &impl Serialize, body: &[u8]) -> Result<usize> {
         let before = self.0.get_ref().sent;
         let head = serde_json::to_vec(message)?;
+        let fits = head.len().max(body.len()) <= LARGEST as usize;
+        ensure!(fits, "Too much for one message");
         for part in [&head[..], body] {
-            let len = u32::try_from(part.len()).ok().filter(|n| *n <= LARGEST);
-            let len = len.context("Too much for one message")?;
-            self.0.write_all(&len.to_le_bytes())?;
+            self.0.write_all(&(part.len() as u32).to_le_bytes())?;
         }
         self.0.write_all(&head)?;
         self.0.write_all(body)?;
