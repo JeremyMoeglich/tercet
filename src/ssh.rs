@@ -385,13 +385,16 @@ impl Connection {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (send, answers) = mpsc::channel();
         self.waiting.lock().unwrap().insert(id, send);
-        self.write(id, &ask)?;
-        Ok(Asked {
+        let asked = Asked {
             connection: self.clone(),
             id,
             answers,
             open: true,
-        })
+        };
+        // It may have ended since whoever waits was told.
+        ensure!(self.alive(), lost(&self.host));
+        self.write(id, &ask)?;
+        Ok(asked)
     }
 
     /// For a question with a single answer.
