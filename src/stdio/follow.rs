@@ -57,6 +57,8 @@ struct State {
 pub struct Scanned {
     number: u64,
     pub snapshot: Arc<Snapshot>,
+    // Since the one before.
+    changes: Changes,
     findings: Option<Arc<Findings>>,
 }
 
@@ -251,6 +253,7 @@ impl Follow {
         state.scans.push_back(Scanned {
             number,
             snapshot: s.clone(),
+            changes: changes.clone(),
             findings: None,
         });
         if state.scans.len() > KEPT {
@@ -365,6 +368,13 @@ impl Follow {
         read: Option<(String, u64)>,
         stopped: &(impl Fn() -> bool + Sync),
     ) -> Result<()> {
+        let asked = paths.clone();
+        if let Some((path, version)) = &read {
+            let seen = self.scan(scan)?.snapshot;
+            if crate::marks::outdated(&seen, path, *version, stopped) {
+                paths.retain(|p| p != path);
+            }
+        }
         let told = self.telling.lock().unwrap();
         let mut state = self.state();
         let seen = state.scan(scan)?.clone();
@@ -372,7 +382,16 @@ impl Follow {
         let seen = seen.snapshot;
         let last = state.scans.back().context("Nothing to mark yet")?.clone();
         let s = last.snapshot;
-        paths.retain(|p| seen.changes.get(p) == s.changes.get(p));
+        // An edit on disk makes no other change of it. After a Git command
+        // anything may be different, which says nothing about this file.
+        let written = |path: &str| {
+            let path = s.root.join(crate::files::relative(path));
+            let mut later = state.scans.iter().filter(|s| s.number > scan);
+            later.any(|scan| {
+                matches!(scan.changes, Changes::Paths(_)) && scan.changes.touches(&path)
+            })
+        };
+        paths.retain(|p| seen.changes.get(p) == s.changes.get(p) && !written(p));
         let kept = state.marks.as_mut();
         let kept = kept.context("This place is open on another display")?;
         let paths: Vec<Arc<str>> = paths.into_iter().map(Into::into).collect();
@@ -388,6 +407,16 @@ impl Follow {
         drop(told);
         if let Some(check) = check {
             self.checked(&s, check.run(&s, stopped));
+        }
+        // Whoever asked shows it already, and hears nothing if all stays as it
+        // was.
+        let _told = self.telling.lock().unwrap();
+        let state = self.state();
+        let holds = |marks: &Marks| asked.iter().all(|p| marks.active.contains(p) == on);
+        let wrong = (state.marks.as_ref()).is_some_and(|kept| !holds(&kept.marks));
+        drop(state);
+        if wrong {
+            self.call.say(Say::Marks(Marked::default()));
         }
         Ok(())
     }

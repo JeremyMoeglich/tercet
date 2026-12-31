@@ -157,6 +157,27 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
     };
     assert!(following.until(marked).contains("src/new.rs"));
     assert_eq!(fs::read_dir(state.path().join("marks"))?.count(), 1);
+
+    // Not for a version that nobody has seen, which the reader hears as well,
+    // whether the scan or only the file tells.
+    fs::write(there.join("src/new.rs"), "fn f() {}\n")?;
+    let (last, _) = following.snapshot();
+    following.until(|event| match event {
+        Event::Reviewed(active, _) => active.is_empty().then_some(()),
+        _ => None,
+    });
+    let read = Some((
+        "src/new.rs".to_owned(),
+        crate::files::raw_version(b"fn e() {}\n"),
+    ));
+    for (s, read) in [(&next, None), (&last, read)] {
+        mark(s, vec!["src/new.rs".into()], true, read, NEVER)?;
+        let marks = |event| match event {
+            Event::Reviewed(active, _) => Some(active),
+            _ => None,
+        };
+        assert!(following.until(marks).is_empty());
+    }
     assert!(following.end().is_err());
     Ok(())
 }

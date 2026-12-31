@@ -122,6 +122,11 @@ fn digest(s: &Snapshot, path: &str, cancel: &dyn Fn() -> bool) -> Option<u64> {
     whole.then(|| version(&src.prefix)).flatten()
 }
 
+/// Whether what someone has read isn't what the file says now.
+pub fn outdated(s: &Snapshot, path: &str, read: u64, cancel: &dyn Fn() -> bool) -> bool {
+    s.right.is_none() && digest(s, path, cancel).is_some_and(|now| now != read)
+}
+
 impl Check {
     pub fn run(mut self, s: &Snapshot, cancel: &dyn Fn() -> bool) -> Self {
         for (path, found) in &mut self.files {
