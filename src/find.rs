@@ -42,8 +42,17 @@ impl Pattern {
         RegexBuilder::new(&self.expression())
             .case_insensitive(!self.case)
             .build()
-            .map_err(|e| e.to_string())
+            .map_err(|e| fault(&e))
     }
+}
+
+/// What is wrong with an expression. The report around it repeats the
+/// pattern, along with what searching for whole words adds to it.
+pub fn fault(error: &regex::Error) -> String {
+    let report = error.to_string();
+    let reason = report.rsplit("error: ").next().unwrap_or(&report);
+    let (first, rest) = reason.split_at(reason.chars().next().map_or(0, char::len_utf8));
+    first.to_uppercase() + rest
 }
 
 #[derive(Default, PartialEq)]
@@ -382,4 +391,15 @@ impl Input {
             info.on_hover_text(error);
         }
     }
+}
+
+#[test]
+fn a_wrong_expression_is_named_without_the_report() {
+    let pattern = Pattern {
+        query: "(a|b".into(),
+        word: true,
+        regex: true,
+        ..Default::default()
+    };
+    assert_eq!(pattern.compile().unwrap_err(), "Unclosed group");
 }

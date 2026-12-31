@@ -28,7 +28,7 @@ fn digits(query: &str) -> Option<String> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
-fn expression(pattern: &Pattern) -> Result<Regex, regex::Error> {
+fn expression(pattern: &Pattern) -> anyhow::Result<Regex> {
     let mut text = pattern.expression();
     if !pattern.regex
         && let Some(bytes) = digits(&pattern.query)
@@ -41,6 +41,7 @@ fn expression(pattern: &Pattern) -> Result<Regex, regex::Error> {
         .unicode(!pattern.regex)
         .dot_matches_new_line(true)
         .build()
+        .map_err(|e| anyhow::anyhow!(super::fault(&e)))
 }
 
 type Found = [Vec<Range<u64>>; 2];

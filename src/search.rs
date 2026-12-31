@@ -10,7 +10,7 @@ use crate::{
     pages::{ChangedLines, Source, Versions},
     tree::PathFilter,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
@@ -628,9 +628,10 @@ impl Options {
         if self.word {
             pattern = whole_word(&pattern);
         }
-        Ok(regex::bytes::RegexBuilder::new(&pattern)
+        regex::bytes::RegexBuilder::new(&pattern)
             .case_insensitive(!self.case && !matches!(self.kind, Kind::Declaration(_)))
-            .build()?)
+            .build()
+            .map_err(|e| anyhow!(crate::find::fault(&e)))
     }
 }
 
