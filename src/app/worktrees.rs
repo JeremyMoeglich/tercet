@@ -88,7 +88,14 @@ impl App {
                 } else {
                     "View"
                 };
-                self.checkout_row(ui, row, Icon::GitBranch, name, subject, (verb, area.left()));
+                self.checkout_row(
+                    ui,
+                    row,
+                    Icon::GitBranch,
+                    (name, ""),
+                    subject,
+                    (verb, area.left()),
+                );
                 return;
             }
             let tree = trees[row.index];
@@ -100,13 +107,20 @@ impl App {
             };
             let place = self.places.checked_out(tree);
             let name = place.map_or_else(|| tree.branch.clone(), Location::label);
-            let title = format!("{name}    {}", tree.summary);
+            let note = format!("    {}", tree.summary);
             let mut detail = tree.root.display().to_string();
             if !tree.subject.is_empty() {
                 detail = format!("{}   ·   {detail}", tree.subject);
             }
             let right = row.rect.right();
-            self.checkout_row(ui, row, Icon::FolderOpen, &title, &detail, (verb, right));
+            self.checkout_row(
+                ui,
+                row,
+                Icon::FolderOpen,
+                (&name, &note),
+                &detail,
+                (verb, right),
+            );
         });
         let none = if query.is_empty() { "" } else { "No matches" };
         if !self.picker.note(ui, count, none) {
@@ -135,7 +149,7 @@ impl App {
         ui: &Ui,
         row: Row,
         icon: Icon,
-        title: &str,
+        (title, note): (&str, &str),
         detail: &str,
         (verb, right): (&str, f32),
     ) {
@@ -151,7 +165,7 @@ impl App {
             row.ink.dim,
         );
         let text = r.with_min_x(r.left() + 40.).with_max_x(right - 76.);
-        row.details(ui, text, title, detail);
+        row.details(ui, text, title, note, detail);
     }
 }
 

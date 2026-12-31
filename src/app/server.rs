@@ -602,7 +602,7 @@ impl App {
                 item.title.clone()
             };
             let text = row.rect.shrink2(vec2(9., 0.));
-            row.details(ui, text, &title, &item.detail);
+            row.details(ui, text, &title, "", &item.detail);
         });
         let target = picked.map(|i| s.row(i).target.clone());
         let mut more = false;

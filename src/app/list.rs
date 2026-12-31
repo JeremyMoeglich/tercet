@@ -257,13 +257,19 @@ impl Row {
         }
     }
 
-    // Two lines of the same size, such as a branch and its last commit.
-    pub fn details(self, ui: &Ui, rect: Rect, title: &str, detail: &str) {
+    // Two lines of the same size, such as a branch and its last commit. A long
+    // title makes room for the note behind it.
+    pub fn details(self, ui: &Ui, rect: Rect, title: &str, note: &str, detail: &str) {
         let painter = ui.painter().with_clip_rect(rect);
         let mut clipped = false;
-        for (line, dy, color) in [(title, -10., self.ink.fg), (detail, 10., self.ink.dim)] {
-            let display = fit(ui, line, rect.width());
+        for (line, note, dy, color) in [
+            (title, note, -10., self.ink.fg),
+            (detail, "", 10., self.ink.dim),
+        ] {
+            let room = (rect.width() - measure(ui, note)).max(rect.width() / 3.);
+            let mut display = fit(ui, line, room);
             clipped |= display != line;
+            display += note;
             painter.text(
                 rect.left_center() + vec2(0., dy),
                 Align2::LEFT_CENTER,
@@ -273,7 +279,7 @@ impl Row {
             );
         }
         if clipped {
-            self.tooltip(format!("{title}\n{detail}"));
+            self.tooltip(format!("{title}{note}\n{detail}"));
         }
     }
 
