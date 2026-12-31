@@ -37,6 +37,7 @@ use language::Language;
 pub use reader::Loaded;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashSet},
     path::PathBuf,
     sync::{
@@ -232,7 +233,12 @@ impl Jobs {
                 }
                 let partial = |hits| emit(Some(&id), Event::Partial(hits));
                 if host::away(s.root()) {
-                    let found = |hits| emit(Some(&id), Event::Results(Ok(hits), Origin::Search));
+                    let listed = Cell::new(false);
+                    let found = |hits| {
+                        listed.set(true);
+                        emit(Some(&id), Event::Results(Ok(hits), Origin::Search));
+                    };
+                    let names = matches!(q, Query::Paths(..));
                     let last = match q {
                         Query::Paths(q, changes, recent, disk) => answer(|| {
                             ssh::names(&s, &q, changes, &recent, &disk, partial, found, &cancel)
@@ -243,8 +249,17 @@ impl Jobs {
                         })
                         .map(Event::Around),
                     };
-                    let failed = |e| Event::Results(Err(e), Origin::Search);
-                    emit(Some(&id), last.unwrap_or_else(failed));
+                    // What was found before the connection was lost stays.
+                    if let Err(e) = &last
+                        && !listed.get()
+                    {
+                        emit(Some(&id), Event::Results(Err(e.clone()), Origin::Search));
+                    }
+                    match last {
+                        Ok(last) => emit(Some(&id), last),
+                        Err(e) if names => emit(Some(&id), Event::Definitions(Err(e))),
+                        Err(_) => {}
+                    }
                     continue;
                 }
                 let hits = match q {
