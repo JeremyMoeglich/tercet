@@ -47,7 +47,10 @@ impl Preview {
         let fit = panes.fit(self.size, ppp);
         let response = ui.interact(r, ui.scope_id().with("pages"), Sense::click_and_drag());
         let before = self.zoom;
-        if let Some(pos) = response.hover_pos() {
+        // Also over the line between two versions.
+        if ui.rect_contains_pointer(r)
+            && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             self.zoom.pan += scroll;
             if zoom != 1. {
