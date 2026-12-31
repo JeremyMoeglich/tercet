@@ -132,6 +132,15 @@ impl App {
                 self.marks_changed();
                 self.begin();
             }
+            Event::NotMarked(s, files, on, reason) => {
+                // Another connection says itself which ones there are.
+                let follow = |s: &Snapshot| s.there.map(|(follow, _)| follow);
+                if self.session.s.as_deref().and_then(follow) == follow(&s) {
+                    self.session.marks.take_back(&files, on);
+                    self.marks_changed();
+                }
+                self.warn(reason);
+            }
             Event::Error(msg) => self.warn(msg),
             Event::Message(msg) => self.message(msg),
             Event::Current => self.preview_ready(),

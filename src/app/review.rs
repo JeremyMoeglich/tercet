@@ -243,9 +243,13 @@ impl App {
             read = t.version.map(|v| (hit.path.as_str(), v));
         }
         if away {
-            let paths = files.iter().map(|path| path.to_string()).collect();
             let read = read.map(|(path, version)| (path.to_owned(), version));
-            self.jobs.mark(s.clone(), paths, on, read);
+            let new = files
+                .iter()
+                .filter(|p| r.marks.active.contains(&***p) != on);
+            let new: Vec<_> = new.cloned().collect();
+            let paths = files.iter().map(|path| path.to_string()).collect();
+            self.jobs.mark(s.clone(), paths, new, on, read);
             r.marks.expect(files, on);
         } else if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
             self.jobs.check_marks(s.clone(), check);

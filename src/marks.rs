@@ -274,6 +274,17 @@ impl Marks {
         }
     }
 
+    /// The other computer was not reached.
+    pub fn take_back(&mut self, paths: &[Arc<str>], on: bool) {
+        for path in paths {
+            if on {
+                self.active.remove(&**path);
+            } else {
+                self.active.insert(path.to_string());
+            }
+        }
+    }
+
     // Leave the file to whichever window has the place next.
     pub fn release(&mut self) {
         self.file = None;

@@ -99,6 +99,9 @@ pub enum Event {
     /// The review marks as another computer has them: those that hold, and
     /// those whose file has changed since.
     Reviewed(BTreeSet<String>, BTreeSet<String>),
+    /// It could not be told to mark these files of that comparison, or to no
+    /// longer do so.
+    NotMarked(Arc<Snapshot>, Vec<Arc<str>>, bool, String),
     Done(Option<(Issue, String)>),
     Current,
     Error(String),
@@ -367,20 +370,20 @@ impl Jobs {
     }
 
     /// Mark files on another computer. What holds then comes back as an event.
+    /// Only some of them may be new.
     pub fn mark(
         &self,
         s: Arc<Snapshot>,
         paths: Vec<String>,
+        new: Vec<Arc<str>>,
         on: bool,
         read: Option<(String, u64)>,
     ) {
         let emit = self.send.clone();
         thread::spawn(move || {
             if let Err(e) = ssh::mark(&s, paths, on, read, &|| false) {
-                emit(
-                    None,
-                    Event::Error(format!("Review marks not saved · {e:#}")),
-                );
+                let e = format!("Review marks not saved · {e:#}");
+                emit(None, Event::NotMarked(s, new, on, e));
             }
         });
     }
