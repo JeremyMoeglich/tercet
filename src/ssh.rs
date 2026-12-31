@@ -208,6 +208,8 @@ fn start(host: &str, terminal: bool, cancel: Cancel) -> Result<Arc<Connection>> 
     let (hello, output) = match greeting {
         Ok(greeting) => greeting,
         Err(_) => {
+            // Something else than expected may be waiting for more.
+            drop(input);
             let code = process.wait().ok().and_then(|status| status.code());
             // The reason arrives on its own.
             thread::sleep(2 * PAUSE);
