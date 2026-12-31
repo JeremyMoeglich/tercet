@@ -73,6 +73,9 @@ pub struct Zoom {
 }
 
 impl Zoom {
+    /// The width of its controls without a background.
+    pub const WIDTH: f32 = 162.;
+
     pub fn change(&mut self, fit: f32, factor: f32, anchor: Vec2) {
         let old = self.scale.unwrap_or(fit);
         let new = (old * factor).clamp(fit.min(1.) / 8., fit.max(128.));
@@ -452,7 +455,7 @@ impl ImageView<'_> {
         fit: f32,
     ) {
         let all = bar.width() > 276.;
-        let size = vec2(if all { 276. } else { 162. }, 28.);
+        let size = vec2(if all { 276. } else { Zoom::WIDTH }, 28.);
         let controls = Rect::from_center_size(bar.center(), size);
         let background = all.then_some(&mut prefs.background);
         view.zoom.at.controls(ui, icons, controls, fit, background);

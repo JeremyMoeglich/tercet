@@ -7,7 +7,7 @@ use crate::{
     preferences::Preferences,
     theme::{DIFF, DIM, MINUS, PLUS, label},
     view::{
-        HEIGHT,
+        HEIGHT, Zoom,
         images::{
             CONTROLS, MARGIN, Panes, caption, copy_requested, frame, outline, paint_picture,
             problem,
@@ -364,9 +364,8 @@ impl Preview {
             let pages = ui.scope_builder(area, |ui| self.paging(ui, icons));
             start = pages.response.rect.right() + 8.;
         }
-        let width = 158.;
-        let center = pos2(bar.center().x.max(start + width / 2.), bar.center().y);
-        let controls = Rect::from_center_size(center, vec2(width, 28.));
+        let center = bar.center().x.max(start + Zoom::WIDTH / 2.);
+        let controls = Rect::from_center_size(pos2(center, bar.center().y), vec2(Zoom::WIDTH, 28.));
         self.zoom.controls(ui, icons, controls, fit, None);
         if !self.compared() {
             return;
