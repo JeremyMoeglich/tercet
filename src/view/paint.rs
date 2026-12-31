@@ -556,11 +556,22 @@ impl View {
     // Whether to say at the end of the last line that it has no line ending.
     fn missing_newline(&self, frame: &Frame, piece: &Piece) -> bool {
         let &Piece { t, side, .. } = piece;
-        let new = self.mode == Mode::Compare && piece.row.changed && !t.missing_newline(1 - side);
+        // The last line of a file can get an ending by what is added after it,
+        // even if the file still ends without one.
+        let ended = || {
+            let row = t.split.iter().rfind(|r| r.line(side) == Some(piece.n));
+            row.and_then(|r| r.line(1 - side))
+                .is_some_and(|n| !t.lines[1 - side][n].ending.is_empty())
+        };
+        let new = || {
+            self.mode == Mode::Compare
+                && piece.row.changed
+                && (!t.missing_newline(1 - side) || ended())
+        };
         frame.ends
             && piece.n + 1 == t.lines[side].len()
             && piece.strip.bytes.end == piece.line.raw.len()
             && t.missing_newline(side)
-            && (frame.spaces || new)
+            && (frame.spaces || new())
     }
 }
