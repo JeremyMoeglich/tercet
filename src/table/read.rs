@@ -38,7 +38,7 @@ impl std::error::Error for NotWorkbook {}
 // bytes to the library. Workbook parts can reference any ZIP member.
 pub(super) type Parts = std::collections::BTreeMap<Box<str>, [Option<(u64, u32)>; 2]>;
 fn verify(data: &[u8], cancel: &dyn Fn() -> bool, parts: &mut Parts, side: usize) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
+    let mut zip = crate::pages::archive::unzip(Cursor::new(data))?;
     if zip.index_for_name("xl/workbook.xml").is_none() {
         return Err(NotWorkbook.into());
     }

@@ -366,6 +366,17 @@ enum Reader {
     Tar(InputFile),
 }
 
+/// The list of what a ZIP contains is at its end.
+pub fn unzip<R: Read + Seek>(input: R) -> Result<zip::ZipArchive<R>> {
+    use zip::result::ZipError;
+    zip::ZipArchive::new(input).map_err(|error| match error {
+        ZipError::InvalidArchive(why) if why == "Could not find EOCD" => {
+            anyhow::anyhow!("Cannot read ZIP archive: the end is missing")
+        }
+        error => error.into(),
+    })
+}
+
 impl Source {
     pub fn archive_kind(&self) -> Result<Kind> {
         Kind::detect(&self.prefix)
@@ -396,7 +407,7 @@ impl Source {
     ) -> Result<Reader> {
         let mut input = self.seekable(cancel)?;
         if kind == Kind::Zip {
-            let zip = zip::ZipArchive::new(input)?;
+            let zip = unzip(input)?;
             ensure!(
                 zip.len() <= MAX_FILES,
                 "More than {MAX_FILES} entries in archive"
