@@ -6,7 +6,7 @@ use crate::{
     jobs::Event,
     pages::Source,
     search::{Hit, Options, paths::DiskPaths},
-    stdio,
+    stdio::{self, messages::ROWS},
     watch::Changes,
 };
 use std::fs;
@@ -320,6 +320,15 @@ fn questions_are_answered_with_paths_over_there() -> Result<()> {
             .iter()
             .any(|item| item.name == "lib.rs" && !item.folder)
     );
+
+    // However many there are, each one can be typed.
+    fs::create_dir(there.join("many"))?;
+    for n in 0..=ROWS {
+        fs::write(there.join(format!("many/{n}")), "")?;
+    }
+    assert_eq!(list(&root.join("many"), NEVER)?.len(), ROWS + 1);
+    fs::remove_dir_all(there.join("many"))?;
+    assert!(list(&root.join("many"), NEVER).unwrap_err().is::<Gone>());
 
     let files = Files::Folder(root.clone());
     let disk = DiskPaths::default();

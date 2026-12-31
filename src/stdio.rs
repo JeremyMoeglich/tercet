@@ -510,9 +510,10 @@ impl Caller {
                 Say::Done.into()
             }
             Ask::Projects { roots } => Say::Projects(git::project_branches(roots, &stopped)).into(),
-            Ask::List { folder, limit } => {
-                self.rows(files::list(&folder, &stopped)?, limit, Say::List)
-            }
+            Ask::List { folder, limit } => match files::list(&folder, &stopped) {
+                Err(e) if files::absent(&e) => Say::Missing.into(),
+                items => self.rows(items?, limit, Say::List),
+            },
             Ask::Tree {
                 scope,
                 query,

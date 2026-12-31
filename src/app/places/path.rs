@@ -109,7 +109,10 @@ fn list(dir: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Vec<Found>> {
     }
     if crate::host::away(dir) {
         let found = crate::ssh::list(dir, cancel)
-            .map_err(io::Error::other)?
+            .map_err(|e| match e.is::<crate::ssh::Gone>() {
+                true => io::ErrorKind::NotFound.into(),
+                false => io::Error::other(format!("{e:#}")),
+            })?
             .into_iter();
         let found = found.map(|item| Found {
             name: item.name,
@@ -292,7 +295,7 @@ impl App {
         if !self.picker.error.is_empty() {
             ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
         } else if let Some(message) = self.picker.entered.empty(typed) {
-            ui.add(Label::new(label(message, DIM)).truncate());
+            ui.add(Label::new(label(message, DIM)).wrap());
         }
         // Typing narrows the list without moving the window's edge.
         ui.add_space((top + height + 6. - ui.cursor().top()).max(0.));

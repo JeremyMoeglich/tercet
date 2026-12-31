@@ -329,6 +329,11 @@ pub fn list(dir: &Path, stopped: &impl Fn() -> bool) -> Result<Vec<Item>> {
     Ok(items)
 }
 
+pub fn absent(error: &anyhow::Error) -> bool {
+    let error = error.downcast_ref::<std::io::Error>();
+    error.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub fn save(
     root: &Path,
     path: &str,

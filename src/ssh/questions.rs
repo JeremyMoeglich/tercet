@@ -1,5 +1,9 @@
 //! Everything that is asked once, from a search to the history of a file.
-use super::{Asked, Cancel, Connection, connect, files::At, reach, ready, there, unexpected};
+use super::{
+    Asked, Cancel, Connection, connect,
+    files::{At, Gone},
+    reach, ready, there, unexpected,
+};
 use crate::{
     claim::Position as Place,
     files::Files,
@@ -14,7 +18,7 @@ use crate::{
     remote,
     revisions::{Choice, History, Pick},
     search::{Hit, LIMIT, Options, Origin, paths},
-    stdio::messages::{Ask, Item, Picker, ROWS, Say},
+    stdio::messages::{Ask, Item, LISTED, Picker, ROWS, Say},
     symbols::Symbol,
 };
 use anyhow::{Context, Result, bail};
@@ -91,9 +95,26 @@ pub fn list(folder: &Path, cancel: Cancel) -> Result<Vec<Item>> {
         folder: folder.into(),
         limit: ROWS,
     };
-    match connection.get(ask, cancel)?.0 {
-        Say::List(part) => Ok(part.rows),
-        _ => bail!(unexpected()),
+    let mut asked = connection.ask(ask)?;
+    let mut items = vec![];
+    let mut next = asked.next(cancel)?.0;
+    loop {
+        let part = match next {
+            Say::List(part) => part,
+            Say::Missing => bail!(Gone),
+            _ => bail!(unexpected()),
+        };
+        let end = part.rows.is_empty();
+        items.extend(part.rows);
+        if end || items.len() >= part.total.min(LISTED) {
+            return Ok(items);
+        }
+        let more = Ask::More {
+            of: asked.id,
+            from: items.len() as u64,
+            count: ROWS,
+        };
+        next = connection.get(more, cancel)?.0;
     }
 }
 
