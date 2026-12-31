@@ -607,7 +607,8 @@ impl Table {
             self.updated = true;
             ui.ctx().request_repaint();
         }
-        if pos != self.selection {
+        // From the last cell of a selection, a key can lead nowhere but still ends it.
+        if (pos, anchor) != (self.selection, self.anchor) {
             self.select(pos, true);
             self.anchor = anchor;
             // The bar above has been drawn with the last one.
