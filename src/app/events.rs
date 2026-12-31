@@ -143,8 +143,18 @@ impl App {
                 {
                     self.show_all(true);
                 }
+                let lost = |issue: &_| matches!(issue, Some((crate::jobs::Issue::Connection, _)));
+                let back = lost(&self.session.issue) && !lost(&issue);
                 self.session.issue = issue;
                 self.busy = false;
+                if back {
+                    if self.session.list.all() {
+                        self.list_files();
+                    }
+                    if self.session.disk() {
+                        self.load(None);
+                    }
+                }
                 if self.session.location.host().is_some() {
                     self.session.marks.stop_waiting();
                     self.begin();
