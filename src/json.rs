@@ -43,6 +43,10 @@ pub struct Location {
     changes_only: bool,
 }
 
+/// Of the fields in a column, and of the name above them.
+const ROW: f32 = 32.;
+const HEAD: f32 = 36.;
+
 pub struct Explorer {
     data: Arc<Index>,
     selected: usize,
@@ -52,6 +56,8 @@ pub struct Explorer {
     columns: Vec<Column>,
     changes_only: bool,
     reveal: bool,
+    // How many fields of a column fit on screen.
+    page: usize,
     finder: Finder<usize>,
     preview: preview::Preview,
     hint: schema::Hint,
@@ -201,6 +207,7 @@ impl Explorer {
             columns: vec![],
             changes_only: false,
             reveal: false,
+            page: 1,
             finder: Default::default(),
             preview: Default::default(),
             hint: Default::default(),
@@ -402,6 +409,8 @@ impl Explorer {
         let index = match key {
             Key::ArrowUp => pos.checked_sub(1)?,
             Key::ArrowDown => pos + 1,
+            Key::PageUp => pos.saturating_sub(self.page),
+            Key::PageDown => (pos + self.page).min(siblings.len() - 1),
             Key::Home => 0,
             Key::End => siblings.len() - 1,
             _ => return None,
@@ -544,6 +553,8 @@ impl Explorer {
                                 | Key::ArrowDown
                                 | Key::ArrowLeft
                                 | Key::ArrowRight
+                                | Key::PageUp
+                                | Key::PageDown
                                 | Key::Home
                                 | Key::End
                         )
@@ -584,6 +595,7 @@ impl Explorer {
         if !area.is_positive() {
             return;
         }
+        self.page = ((area.height() - HEAD) / ROW).max(1.) as usize;
         let inspector = if self.columns.is_empty() {
             area.width()
         } else {
@@ -647,9 +659,8 @@ impl Explorer {
         column: &Column,
         selected: Option<usize>,
     ) -> Option<usize> {
-        const H: f32 = 32.;
         let data = &self.data;
-        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD), Sense::hover());
         let p = ui.painter();
         p.rect_filled(bar.shrink(1.), 0, HEADER);
         let (title, icon, color) = kind(data, column.parent);
@@ -688,14 +699,14 @@ impl Explorer {
         // Align what the items of an array say behind the widest index.
         let last = column.get(column.len() - 1).unwrap();
         let indent = 32. + measure(ui, &data.key(last)) + 9.;
-        let list = row_list(ui, "fields", H, ui.available_height(), reveal);
+        let list = row_list(ui, "fields", ROW, ui.available_height(), reveal);
         let mut pick = None;
-        list.show_rows(ui, H, column.len(), |ui, range| {
+        list.show_rows(ui, ROW, column.len(), |ui, range| {
             for i in range {
                 let id = column.get(i).unwrap();
                 let n = &data.nodes[id];
                 let (r, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 let p = ui.painter().with_clip_rect(r);
                 let on_path = selected == Some(id);
                 let ink = foil.row(
@@ -708,7 +719,7 @@ impl Explorer {
                 let (_, icon, color) = kind(data, id);
                 let center = r.left_center();
                 let status = change(n).map_or(ink.dim, |(_, color)| {
-                    p.rect_filled(Rect::from_min_size(r.min, vec2(2., H)), 0, color);
+                    p.rect_filled(Rect::from_min_size(r.min, vec2(2., ROW)), 0, color);
                     color
                 });
                 icons.paint(&p, icon, center + vec2(17., 0.), 14., color);
