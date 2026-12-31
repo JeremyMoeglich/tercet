@@ -26,8 +26,12 @@ pub(super) fn show(
     let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let (bar, area) = area.split_top_bottom_at_y(area.top() + CONTROLS);
     media_bar(ui, icons, player, volume, bar, names, active);
-    let body = area.shrink2(vec2(24., 12.));
+    let mut body = area.shrink2(vec2(24., 12.));
     let sides: Vec<_> = (0..2).filter(|&i| player.waves()[i].is_some()).collect();
+    if sides.len() > 1 {
+        // For the result below them.
+        body.max.y -= 22.;
+    }
     let height = (body.height() / sides.len() as f32).min(HEAD + 220.);
     if body.width() < 40. || height < HEAD + 20. {
         return;
