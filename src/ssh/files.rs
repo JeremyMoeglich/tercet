@@ -244,6 +244,8 @@ struct Wanted<'a> {
     at: At<'a>,
     key: Key,
     limit: usize,
+    held: Option<Held>,
+    // None if what is here is current.
     asked: Option<Asked>,
 }
 
@@ -268,21 +270,21 @@ impl<'a> Wanted<'a> {
             None => Some(connection.ask(Ask::Read {
                 file: at.named(&key)?,
                 limit,
-                known: held.map(|held| held.file.version),
+                known: held.as_ref().map(|held| held.file.version),
             })?),
         };
         Ok(Self {
             at,
             key,
             limit,
+            held,
             asked,
         })
     }
 
     fn wait(mut self, connection: &Connection, cancel: Cancel) -> Result<Held> {
-        let known = connection.files.get(&self.key);
         let Some(asked) = &mut self.asked else {
-            return known.context("Not connected yet");
+            return self.held.context("Nothing to read");
         };
         let (file, body) = match asked.next(cancel)? {
             (Say::File(file), body) => (file, body),
@@ -290,7 +292,7 @@ impl<'a> Wanted<'a> {
             _ => bail!(unexpected()),
         };
         let data = match file.whole {
-            _ if file.same => known.and_then(|known| known.data),
+            _ if file.same => self.held.and_then(|held| held.data),
             true => Some(Data::Memory(body.into())),
             false => None,
         };
