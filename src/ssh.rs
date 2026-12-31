@@ -126,13 +126,17 @@ fn lost(host: &str) -> String {
 /// terminal only if somebody looks at one.
 pub fn connect(host: &str, terminal: bool, cancel: Cancel) -> Result<Arc<Connection>> {
     let mut hosts = HOSTS.lock().unwrap();
+    let mut waited = false;
     loop {
         match hosts.get(host) {
             Some(State::Ready(connection)) if connection.alive() => return Ok(connection.clone()),
             Some(State::Connecting) => {
                 ensure!(!cancel(), "Cancelled");
+                waited = true;
                 hosts = CHANGED.wait_timeout(hosts, PAUSE).unwrap().0;
             }
+            // Another attempt right after it would only ask for a password again.
+            Some(State::Failed(e)) if waited => bail!("{e}"),
             _ => break,
         }
     }
