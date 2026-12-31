@@ -207,7 +207,7 @@ impl Worker {
             ) {
                 return;
             }
-            pause = (2 * pause).min(Duration::from_secs(60));
+            pause = (2 * pause).min(ssh::RARELY);
         }
     }
 

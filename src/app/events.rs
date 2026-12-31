@@ -63,6 +63,14 @@ impl App {
             }
             Event::DiskWatch(error) => {
                 self.session.disk_warning = error;
+                let location = &self.session.location;
+                if self.session.disk_warning.is_some()
+                    && !location.scanned()
+                    && let Some(host) = location.host()
+                    && crate::ssh::ready(host).is_none()
+                {
+                    self.jobs.reconnect(host.into());
+                }
             }
             Event::Disk(changes) => {
                 let r = &self.session;

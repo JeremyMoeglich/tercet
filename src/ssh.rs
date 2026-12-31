@@ -43,6 +43,9 @@ type Cancel<'a> = &'a dyn Fn() -> bool;
 // How soon somebody who no longer waits is noticed.
 const PAUSE: Duration = Duration::from_millis(15);
 
+/// How long to wait between attempts to connect again once many have failed.
+pub const RARELY: Duration = Duration::from_secs(60);
+
 pub struct Connection {
     host: String,
     out: Mutex<Option<Sender<Box<dyn Write + Send>>>>,

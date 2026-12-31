@@ -50,8 +50,15 @@ impl App {
         let r = &self.session;
         let (issue, detail) = match &r.issue {
             Some((cause, detail)) => (cause, detail),
-            None if let Some(detail) = &r.list.tree().warning => (&Issue::Folder, detail),
-            None => (&Issue::Watch, r.disk_warning.as_ref()?),
+            None => {
+                let (cause, detail) = match &r.list.tree().warning {
+                    Some(detail) => (&Issue::Folder, detail),
+                    None => (&Issue::Watch, r.disk_warning.as_ref()?),
+                };
+                let host = r.location.host();
+                let lost = host.is_some_and(|host| crate::ssh::ready(host).is_none());
+                (if lost { &Issue::Connection } else { cause }, detail)
+            }
         };
         let title = if r.s.is_some() {
             "Comparison out of date"

@@ -50,7 +50,7 @@ impl There {
         self.list.is_some() || self.file.is_some()
     }
 
-    // The place says so itself once a connection is lost, and lists again.
+    // The window lists and reads again once there is a connection.
     fn poll(&mut self, emit: &Emit) {
         if let Some((id, watch, rows)) = &mut self.list {
             match watch.next() {
@@ -70,7 +70,10 @@ impl There {
         }
         match self.file.as_mut().map(ssh::Watch::next) {
             Some(Ok(Some(ssh::News::Changed(changes)))) => emit(None, Event::Disk(changes)),
-            Some(Err(_)) => self.file = None,
+            Some(Err(e)) => {
+                emit(None, Event::DiskWatch(Some(format!("{e:#}"))));
+                self.file = None;
+            }
             _ => {}
         }
     }
@@ -90,28 +93,37 @@ impl There {
             let (query, folds) = (&f.filter.query, &f.expansion);
             ssh::tree(&f.files, query, folds, &|| id.stale())
         });
-        let (tree, watch) = match found.flatten() {
-            Ok((found, watch)) => (f.filter.arrange(found), watch),
+        let (tree, watch, error) = match found.flatten() {
+            Ok((found, watch)) => (f.filter.arrange(found), watch, None),
             Err(e) => {
                 let mut tree = Tree::default();
                 tree.warning = Some(format!("{e:#}"));
-                (tree, None)
+                let error = tree.warning.clone();
+                (tree, None, error)
             }
         };
         let rows = tree.rows(&f.expansion, f.filter.all);
         let names = rows.iter().map(|row| row.path.clone()).collect();
         emit(Some(&id), Event::Filtered(tree, rows));
-        emit(Some(&id), Event::DiskWatch(None));
+        emit(Some(&id), Event::DiskWatch(error));
         self.list = watch.map(|watch| (id, watch, names));
     }
 
-    fn file(&mut self, open: Option<&Open>, stale: &dyn Fn() -> bool) {
+    fn file(&mut self, open: Option<&Open>, emit: &Emit) {
+        self.file = None;
         // Its comparison is watched as a whole.
-        self.file = open.filter(|open| !open.scanned).and_then(|open| {
-            let folders = open.file.ancestors().skip(1);
-            let folders = folders.take_while(|dir| dir.starts_with(&open.root));
-            ssh::watch(&open.root, folders.map(Path::to_owned), stale).ok()
-        });
+        let Some(open) = open.filter(|open| !open.scanned) else {
+            return;
+        };
+        let folders = open.file.ancestors().skip(1);
+        let folders = folders.take_while(|dir| dir.starts_with(&open.root));
+        match ssh::watch(&open.root, folders.map(Path::to_owned), &|| false) {
+            Ok(watch) => {
+                self.file = Some(watch);
+                emit(None, Event::DiskWatch(None));
+            }
+            Err(e) => emit(None, Event::DiskWatch(Some(format!("{e:#}")))),
+        }
     }
 }
 
@@ -168,7 +180,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                 }
                 Task::File(file) => {
                     let away = file.as_ref().filter(|file| host::away(&file.root));
-                    there.file(away, &|| false);
+                    there.file(away, &emit);
                     let old = std::mem::take(&mut open);
                     since = file.as_ref().map_or(since, |file| file.at);
                     open = file.map(Open::folders).unwrap_or_default();
