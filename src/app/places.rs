@@ -412,7 +412,7 @@ impl App {
         file: Option<Position>,
     ) -> bool {
         self.interrupt();
-        self.save_marks();
+        self.leave_marks();
         let leaving = matches!(how, Switch::Open | Switch::Recent);
         let place = location.place();
         if leaving && place != self.session.place() {

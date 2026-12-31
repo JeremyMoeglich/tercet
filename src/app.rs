@@ -501,7 +501,7 @@ fn short(s: &str, n: usize) -> String {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
-        self.save_marks();
+        self.leave_marks();
         self.owner.shutdown();
         self.drops = Default::default();
         self.jobs.shutdown();

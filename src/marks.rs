@@ -401,6 +401,21 @@ impl Marks {
         check
     }
 
+    /// Look at the files that were only just marked. Nobody is left to do it
+    /// once the reader goes elsewhere, and their marks wouldn't hold.
+    pub fn finish(&mut self, s: &Snapshot, cancel: &dyn Fn() -> bool) {
+        if s.right.is_some() {
+            return;
+        }
+        for (path, m) in &mut self.saved {
+            let new = m.check != 0 && m.disk.is_none();
+            if new && s.changes.get(path).is_some_and(|c| c.kind != 'D') && !cancel() {
+                m.disk = digest(s, path, cancel);
+                self.unsaved |= m.disk.is_some();
+            }
+        }
+    }
+
     // Our own saves are known before the filesystem notification.
     pub fn edited(&mut self, path: &str, version: u64) -> bool {
         let Some(m) = self.saved.get_mut(path) else {
@@ -575,6 +590,43 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     let check = marks.set(&s, &files[..2], true, None, &repeats).unwrap();
     assert!(marks.checked(check.run(&s, &|| false)));
     assert!(marks.active.contains("a") && marks.changed("b"));
+    Ok(())
+}
+
+#[test]
+fn a_mark_holds_even_if_the_reader_leaves_right_away() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let mut s = Snapshot {
+        root: root.path().into(),
+        ..Default::default()
+    };
+    for (path, kind) in [("a", 'M'), ("b", 'M'), ("gone", 'D')] {
+        if kind != 'D' {
+            fs::write(root.path().join(path), path)?;
+        }
+        let change = Change {
+            kind,
+            ..Default::default()
+        };
+        s.changes.insert(path.into(), change);
+    }
+    let place = Location::worktree(root.path().into());
+    let files: Vec<Arc<str>> = s.changes.keys().map(|p| p.as_str().into()).collect();
+    let mut marks = Marks::default();
+    marks.read(dir.path(), &place)?;
+    marks.refresh(&s, &Changes::All);
+    assert!((marks.set(&s, &files, true, None, &Repeats::default())).is_some());
+    marks.finish(&s, &|| false);
+    marks.save()?;
+
+    fs::write(root.path().join("b"), "other")?;
+    let mut marks = Marks::default();
+    marks.read(dir.path(), &place)?;
+    let check = marks.refresh(&s, &Changes::All).unwrap();
+    marks.checked(check.run(&s, &|| false));
+    assert_eq!(marks.active, ["a", "gone"].map(Into::into).into());
+    assert!(marks.changed("b"));
     Ok(())
 }
 

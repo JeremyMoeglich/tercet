@@ -276,6 +276,18 @@ impl App {
         }
     }
 
+    /// Save them before the reader goes elsewhere or closes the window.
+    pub(super) fn leave_marks(&mut self) {
+        // Rarely more than an instant, since most have been looked at by now.
+        let start = Instant::now();
+        let late = || start.elapsed() > Duration::from_millis(500);
+        let r = &mut self.session;
+        if let Some(s) = &r.s {
+            r.marks.finish(s, &late);
+        }
+        self.save_marks();
+    }
+
     pub(super) fn save_marks(&mut self) {
         if let Err(e) = self.session.marks.save() {
             self.warn(format!("Could not save review marks · {e}"));
