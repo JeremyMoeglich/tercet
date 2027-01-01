@@ -206,9 +206,7 @@ pub fn scan(
         } else {
             Operation::default()
         };
-        let (head, branch) = if compare.shared() && !compare.automatic() {
-            Default::default()
-        } else {
+        let (head, branch) = {
             // A new repository has a branch name but no commit yet.
             let (id, name) = head_ref(root).unzip();
             let name = operation
@@ -222,7 +220,10 @@ pub fn scan(
                 (None, Some(id)) => worktree::detached(id),
                 (None, None) => String::new(),
             };
-            (id, label)
+            // Two fixed versions have nothing to do with the commit that is
+            // checked out. The reader still sees which branch is on disk.
+            let fixed = compare.shared() && !compare.automatic();
+            (id.filter(|_| !fixed), label)
         };
         let (automatic, left, right) = if compare.automatic() {
             // Resolve the branch once. The fork, diff and list of files all

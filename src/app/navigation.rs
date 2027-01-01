@@ -19,23 +19,21 @@ impl Session {
         view.target.strip_prefix("refs/heads/")
     }
 
-    // Staged changes belong to the branch the commit will land on. Don't
-    // imply that a revision or a server preview is on it as well.
+    /// Whether this shows what is on disk, or staged for the next commit of
+    /// the branch there.
+    fn shows_disk(&self) -> bool {
+        let view = self.location.comparison();
+        view.is_some_and(|view| view.live() || view.target == crate::git::INDEX)
+    }
+
     pub(super) fn worktree_label(&self) -> Option<&str> {
-        let view = self.location.comparison()?;
-        if self.inspection.is_some() {
-            return None;
-        }
+        self.location.comparison()?;
         if matches!(self.location, Location::Checkout { .. }) {
             return Some(match self.tracking.matches {
                 Some(true) => "Checked out",
                 Some(false) => "Saved revision",
                 None => "Worktree",
             });
-        }
-        let layer = view.live() || view.target == crate::git::INDEX;
-        if !layer && self.viewed_branch().is_none() {
-            return None;
         }
         self.s
             .as_ref()
@@ -127,7 +125,7 @@ impl App {
         let branch = self.session.worktree_label();
         let labels = room - 2. * dropdown;
         let width = if self.session.inspection.is_some() {
-            room * 0.25
+            room * if branch.is_some() { 0.45 } else { 0.25 }
         } else if location.folder() || location.pair().is_some() {
             room * 0.72
         } else if hosted {
@@ -145,7 +143,8 @@ impl App {
         let mut open = None;
         let project = if let Some(branch) = branch {
             let active;
-            let branch = if self.session.viewed_branch().is_some() {
+            let checkout = matches!(location, Location::Checkout { .. });
+            let branch = if !self.session.shows_disk() && !checkout {
                 active = format!("On disk · {branch}");
                 &active
             } else if let Some(s) = self.session.s.as_ref().filter(|s| !s.operation.is_empty()) {

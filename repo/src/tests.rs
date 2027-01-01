@@ -713,24 +713,26 @@ fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result
     let s = git::index(root, &cmp)?;
     let mut watch = None;
     Watch::sync(&mut watch, &s, &cmp, SystemTime::now(), &|| false)?;
-    let mut watch = watch.unwrap();
-    let mut changed = |path: &str| {
-        watch
-            .relevant(&s, Changes::Paths([(root.join(path), true)].into()))
-            .is_some()
+    let changed = |watch: &mut Option<Watch>, path: &str| {
+        let changes = Changes::Paths([(root.join(path), true)].into());
+        watch.as_mut().unwrap().relevant(&s, changes).is_some()
     };
-    assert!(changed(".git/refs/heads/feature"));
-    assert!(changed(".git/refs/heads/main"));
-    assert!(!changed(".git/refs/heads/unrelated"));
-    assert!(!changed(".git/index"));
-    assert!(!changed("src/lib.rs"));
+    assert!(changed(&mut watch, ".git/refs/heads/feature"));
+    assert!(changed(&mut watch, ".git/refs/heads/main"));
+    assert!(changed(&mut watch, ".git/HEAD"));
+    assert!(!changed(&mut watch, ".git/refs/heads/unrelated"));
+    assert!(!changed(&mut watch, ".git/index"));
+    assert!(!changed(&mut watch, "src/lib.rs"));
     let fixed = Compare {
         base: s.revision(true).unwrap().into(),
         target: s.right.clone().unwrap(),
     };
     let mut watch = None;
     Watch::sync(&mut watch, &s, &fixed, SystemTime::now(), &|| false)?;
-    assert!(watch.is_none());
+    // The header says which branch is on disk.
+    assert!(changed(&mut watch, ".git/HEAD"));
+    assert!(!changed(&mut watch, ".git/refs/heads/unrelated"));
+    assert!(!changed(&mut watch, "src/lib.rs"));
     Ok(())
 }
 

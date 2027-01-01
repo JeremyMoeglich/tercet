@@ -302,8 +302,9 @@ impl<'a> Watch<'a> {
         if watch.as_ref().is_some_and(|w| !w.resubscribe) {
             return Ok(());
         }
-        // Fixed commit pairs never need a watcher. Revision expressions
-        // such as HEAD~2 still follow their underlying reference.
+        // Of two fixed commits, only what is checked out beside them can
+        // change. Revision expressions such as HEAD~2 still follow their
+        // underlying reference.
         let refs = [&cmp.base, &cmp.target].map(|rev| {
             let name = rev.split(['~', '^']).next().unwrap();
             match name {
@@ -313,7 +314,7 @@ impl<'a> Watch<'a> {
                 _ => None,
             }
         });
-        if refs == [None, None] && s.automatic.is_none() {
+        if refs == [None, None] && s.automatic.is_none() && s.branch.is_empty() {
             return Ok(());
         }
         let watch = match watch {
@@ -377,7 +378,7 @@ impl<'a> Watch<'a> {
                 self.metadata.insert(self.common.join(name));
             }
         }
-        let checkout = (s.right.is_some() && s.automatic.is_some()).then_some("HEAD");
+        let checkout = (s.right.is_some() && !s.branch.is_empty()).then_some("HEAD");
         for name in refs.into_iter().flatten().chain(automatic).chain(checkout) {
             let path = if name == "HEAD" {
                 self.git_dir.join(name)
