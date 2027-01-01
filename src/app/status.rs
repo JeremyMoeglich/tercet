@@ -213,12 +213,21 @@ impl App {
                                 MINUS
                             };
                             action = action.or(warning.control(ui, busy));
-                            ui.add(
-                                Label::new(label(warning.title, color))
-                                    .truncate()
-                                    .show_tooltip_when_elided(false),
-                            )
-                            .on_hover_text(warning.detail.as_ref());
+                            let mut text = text::LayoutJob::default();
+                            let font = || FontId::proportional(13.);
+                            text.append(
+                                &warning.title,
+                                0.,
+                                text::TextFormat::simple(font(), color),
+                            );
+                            // A screenshot should be enough to tell what is wrong.
+                            if color == MINUS && warning.title != warning.detail {
+                                let detail = warning.detail.replace('\n', "   ·   ");
+                                let format = text::TextFormat::simple(font(), DIM);
+                                text.append(&format!("   ·   {detail}"), 0., format);
+                            }
+                            ui.add(Label::new(text).truncate().show_tooltip_when_elided(false))
+                                .on_hover_text(warning.detail.as_ref());
                         });
                     }
                 })
