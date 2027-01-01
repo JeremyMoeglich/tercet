@@ -376,15 +376,23 @@ pub(super) fn list_title(
     .inner
 }
 
-pub(super) fn list_footer(ui: &mut Ui, count: &str, help: &str, beside: impl FnOnce(&mut Ui)) {
+/// Returns where it counts.
+pub(super) fn list_footer(
+    ui: &mut Ui,
+    count: &str,
+    help: &str,
+    beside: impl FnOnce(&mut Ui),
+) -> Response {
     ui.add_space(7.);
-    ui.horizontal(|ui| {
-        ui.label(label(count, DIM));
+    let footer = ui.horizontal(|ui| {
+        let counter = ui.label(label(count, DIM));
         beside(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(Label::new(label(help, DIM)).truncate());
         });
+        counter
     });
+    footer.inner
 }
 
 impl App {

@@ -17,6 +17,23 @@ impl Session {
     }
 }
 
+/// A search that left something out doesn't look complete.
+fn missed_note(ui: &mut Ui, missed: &search::Missed) {
+    let text = match missed.count {
+        1 => "1 place not searched".to_owned(),
+        n => format!("{n} places not searched"),
+    };
+    ui.label(label(text, CONSTANT)).on_hover_ui(|ui| {
+        for place in &missed.places {
+            ui.label(place);
+        }
+        let more = missed.count - missed.places.len();
+        if more > 0 {
+            ui.weak(format!("and {more} more"));
+        }
+    });
+}
+
 impl App {
     fn search_place(&mut self, ui: &mut Ui) -> bool {
         let [before, after] =
@@ -263,12 +280,27 @@ impl App {
             let hit = &self.list().hits[row.index];
             self.code_row(ui, row, hit, d);
         });
+        let missed = self.session.search.missed.as_ref();
+        let missed = missed.filter(|_| d == Dialog::Content && !self.picker.searching);
         if !self.picker.note(ui, count, none) {
-            let counter = match d {
-                Dialog::Definition(_) => format!("{} of {count}", chosen + 1),
-                _ => self.session.search.counter(chosen),
+            let search = &self.session.search;
+            let (counter, more) = match d {
+                Dialog::Definition(_) => (format!("{} of {count}", chosen + 1), false),
+                _ => (search.counter(chosen), search.more && !search.stale),
             };
-            list_footer(ui, &counter, "Enter   Open", |_| {});
+            let counter = list_footer(ui, &counter, "Enter   Open", |ui| {
+                if let Some(missed) = missed {
+                    ui.add_space(8.);
+                    missed_note(ui, missed);
+                }
+            });
+            if more {
+                counter.on_hover_text(
+                    "There are more than fit in a list. A longer query or a path filter leads to them.",
+                );
+            }
+        } else if let Some(missed) = missed {
+            missed_note(ui, missed);
         }
         self.list_mut().chosen = chosen;
         picked

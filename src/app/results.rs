@@ -36,6 +36,7 @@ pub(super) struct Search {
     // The result the reader is on.
     pub(super) active: Option<usize>,
     pub(super) more: bool,
+    pub(super) missed: Option<search::Missed>,
     // The hits are waiting for newer ones.
     pub(super) stale: bool,
     pub base: bool,
@@ -624,6 +625,7 @@ impl App {
                 return;
             }
             self.session.search.stale = true;
+            self.session.search.missed = None;
             self.picker.growing = false;
             self.content_query(delay)
         };
@@ -878,6 +880,7 @@ impl App {
         }
         // The results on hand stay outdated until new ones replace them.
         self.session.search.stale = true;
+        self.session.search.missed = None;
         let saved = &self.session.search;
         if let Some(files) = self.session.files(saved.disk) {
             let query = self.content_query(Duration::ZERO);

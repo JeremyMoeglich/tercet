@@ -618,9 +618,12 @@ impl Caller {
             } => {
                 let files = server.files(&scope)?;
                 let disk = server.disk(&picker)?;
-                let partial = |hits| self.partly(hits, limit);
+                let news = |news| match news {
+                    search::News::Hits(hits) => self.partly(hits, limit),
+                    search::News::Missed(missed) => self.say(Say::Missed(missed)),
+                };
                 let mut found =
-                    search::content(&files, &query, base, &options, &disk, partial, stopped)?;
+                    search::content(&files, &query, base, &options, &disk, news, stopped)?;
                 let more = self.found(found.clone(), limit);
                 // The names around them are worth no wait.
                 let mut within = search::around(&files, &found, stopped);

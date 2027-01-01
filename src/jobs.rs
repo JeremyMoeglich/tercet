@@ -25,7 +25,7 @@ use crate::{
     remote,
     repeats::Repeats,
     revisions::{Choice, History, Pick},
-    search::{self, Hit, Origin},
+    search::{self, Hit, News, Origin},
     ssh,
     tree::Tree,
     watch::{Changes, Watch},
@@ -111,6 +111,8 @@ pub enum Event {
     File(Loaded),
     Neighbor(Arc<Text>),
     Results(Result<Vec<Hit>, String>, Origin),
+    /// What a search left out. Its results follow.
+    Missed(search::Missed),
     // What a search has found so far.
     Partial(Vec<Hit>),
     // Always follows the files found for a query, even if it isn't a name.
@@ -252,7 +254,11 @@ impl Jobs {
                         })
                         .map(|hits| Event::Definitions(Ok(hits))),
                         Query::Content(p, options, base, disk, _) => answer(|| {
-                            ssh::search(&s, &p, base, &options, &disk, partial, found, &cancel)
+                            let news = |news| match news {
+                                News::Hits(hits) => partial(hits),
+                                News::Missed(missed) => emit(Some(&id), Event::Missed(missed)),
+                            };
+                            ssh::search(&s, &p, base, &options, &disk, news, found, &cancel)
                         })
                         .map(Event::Around),
                     };
@@ -280,7 +286,11 @@ impl Jobs {
                         continue;
                     }
                     Query::Content(p, options, base, disk, _) => {
-                        answer(|| search::content(&s, &p, base, &options, &disk, partial, cancel))
+                        let news = |news| match news {
+                            News::Hits(hits) => partial(hits),
+                            News::Missed(missed) => emit(Some(&id), Event::Missed(missed)),
+                        };
+                        answer(|| search::content(&s, &p, base, &options, &disk, news, cancel))
                     }
                 };
                 // The places are worth no wait.

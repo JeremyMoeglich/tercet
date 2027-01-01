@@ -231,6 +231,7 @@ impl App {
                 self.search_results(ctx, origin, hits, false);
                 self.picker.growing = false;
             }
+            Event::Missed(missed) => self.session.search.missed = Some(missed),
             Event::Around(places) => self.session.search.place(places),
             Event::Partial(hits) => self.partial_results(ctx, hits),
             Event::Definitions(hits) => self.definitions_found(ctx, hits),

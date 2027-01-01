@@ -321,31 +321,35 @@ pub fn walk_first(
     cancelled: impl Fn() -> bool,
     mut visit: impl FnMut(&str, fs::FileType, &Path) -> Walk,
 ) -> Option<String> {
-    let mut warning = None;
+    // The first problem and how many others there were.
+    let mut warning = None::<(String, usize)>;
+    let mut warn = |text: String| match &mut warning {
+        Some((_, more)) => *more += 1,
+        None => warning = Some((text, 0)),
+    };
     let mut pending = vec![];
-    let mut children =
-        |dir: &Path, pending: &mut Vec<(PathBuf, fs::FileType)>| -> std::io::Result<()> {
-            let start = pending.len();
-            for entry in fs::read_dir(dir)? {
-                if cancelled() {
-                    break;
-                }
-                match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
-                    Ok(pair) => pending.push(pair),
-                    Err(e) => {
-                        warning.get_or_insert_with(|| format!("{} · {e}", dir.display()));
-                    }
-                }
+    let children = |dir: &Path,
+                    pending: &mut Vec<(PathBuf, fs::FileType)>,
+                    warn: &mut dyn FnMut(String)|
+     -> std::io::Result<()> {
+        let start = pending.len();
+        for entry in fs::read_dir(dir)? {
+            if cancelled() {
+                break;
             }
-            // Siblings share the same prefix. Compare native strings without
-            // parsing each path again on every comparison.
-            pending[start..].sort_unstable_by(|a, b| b.0.as_os_str().cmp(a.0.as_os_str()));
-            Ok(())
-        };
-    if let Err(e) = children(root, &mut pending) {
+            match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
+                Ok(pair) => pending.push(pair),
+                Err(e) => warn(format!("{} · {e}", dir.display())),
+            }
+        }
+        // Siblings share the same prefix. Compare native strings without
+        // parsing each path again on every comparison.
+        pending[start..].sort_unstable_by(|a, b| b.0.as_os_str().cmp(a.0.as_os_str()));
+        Ok(())
+    };
+    if let Err(e) = children(root, &mut pending, &mut warn) {
         return Some(format!("{} · {e}", root.display()));
     }
-    let mut unreadable = None;
     let mut later = Some(vec![]);
     loop {
         let Some((file, ty)) = pending.pop() else {
@@ -358,12 +362,10 @@ pub fn walk_first(
             break;
         }
         let Some(path) = file.strip_prefix(root).ok().and_then(display) else {
-            unreadable.get_or_insert_with(|| {
-                format!(
-                    "Cannot display a non-UTF-8 path in {}",
-                    file.parent().unwrap_or(root).display()
-                )
-            });
+            warn(format!(
+                "Cannot display a non-UTF-8 path in {}",
+                file.parent().unwrap_or(root).display()
+            ));
             continue;
         };
         if let Some(later) = &mut later
@@ -375,12 +377,15 @@ pub fn walk_first(
         match visit(&path, ty, &file) {
             Walk::Stop => break,
             Walk::Descend if ty.is_dir() => {
-                if let Err(e) = children(&file, &mut pending) {
-                    unreadable.get_or_insert_with(|| format!("{} · {e}", file.display()));
+                if let Err(e) = children(&file, &mut pending, &mut warn) {
+                    warn(format!("{} · {e}", file.display()));
                 }
             }
             _ => {}
         }
     }
-    unreadable.or(warning)
+    warning.map(|(text, more)| match more {
+        0 => text,
+        more => format!("{text} · and {more} more like it"),
+    })
 }

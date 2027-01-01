@@ -355,17 +355,33 @@ fn questions_are_answered_with_paths_over_there() -> Result<()> {
     let files = Files::Folder(root.clone());
     let disk = DiskPaths::default();
     let mut first: Vec<Hit> = vec![];
+    // What can't be read there is told here.
+    let locked = there.join("locked");
+    fs::write(&locked, "beta")?;
+    #[cfg(unix)]
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000))?;
+    let readable = fs::read(&locked).is_ok();
+    if readable {
+        fs::remove_file(&locked)?;
+    }
+    let mut missed = 0;
     let around = search(
         &files,
         "beta",
         false,
         &Options::default(),
         &disk,
-        |_| {},
+        |news| {
+            if let crate::search::News::Missed(places) = news {
+                missed = places.count;
+            }
+        },
         |hits| first = hits,
         NEVER,
     )?;
     assert_eq!((first.len(), around.len()), (2, 2));
+    assert_eq!(missed, usize::from(!readable));
+    let _ = fs::remove_file(&locked);
     assert_eq!(first[1].line, Some(1));
     assert_eq!(around[1].within, "main");
     names_of(&files, "lib", &disk)?;

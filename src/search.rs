@@ -299,6 +299,42 @@ pub enum Origin {
 }
 
 // Shows what a slow search has found so far, less often the longer it takes.
+/// What a search couldn't look through, and why.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    pub count: usize,
+    /// The first of them.
+    pub places: Vec<String>,
+}
+
+impl Missed {
+    fn add(&mut self, place: String) {
+        self.count += 1;
+        if self.places.len() < 20 {
+            self.places.push(place);
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        let more = other.count - other.places.len();
+        other.places.into_iter().for_each(|place| self.add(place));
+        self.count += more;
+    }
+
+    fn tell(self, mut news: impl FnMut(News)) {
+        if self.count > 0 {
+            news(News::Missed(self));
+        }
+    }
+}
+
+/// What a search tells before it is over.
+pub enum News {
+    Hits(Vec<Hit>),
+    /// Once at the end, if there was anything.
+    Missed(Missed),
+}
+
 struct Progress<F> {
     show: F,
     last: Instant,
@@ -403,10 +439,17 @@ impl Matches {
 }
 
 const MAX_PATTERN: usize = 4096;
+/// A longer line doesn't belong in memory, as every reader can have one.
+const LONGEST: u64 = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
 // Keep the preview bounded even for a match in a minified file. Both
 // engines report byte offsets. The viewer navigates by UTF-16 columns.
+fn too_long(path: &str, line: usize) -> String {
+    let limit = LONGEST >> 20;
+    format!("{path}:{} · The line is longer than {limit} MiB", line + 1)
+}
+
 fn excerpt(bytes: &[u8], span: std::ops::Range<usize>, hit: &mut Hit) {
     hit.column += crate::pages::utf16_units(&bytes[..span.start]);
     preview(hit, bytes, span);
@@ -431,22 +474,23 @@ pub fn preview(hit: &mut Hit, bytes: &[u8], span: std::ops::Range<usize>) {
         .preview
         .ceil_char_boundary((start + span.len()).min(hit.preview.len()));
     hit.mark = Some(start..end);
+    if skip + 1024 < bytes.len() {
+        hit.preview.push('…');
+    }
 }
 
 // Share the same source bytes between folder searches and Git's declaration
 // candidates. A single generated line can be larger than the whole project.
+// None stands for one that is too long to keep.
 fn source_line<'a>(
     reader: &mut impl BufRead,
     buf: &'a mut Vec<u8>,
     n: usize,
     cancel: &dyn Fn() -> bool,
 ) -> io::Result<Option<&'a [u8]>> {
-    const MAX: u64 = 16 << 20;
+    const MAX: u64 = LONGEST;
     buf.clear();
     let count = reader.take(MAX).read_until(b'\n', buf)?;
-    if count == 0 {
-        return Ok(None);
-    }
     if buf.last() == Some(&b'\n') {
         buf.pop();
         if buf.last() == Some(&b'\r') {
@@ -525,10 +569,10 @@ fn git_excerpt(
                 .map(|m| m.range()),
         };
         if let Some(span) = span {
-            if !done {
-                reader.skip_until(b'\n')?;
-            }
             excerpt(bytes, span, hit);
+            if !done && reader.skip_until(b'\n')? > 1 && !hit.preview.ends_with('…') {
+                hit.preview.push('…');
+            }
             return Ok(true);
         }
         if done {
@@ -641,7 +685,7 @@ pub fn content(
     base: bool,
     options: &Options,
     disk: &DiskPaths,
-    partial: impl FnMut(Vec<Hit>),
+    partial: impl FnMut(News),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     match source {
@@ -784,7 +828,7 @@ pub fn grep(
     query: &str,
     base: bool,
     options: &Options,
-    partial: impl FnMut(Vec<Hit>),
+    mut partial: impl FnMut(News),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     let Some(revision) = s.revision(base) else {
@@ -890,7 +934,8 @@ pub fn grep(
     let kind = options.kind;
     let highlight = verify.is_none().then_some(expr.as_str());
     let finish = |hits| finish(hits, query, options, highlight);
-    let progress = RefCell::new(Progress::new(partial));
+    let progress = RefCell::new(Progress::new(|hits| partial(News::Hits(hits))));
+    let mut missed = Missed::default();
     let found = Mutex::new(Matches::new(kind));
     // Asked again and again while Git is searching.
     let waiting = || {
@@ -929,7 +974,11 @@ pub fn grep(
                 if reading.0 != path {
                     reading = (path.to_owned(), options.reading(path));
                 }
-                if let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)?
+                let text = source_line(&mut r, &mut bytes, line, &|| false)?;
+                if text.is_none() {
+                    missed.add(too_long(path, line));
+                }
+                if let Some(text) = text
                     && let Some(reading) = reading.1
                     && let Some(span) = line_match(kind, query, re, reading, text)
                 {
@@ -946,6 +995,7 @@ pub fn grep(
             Ok(hits.full())
         },
     )?;
+    missed.tell(partial);
     Ok(finish(found.into_inner().unwrap().rows))
 }
 
@@ -1086,6 +1136,7 @@ struct DiskSearch<'a> {
     compared: Option<&'a Compared<'a>>,
     // To tell which lines changed, if that matters.
     versions: Option<Versions<'a>>,
+    missed: Missed,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
 
@@ -1132,6 +1183,7 @@ impl DiskSearch<'_> {
                 return Ok(());
             }
             let Some(text) = source_line(&mut reader, line, n, self.cancel)? else {
+                self.missed.add(too_long(path, n));
                 continue;
             };
             let kind = self.options.kind;
@@ -1176,19 +1228,18 @@ impl DiskSearch<'_> {
         Ok(())
     }
 
-    fn scan(&mut self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
+    fn scan(&mut self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Missed) {
         let mut buffers = Default::default();
         let mut hits = Matches::new(self.options.kind);
-        let mut error = None;
         for (path, file) in files {
             if hits.full() || (self.cancel)() {
                 break;
             }
             if let Err(e) = self.file(path, file, &mut buffers, &mut hits) {
-                error.get_or_insert_with(|| format!("{path} · {e}"));
+                self.missed.add(format!("{path} · {e}"));
             }
         }
-        (hits.rows, error)
+        (hits.rows, std::mem::take(&mut self.missed))
     }
 }
 
@@ -1201,7 +1252,7 @@ pub fn disk_grep(
     query: &str,
     options: &Options,
     disk: &DiskPaths,
-    partial: impl FnMut(Vec<Hit>),
+    partial: impl FnMut(News),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     let project = disk.project(root, &cancel);
@@ -1214,7 +1265,7 @@ fn disk_matches(
     options: &Options,
     project: Project,
     compared: Option<&Compared>,
-    partial: impl FnMut(Vec<Hit>),
+    mut partial: impl FnMut(News),
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     use std::sync::{
@@ -1232,9 +1283,9 @@ fn disk_matches(
     }
     .matcher(&options.text(query))?;
     let finish = |hits| finish(hits, query, options, None);
-    let mut progress = Progress::new(partial);
+    let mut progress = Progress::new(|hits| partial(News::Hits(hits)));
     let mut hits = Matches::new(options.kind);
-    let mut error = None;
+    let mut missed = Missed::default();
     let filter = PathFilter::new(&options.paths);
     // A fixed number of small batches may be in flight. Collect them in
     // walk order so worker timing cannot change the results.
@@ -1255,6 +1306,7 @@ fn disk_matches(
                 versions: compared
                     .filter(|c| c.area == Area::ChangedLines)
                     .map(|c| Versions::new(c.s)),
+                missed: Missed::default(),
                 cancel: &stopped,
             };
             scope.spawn(move || {
@@ -1278,10 +1330,10 @@ fn disk_matches(
                 return Walk::Stop;
             }
             if std::mem::replace(busy, submit) {
-                let Ok((found, err)) = output.recv() else {
+                let Ok((found, unread)) = output.recv() else {
                     return Walk::Stop;
                 };
-                error = error.take().or(err);
+                missed.merge(unread);
                 for hit in found {
                     hits.push(hit);
                     if hits.full() {
@@ -1355,10 +1407,42 @@ fn disk_matches(
         }
         warning
     });
-    if hits.rows.is_empty()
-        && let Some(e) = warning.or(error)
-    {
-        anyhow::bail!("{e}");
+    warning.into_iter().for_each(|e| missed.add(e));
+    if hits.rows.is_empty() && missed.count == 1 {
+        anyhow::bail!("{}", missed.places[0]);
     }
+    missed.tell(partial);
     Ok(finish(hits.rows))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_tells_what_it_left_out() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("a"), "here\n")?;
+    fs::write(
+        root.join("long"),
+        format!("{}here\nhere\n", "x".repeat(LONGEST as usize)),
+    )?;
+    fs::write(root.join("locked"), "here\n")?;
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000))?;
+    let mut missed = Missed::default();
+    let news = |news| {
+        if let News::Missed(found) = news {
+            missed = found;
+        }
+    };
+    let (options, disk) = Default::default();
+    let hits = disk_grep(root, "here", &options, &disk, news, || false)?;
+    let found: Vec<_> = hits.iter().map(|h| (h.path.as_str(), h.line)).collect();
+    // Nothing is locked for the administrator.
+    if fs::read(root.join("locked")).is_err() {
+        assert_eq!(found, [("a", Some(0)), ("long", Some(1))]);
+        assert_eq!(missed.count, 2);
+        assert_eq!(missed.places[0], "locked · Permission denied (os error 13)");
+        assert_eq!(missed.places[1], "long:1 · The line is longer than 1 MiB");
+    }
+    Ok(())
 }

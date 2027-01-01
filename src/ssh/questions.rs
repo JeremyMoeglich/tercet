@@ -17,7 +17,7 @@ use crate::{
     open::Opened,
     remote,
     revisions::{Choice, History, Pick},
-    search::{Hit, LIMIT, Options, Origin, paths},
+    search::{Hit, LIMIT, News, Options, Origin, paths},
     stdio::messages::{Ask, Item, LISTED, Picker, ROWS, Say},
     symbols::Symbol,
 };
@@ -177,7 +177,7 @@ pub fn search(
     base: bool,
     options: &Options,
     disk: &paths::DiskPaths,
-    mut partial: impl FnMut(Vec<Hit>),
+    mut news: impl FnMut(News),
     found: impl FnOnce(Vec<Hit>),
     cancel: Cancel,
 ) -> Result<Vec<Hit>> {
@@ -201,9 +201,10 @@ pub fn search(
                         places.clone_from(&hits);
                         found(hits);
                     }
-                    None => partial(hits),
+                    None => news(News::Hits(hits)),
                 }
             }
+            Say::Missed(missed) => news(News::Missed(missed)),
             Say::Within(names) => {
                 for (hit, within) in places.iter_mut().zip(names) {
                     hit.within = within;

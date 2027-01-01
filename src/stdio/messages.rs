@@ -456,6 +456,8 @@ pub enum Say {
         /// Whether the search is over.
         complete: bool,
     },
+    /// What a search left out.
+    Missed(search::Missed),
     /// The function or type around each hit that was sent.
     Within(Vec<String>),
     /// What is declared under the name of a file search.
