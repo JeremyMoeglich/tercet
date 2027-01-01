@@ -267,7 +267,7 @@ To choose the executable yourself, set a variable named after it to an absolute 
 
 ## File viewers
 
-Images, databases and archives are recognized by their contents, whatever they are called. **Alt+P** or the button beside the view menu switches between a file's source and its preview at the same place. **Open as** in that menu lists the alternatives. If a file can't be shown, you see why, and Alt+P leads to its text or bytes. Buttons for the other version and for another try only appear if they can help.
+Images, databases and archives are recognized by their contents, whatever they are called. Other files go by their name, also with something added to it, as in `config.json.bak` or `server.log.1`. **Alt+P** or the button beside the view menu switches between a file's source and its preview at the same place. **Open as** in that menu lists the alternatives. If a file can't be shown, you see why, and Alt+P leads to its text or bytes. Buttons for the other version and for another try only appear if they can help.
 
 **Right-click** a picture, page, cell, column heading, archive entry or JSON field for what you can do with it. In a comparison, that's the version under the pointer.
 

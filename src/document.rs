@@ -267,7 +267,9 @@ impl Request {
 }
 
 pub fn extension(p: &str) -> String {
-    Path::new(p)
+    let name = p.rsplit('/').next().unwrap_or(p);
+    let name = crate::language::versions(name).last().unwrap_or(name);
+    Path::new(name)
         .extension()
         .unwrap_or_default()
         .to_string_lossy()

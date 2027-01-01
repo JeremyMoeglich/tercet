@@ -103,8 +103,10 @@ impl FileTypes {
             return Some(v);
         }
         // Prefer declaration and test suffixes such as d.ts over plain ts.
-        name.match_indices('.')
-            .find_map(|(i, _)| self.extensions.get(&name[i + 1..]).copied())
+        crate::language::versions(name).find_map(|name| {
+            let mut ends = name.match_indices('.').map(|(i, _)| &name[i + 1..]);
+            ends.find_map(|end| self.extensions.get(end).copied())
+        })
     }
 }
 // Center Lucide strokes on the same physical pixel phase on every row.

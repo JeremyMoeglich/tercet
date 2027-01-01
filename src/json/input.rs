@@ -41,9 +41,7 @@ pub fn problem_line(error: &anyhow::Error) -> Option<(usize, usize)> {
 }
 
 pub fn lines_path(path: &str) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson"))
+    matches!(&*crate::document::extension(path), "jsonl" | "ndjson")
 }
 
 /// Whether the start of a file is JSON, JSON Lines or JSON with comments.

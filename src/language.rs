@@ -270,6 +270,63 @@ impl Purpose {
     }
 }
 
+/// A file name, and then the same without what programs and people add to keep
+/// another version beside it, as in `config.json.bak` and `server.log.1`.
+pub fn versions(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(name), |name| {
+        if let Some(rest) = name.strip_suffix('~') {
+            return (!rest.is_empty()).then_some(rest);
+        }
+        let (rest, added) = name.rsplit_once('.')?;
+        let word = added.trim_end_matches(|c: char| c.is_ascii_digit());
+        let known = if word.chars().all(|c| matches!(c, '0'..='9' | '-' | '_')) {
+            // A number or a date. On its own it can also be a version.
+            rest.contains('.')
+        } else {
+            ADDED.iter().any(|known| word.eq_ignore_ascii_case(known))
+        };
+        (known && !rest.is_empty()).then_some(rest)
+    })
+}
+
+const ADDED: &[&str] = &[
+    "bak",
+    "backup",
+    "old",
+    "orig",
+    "original",
+    "save",
+    "saved",
+    "copy",
+    "prev",
+    "previous",
+    "new",
+    "tmp",
+    "temp",
+    "disabled",
+    "off",
+    "dist",
+    "default",
+    "example",
+    "sample",
+    "template",
+    "tmpl",
+    "tpl",
+    "in",
+    "pacnew",
+    "pacsave",
+    "pacorig",
+    "rpmnew",
+    "rpmsave",
+    "rpmorig",
+    "dpkg-dist",
+    "dpkg-new",
+    "dpkg-old",
+    "ucf-dist",
+    "ucf-new",
+    "ucf-old",
+];
+
 const JSON_EXTENSIONS: &[&str] = &[
     "jsonc",
     "jsonl",
@@ -296,48 +353,74 @@ impl Language {
     pub const DDS: Self = Self("DDS");
 
     pub fn detect(path: &str, head: &str) -> Self {
+        if let Some((language, _)) = Self::by_name(path, head) {
+            return language;
+        }
+        let first = head.lines().next().unwrap_or_default();
+        let syntax = (first.starts_with("#!") || first.starts_with("<?"))
+            .then(|| SYNTAX.find_syntax_by_first_line(first))
+            .flatten();
+        match syntax {
+            Some(syntax) => Self::from_syntax(syntax),
+            None if crate::json::input::begins(head) => Self::JSON,
+            None => Self::PLAIN,
+        }
+    }
+
+    /// Whether a file only has its language as another version of one. No tool
+    /// for the language takes it for a part of the project.
+    pub fn set_aside(path: &str) -> bool {
+        Self::by_name(path, "").is_some_and(|(_, set_aside)| set_aside)
+    }
+
+    fn by_name(path: &str, head: &str) -> Option<(Self, bool)> {
         let name = path.rsplit('/').next().unwrap_or(path);
+        let other = versions(name).skip(1).find_map(Self::named);
+        // A page of a manual ends with the number of its section, like the
+        // earlier parts of a log.
+        let numbered = name.ends_with(|c: char| c.is_ascii_digit());
+        let manual = head.starts_with(['.', '\'']);
+        match (Self::named(name), other) {
+            (_, other) if numbered && !manual && !(other.is_none() && head.is_empty()) => {
+                other.map(|other| (other, true))
+            }
+            (Some(language), _) => Some((language, false)),
+            (None, other) => other.map(|other| (other, true)),
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
         let ext = name.rsplit('.').next().unwrap_or(name);
         if name == ".envrc" {
-            return Self("Shell Script");
+            return Some(Self("Shell Script"));
         }
         // Lock files have several unrelated formats.
         if matches!(name, "composer.lock" | "flake.lock" | "deno.lock") {
-            return Self::JSON;
+            return Some(Self::JSON);
         }
         let lower = name.to_ascii_lowercase();
         match lower.rsplit('.').next().unwrap_or(&lower) {
-            "h" => return Self("C++"),
-            "c" if ext == "C" => return Self("C++"),
-            "c" => return Self("C"),
-            "mjs" | "cjs" => return Self("JavaScript"),
-            "jsx" => return Self("JSX"),
-            "tsx" => return Self("TSX"),
-            ext if JSON_EXTENSIONS.contains(&ext) => return Self::JSON,
-            "svg" => return Self::XML,
-            ext if RPG_EXTENSIONS.contains(&ext) => return Self::RPG,
-            ext if CL_EXTENSIONS.contains(&ext) => return Self::CL,
+            "h" => return Some(Self("C++")),
+            "c" if ext == "C" => return Some(Self("C++")),
+            "c" => return Some(Self("C")),
+            "mjs" | "cjs" => return Some(Self("JavaScript")),
+            "jsx" => return Some(Self("JSX")),
+            "tsx" => return Some(Self("TSX")),
+            ext if JSON_EXTENSIONS.contains(&ext) => return Some(Self::JSON),
+            "svg" => return Some(Self::XML),
+            ext if RPG_EXTENSIONS.contains(&ext) => return Some(Self::RPG),
+            ext if CL_EXTENSIONS.contains(&ext) => return Some(Self::CL),
             // The grammar for COBOL claims some of these.
-            ext if DDS_EXTENSIONS.contains(&ext) => return Self::DDS,
+            ext if DDS_EXTENSIONS.contains(&ext) => return Some(Self::DDS),
             _ => {}
         }
         let ends = lower.match_indices('.').map(|(i, _)| &lower[i + 1..]);
         let by_name = std::iter::once(&*lower)
             .chain(ends)
             .find_map(|end| NAMES.get(end).copied());
-        if by_name.is_none() && name.starts_with(".env.") {
-            return Self("DotENV");
-        }
-        let detected = by_name.or_else(|| {
-            let first = head.lines().next()?;
-            (first.starts_with("#!") || first.starts_with("<?"))
-                .then(|| SYNTAX.find_syntax_by_first_line(first))
-                .flatten()
-        });
-        match detected {
-            Some(syntax) => Self::from_syntax(syntax),
-            None if crate::json::input::begins(head) => Self::JSON,
-            None => Self::PLAIN,
+        match by_name {
+            Some(syntax) => Some(Self::from_syntax(syntax)),
+            None => name.starts_with(".env.").then_some(Self("DotENV")),
         }
     }
 
@@ -660,6 +743,32 @@ for in = 1 to 5;
             assert_eq!(colors("-"), [theme::MINUS], "{language}");
             assert_eq!(colors("+"), [theme::PLUS], "{language}");
         }
+    }
+
+    #[test]
+    fn another_version_of_a_file_is_read_like_the_file() {
+        for (path, expected) in [
+            ("a/config.json.bak", "JSON"),
+            ("config.json.bak2", "JSON"),
+            ("config.json.2026-12-31", "JSON"),
+            ("Cargo.toml.orig", "TOML"),
+            ("main.rs~", "Rust"),
+            ("main.rs.old.1", "Rust"),
+            ("Dockerfile.example", "Dockerfile"),
+            (".env.example", "DotENV"),
+            ("page.html.in", "HTML"),
+            // These say nothing without what was added.
+            ("notes.old", "Plain Text"),
+            (".bak", "Plain Text"),
+            ("tercet-0.5", "Plain Text"),
+        ] {
+            assert_eq!(Language::detect(path, "x").0, expected, "{path}");
+        }
+        let page = Language::detect("resolv.conf.5", ".TH resolv.conf 5");
+        assert_eq!(page.0, "Groff/troff");
+        assert!(Language::set_aside("a/main.rs.bak") && !Language::set_aside("a.bak/main.rs"));
+        assert_eq!(crate::document::extension("a.b/x.CSV.bak"), "csv");
+        assert_eq!(crate::document::extension("git.1"), "1");
     }
 
     #[test]

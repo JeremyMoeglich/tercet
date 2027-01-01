@@ -887,6 +887,10 @@ impl Session {
         cancel: &impl Fn() -> bool,
     ) -> Result<()> {
         let (server, _) = server(language).filter(|_| !base).context("No server")?;
+        ensure!(
+            !Language::set_aside(&path.to_string_lossy()),
+            "This file is not part of the project"
+        );
         let running = || self.root == files.root() && self.servers.iter().any(|s| s.name == server);
         ensure!(
             question == Question::Elsewhere || unasked(files, language) || running(),
