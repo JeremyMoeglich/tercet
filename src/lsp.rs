@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsString,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{ChildStdin, Stdio},
@@ -156,6 +157,48 @@ fn executable(name: &str) -> Option<PathBuf> {
         }
         _ => None,
     }
+}
+
+// A project can name a compiler, a wrapper for it or a whole toolchain of its
+// own. Cargo and rust-analyzer prefer these variables, and they only lead to
+// what the user has installed.
+fn toolchain(root: &Path) -> Vec<(&'static str, OsString)> {
+    let mut found = vec![
+        ("RUSTC_WRAPPER", "".into()),
+        ("RUSTC_WORKSPACE_WRAPPER", "".into()),
+    ];
+    let mut programs = ["cargo", "rustc"].map(on_path);
+    if let Some(rustup) = on_path("rustup") {
+        // This only looks up where a program is.
+        let ask = |dir: &Path, args: &[&str]| {
+            let output = crate::command(&rustup).current_dir(dir).args(args).output();
+            let output = output.ok().filter(|output| output.status.success())?;
+            let text = String::from_utf8(output.stdout).ok()?;
+            Some(PathBuf::from(text.trim_end_matches(['\r', '\n'])))
+        };
+        let installed = ask(root, &["show", "home"]).map(|home| home.join("toolchains"));
+        let chosen = |dir: &Path| {
+            let cargo = ask(dir, &["which", "cargo"])?;
+            let name = cargo.strip_prefix(installed.as_ref()?).ok()?;
+            let name = name.components().next()?.as_os_str().to_owned();
+            Some((name, cargo))
+        };
+        // Outside the project, it is the one that is used by default.
+        let elsewhere = || chosen(&dirs::home_dir()?);
+        if let Some((name, cargo)) = chosen(root).or_else(elsewhere) {
+            let rustc = cargo.with_file_name("rustc");
+            programs = [Some(cargo), launcher(rustc)];
+            found.push(("RUSTUP_TOOLCHAIN", name));
+        } else {
+            // Without this, rustup would still ask the project.
+            found.push(("RUSTUP_TOOLCHAIN", "stable".into()));
+            found.push(("RUSTUP_AUTO_INSTALL", "0".into()));
+        }
+    }
+    for (name, program) in ["CARGO", "RUSTC"].into_iter().zip(programs) {
+        found.extend(program.map(|program| (name, program.into())));
+    }
+    found
 }
 
 pub type Report = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
@@ -386,7 +429,7 @@ impl Server {
                 ]);
             }
             RA => {
-                cmd.env("CARGO_NET_OFFLINE", "true");
+                cmd.env("CARGO_NET_OFFLINE", "true").envs(toolchain(root));
             }
             NIX => {} // nil and nixd speak LSP on stdin by default.
             "gopls" => {

@@ -1001,6 +1001,69 @@ fn semantic_navigation() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "uses locally installed rust-analyzer"]
+fn a_rust_project_cannot_name_programs_to_run() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, file, text) in [
+        (
+            "rustc",
+            ".cargo/config.toml",
+            "[build]\nrustc = \"bin/rustc\"",
+        ),
+        (
+            "wrapper",
+            ".cargo/config.toml",
+            "[build]\nrustc-wrapper = \"bin/rustc\"",
+        ),
+        (
+            "toolchain",
+            "rust-toolchain.toml",
+            "[toolchain]\npath = \"ROOT\"",
+        ),
+    ] {
+        let (dir, marks) = (init(), tempfile::tempdir()?);
+        let root = dir.path();
+        for folder in ["src", "bin", ".cargo"] {
+            fs::create_dir(root.join(folder))?;
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nedition = \"2024\"\n",
+        )?;
+        fs::write(root.join("src/lib.rs"), "fn a() {}\nfn b() { a() }\n")?;
+        fs::write(
+            root.join(file),
+            text.replace("ROOT", root.to_str().unwrap()),
+        )?;
+        for program in ["cargo", "rustc"] {
+            let path = root.join("bin").join(program);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\ntouch '{}/{program}'\n", marks.path().display()),
+            )?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        }
+        commit(root);
+        let pos = lsp::Position {
+            language: crate::language::Language::detect("src/lib.rs", ""),
+            path: "src/lib.rs".into(),
+            line: 1,
+            column: 9,
+            word: "a".into(),
+            base: false,
+            prose: false,
+        };
+        let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+        let found = client.lookup(&Files::Folder(root.into()), &pos, || false)?;
+        assert_eq!(found[0].line, Some(0), "{name}");
+        let ran = fs::read_dir(marks.path())?.count();
+        assert_eq!(ran, 0, "{name}");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "uses locally installed rust-analyzer"]
 fn rust_definition_across_modules() -> Result<()> {

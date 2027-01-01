@@ -263,7 +263,7 @@ Opening a working file in Rust, JavaScript or TypeScript starts its server. Else
 
 A server reads the project on disk. In an older revision it answers for each file that is the same there. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Everything else uses labelled text matches, so check where they lead. In RPG, CL and DDS, F12 looks in the same procedure, then the program, then the files it opens.
 
-rust-analyzer runs offline and without build scripts, procedural macros or checks on save, so generated types can be missing. nil skips flake downloads and input evaluation.
+rust-analyzer runs offline and without build scripts, procedural macros or checks on save, so generated types can be missing. It uses your installed toolchain, even if the project names another compiler, wrapper or toolchain folder. nil skips flake downloads and input evaluation.
 
 To choose the executable yourself, set a variable named after it to an absolute path, for example `TERCET_LSP_RUST_ANALYZER`. Tercet also finds the rust-analyzer, vtsls and basedpyright that Zed installed.
 
@@ -386,6 +386,7 @@ An audio file shows the shape of its sound. Left and Right skip five seconds, or
 - **Beyond Tercet** · The system may write memory, including passwords and what they opened, to swap, or to a core dump if Tercet crashes. Git LFS copies a changed file into `.git/lfs` whenever Git compares it, as it does for `git status`. Language servers such as gopls, graphics drivers and clipboard managers keep caches of their own.
 - **In memory** · Navigation, filters, undo steps and passwords are gone when you close the window.
 - **Over SSH** · What you open from another computer stays in memory here, as described above. That computer keeps the review marks and nothing else.
+- **Programs of a repository** · A repository can name programs in its own `.git/config`, such as filters, hooks and credential helpers. Tercet never runs those, also not in submodules. What you configured for all repositories still applies, and so do Git LFS and git-crypt. A file that needs another filter set up in the repository alone shows as changed.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 
 ## Run on a server
