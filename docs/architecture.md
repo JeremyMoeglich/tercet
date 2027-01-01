@@ -204,7 +204,10 @@ I/O off the first two.
 
 **Contents stay in memory.** Scope a cache to the source that makes it valid.
 Decoded content of any size goes into a [Spool](../src/pages/spool.rs), which
-turns to the disk only for the largest. A program that needs a path gets a
+turns to the disk only for the largest. What was
+[encrypted](../src/pages/secret.rs) never goes there, and neither does a
+password. Its source is marked as secret, which everything made from it has to
+pass on. A program that needs a path gets a
 [scratch folder](../repo/src/scratch.rs), which the next window removes after a
 crash. What this leaves on disk is a promise in the
 [guide](guide.md#storage-and-network-access). Change both together.

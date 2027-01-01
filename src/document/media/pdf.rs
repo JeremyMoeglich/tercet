@@ -2,6 +2,7 @@
 //! pages around the reader are drawn in the background, and so are those that
 //! have to be compared to find out which ones changed.
 mod compare;
+mod encryption;
 mod view;
 
 use super::{
@@ -13,6 +14,7 @@ use super::{
 use crate::{
     document::{Jump, Side},
     format::FileInfo,
+    pages::secret::Passwords,
     scroll::Paging,
     view::{Flash, Zoom},
     work::caught,
@@ -178,11 +180,12 @@ impl Preview {
         ctx: &egui::Context,
         files: [Option<Vec<u8>>; 2],
         info: FileInfo,
+        passwords: &Passwords,
     ) -> Result<Self> {
         let mut versions = [None, None];
         for (i, (version, data)) in versions.iter_mut().zip(files).enumerate() {
             if let Some(data) = data {
-                *version = Some(Pdf::new(data).context(Side(i))?);
+                *version = Some(encryption::open(data, passwords).context(Side(i))?);
             }
         }
         let files = Arc::new(Files(versions));
@@ -464,7 +467,8 @@ mod tests {
 
     fn open(before: &[u32], after: &[u32]) -> Preview {
         let files = [before, after].map(|pages| (!pages.is_empty()).then(|| pdf(pages)));
-        let mut pages = Preview::open(&Default::default(), files, Default::default()).unwrap();
+        let (ctx, info) = Default::default();
+        let mut pages = Preview::open(&ctx, files, info, &Passwords::default()).unwrap();
         while let Some(comparison) = &pages.comparison {
             let found = comparison.wait(Duration::from_millis(50));
             found.into_iter().for_each(|found| pages.learn(found));

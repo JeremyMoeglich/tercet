@@ -354,6 +354,7 @@ impl App {
         } = file;
         self.session.link = link;
         self.session.download = None;
+        self.session.passwords.settle();
         if table.is_some() {
             self.session.table = table;
         }

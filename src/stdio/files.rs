@@ -296,7 +296,7 @@ pub fn archive(
         *source = Some(stored.decompress(stopped)?);
     }
     let info = FileInfo::detect(path, &sources, 0);
-    let list = Directory::open(sources, info, stopped)?;
+    let list = Directory::open(sources, info, &Default::default(), stopped)?;
     Ok((list.kind, list.rows.clone()))
 }
 

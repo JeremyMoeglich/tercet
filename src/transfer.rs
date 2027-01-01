@@ -5,7 +5,6 @@ use crate::{
         Text,
         media::{Cancel, Picture, Textures},
     },
-    pages::Spool,
     selection::{SMALL_TEXT_LIMIT, Selection},
     theme::{BORDER, DIM, MINUS, POPUP, button, label, picker_width},
     work::{Work, caught},
@@ -13,14 +12,28 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
 use std::{
-    fs::File,
-    io::{self, Write},
+    io::{self, Seek, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
 };
+
+// Programs on Linux take a copy from a file, which is in memory as well. What is
+// copied can have been encrypted.
+#[cfg(target_os = "linux")]
+type Memory = std::fs::File;
+#[cfg(not(target_os = "linux"))]
+type Memory = io::Cursor<Vec<u8>>;
+
+fn memory() -> io::Result<io::BufWriter<Memory>> {
+    #[cfg(target_os = "linux")]
+    let memory = crate::pages::unnamed(&[], true)?;
+    #[cfg(not(target_os = "linux"))]
+    let memory = Memory::default();
+    Ok(io::BufWriter::new(memory))
+}
 
 const INLINE: usize = 1024 * 1024;
 const WARN_MIB: usize = 64;
@@ -91,8 +104,8 @@ impl Request {
             return Ok(Prepared::Ask(self, size));
         }
         result?;
-        if let Some(out) = buf.spool {
-            Ok(Prepared::Large(out.into_inner()?.finish()?, Content::Text))
+        if let Some(out) = buf.large {
+            Prepared::large(out)
         } else {
             Ok(Prepared::Small(String::from_utf8(buf.data)?))
         }
@@ -101,7 +114,7 @@ impl Request {
 #[derive(Default)]
 struct Preview {
     data: Vec<u8>,
-    spool: Option<io::BufWriter<Spool>>,
+    large: Option<io::BufWriter<Memory>>,
     len: usize,
     exceeded: bool,
 }
@@ -112,13 +125,13 @@ impl Write for Preview {
             return Err(io::Error::other("Large selection"));
         }
         self.len += bytes.len();
-        if self.len > INLINE && self.spool.is_none() {
-            let mut out = io::BufWriter::new(Spool::default());
+        if self.len > INLINE && self.large.is_none() {
+            let mut out = memory()?;
             out.write_all(&self.data)?;
             self.data = Vec::new();
-            self.spool = Some(out);
+            self.large = Some(out);
         }
-        if let Some(out) = &mut self.spool {
+        if let Some(out) = &mut self.large {
             out.write_all(bytes)?;
         } else {
             self.data.extend_from_slice(bytes);
@@ -214,8 +227,15 @@ fn write_file(
 enum Prepared {
     Small(String),
     Ask(Request, Option<u64>),
-    Large(File, Content),
+    Large(Memory, Content),
     Saved,
+}
+impl Prepared {
+    fn large(out: io::BufWriter<Memory>) -> Result<Self> {
+        let mut text = out.into_inner()?;
+        text.rewind()?;
+        Ok(Self::Large(text, Content::Text))
+    }
 }
 #[derive(Clone, Copy)]
 pub enum Content {
@@ -236,7 +256,7 @@ impl Drop for Owner {
 }
 
 #[cfg(target_os = "linux")]
-fn wl_copy(file: File, content: Content) -> Result<Child> {
+fn wl_copy(file: Memory, content: Content) -> Result<Child> {
     let program = crate::process::on_path("wl-copy")
         .context("Install wl-clipboard to copy pictures and large selections")?;
     let mut copy = Command::new(program);
@@ -372,7 +392,10 @@ impl Transfer {
                 let mut png = vec![];
                 let (speed, filter) = (CompressionType::Fast, FilterType::Adaptive);
                 image.write_with_encoder(PngEncoder::new_with_quality(&mut png, speed, filter))?;
-                Ok(Prepared::Large(crate::pages::unnamed(&png)?, Content::Png))
+                Ok(Prepared::Large(
+                    crate::pages::unnamed(&png, true)?,
+                    Content::Png,
+                ))
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -532,9 +555,9 @@ impl Transfer {
                     };
                     write_file(name, size, saves, cancel, |out| req.write(out, cancel))
                 } else {
-                    let mut out = io::BufWriter::new(Spool::default());
+                    let mut out = memory()?;
                     req.write(&mut out, cancel)?;
-                    Ok(Prepared::Large(out.into_inner()?.finish()?, Content::Text))
+                    Prepared::large(out)
                 }
             });
         } else if response.should_close() && self.error.take().is_none() {

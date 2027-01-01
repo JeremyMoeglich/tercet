@@ -37,7 +37,7 @@ use std::{
 };
 
 /// Raise this with any change to what is sent.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 // A connection can be slow or cost money. These hold whatever is asked for.
 /// How large a file may be to be sent without a `Download`.

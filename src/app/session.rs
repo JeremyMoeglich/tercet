@@ -77,6 +77,7 @@ pub(super) struct Session {
     pub archives: crate::pages::archive::Stack,
     /// The table around the value that is open.
     pub table: Option<Box<crate::table::Table>>,
+    pub passwords: crate::pages::secret::Passwords,
     pub forward: visit::History,
 }
 
@@ -177,6 +178,7 @@ impl Session {
             archive: Default::default(),
             archives: Vec::new(),
             table: None,
+            passwords: Default::default(),
             forward: Default::default(),
             pending: None,
         }
@@ -354,6 +356,13 @@ impl Session {
     /// Whether the version to save a copy of is the older one. The one being
     /// read comes first.
     pub fn stored_base(&self) -> Option<bool> {
+        // An entry of an archive is saved as it was before it was encrypted.
+        if let Some(Document::Error { error, .. }) = &self.doc
+            && let Some(locked) = error.downcast_ref::<crate::pages::secret::Locked>()
+            && locked.entry.is_some()
+        {
+            return None;
+        }
         let stored = self.stored();
         let first = self.active_base();
         [first, !first]
@@ -383,6 +392,7 @@ impl Session {
         Some(crate::document::Request {
             read_only: hit.external || self.location.host().is_some(),
             download: self.download.as_ref() == Some(&hit.path),
+            passwords: self.passwords.clone(),
             members: self.archive.path.clone(),
             entry: entry.cloned(),
             values,
@@ -513,6 +523,11 @@ impl Recent {
             Session::new(location)
         };
         let mut old = std::mem::replace(current, next);
+        // They are of use until the reader goes to another place.
+        let passwords = std::mem::take(&mut old.passwords);
+        if old.place() == current.place() {
+            current.passwords = passwords;
+        }
         const MAX_PATHS: usize = 500_000;
         // A temporary commit belongs to its original comparison. Only
         // park it when leaving that comparison for a different place.
@@ -589,6 +604,25 @@ mod tests {
         r.s = Some(s);
         r.current = Some(Hit::file("src/main.rs"));
         r
+    }
+
+    #[test]
+    fn passwords_stay_in_their_place() {
+        let mut recent = Recent::default();
+        let mut active = session("first");
+        let opened = |_: &str| Ok(crate::pages::secret::Attempt::Opened(()));
+        active.passwords.enter("secret".into());
+        let locked = crate::pages::secret::Locked::with(None, None);
+        active.passwords.open(locked, opened).unwrap();
+        let other = |root: &str, base: &str| {
+            let compare = Compare::since(base);
+            Location::local(root.into(), Some(compare))
+        };
+        recent.switch(&mut active, other("first", "HEAD"), &Switch::Compare);
+        assert!(active.passwords.any());
+        recent.switch(&mut active, other("second", "HEAD"), &Switch::Open);
+        assert!(!active.passwords.any());
+        assert!(recent.iter().all(|r| !r.passwords.any()));
     }
 
     #[test]

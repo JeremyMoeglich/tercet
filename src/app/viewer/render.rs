@@ -164,7 +164,7 @@ impl App {
         }
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.dialog.is_none() && !self.covered()
     }
 

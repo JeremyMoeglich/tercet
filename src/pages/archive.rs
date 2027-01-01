@@ -1,12 +1,13 @@
 //! Archives are file views. A member name is only ever an index key.
 //! Never join it onto the worktree, extract it, or follow a member link.
 use super::{
-    Input, SMALL_FILE, Source,
+    Input, SMALL_FILE, Source, Spool,
     compressed::{LIMIT, Limited},
-    source::spool,
+    secret::{Attempt, Closed, Locked, Passwords, spellings},
+    source::{spool, transfer},
 };
 use crate::{document::Side, format::FileInfo, keys::ListKeys, work::Work};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -64,13 +65,48 @@ impl std::fmt::Display for Kind {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How an entry of a ZIP is encrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cipher {
+    ZipCrypto,
+    Aes(u16),
+    /// Only known to programs of PKWARE, which call it strong. With the number
+    /// of the method, if there is one.
+    Strong(Option<u16>),
+}
+
+impl std::fmt::Display for Cipher {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let method = match self {
+            Self::ZipCrypto => return f.write_str("ZipCrypto"),
+            Self::Aes(bits) => return write!(f, "AES-{bits}"),
+            Self::Strong(method) => *method,
+        };
+        f.write_str("PKWARE strong encryption")?;
+        match method {
+            None => Ok(()),
+            Some(0x6601) => f.write_str(" (DES)"),
+            Some(0x6603 | 0x6609) => f.write_str(" (Triple DES)"),
+            Some(0x660e) => f.write_str(" (AES-128)"),
+            Some(0x660f) => f.write_str(" (AES-192)"),
+            Some(0x6610) => f.write_str(" (AES-256)"),
+            Some(0x6602 | 0x6702) => f.write_str(" (RC2)"),
+            Some(0x6720) => f.write_str(" (Blowfish)"),
+            Some(0x6721) => f.write_str(" (Twofish)"),
+            Some(0x6801) => f.write_str(" (RC4)"),
+            Some(other) => write!(f, " (method {other:#06x})"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Item {
     pub size: u64,
-    pub locked: bool,
+    pub locked: Option<Cipher>,
     pub link: bool,
     pub executable: bool,
-    checksum: u32,
+    // Newer encryption hides it, since it helps to guess what is inside.
+    checksum: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -81,12 +117,20 @@ pub struct Row {
 }
 impl Row {
     pub fn change(&self) -> char {
-        match self.items {
-            [Some(a), Some(b)] if a.locked || b.locked => '?',
-            [Some(a), Some(b)] if a == b => '=',
-            [Some(_), Some(_)] => 'M',
-            [Some(_), None] => 'D',
-            _ => 'A',
+        let [a, b] = match self.items {
+            [Some(a), Some(b)] => [a, b],
+            [Some(_), None] => return 'D',
+            _ => return 'A',
+        };
+        let facts = |item: Item| {
+            let locked = item.locked.is_some();
+            (item.size, item.link, item.executable, locked)
+        };
+        match (a.checksum, b.checksum) {
+            _ if facts(a) != facts(b) => 'M',
+            (Some(a), Some(b)) if a == b => '=',
+            (Some(_), Some(_)) => 'M',
+            _ => '?',
         }
     }
 }
@@ -96,9 +140,13 @@ pub struct Directory {
     pub rows: Vec<Row>,
     pub changes: Option<Vec<usize>>,
     pub duplicates: bool,
-    pub encrypted: bool,
+    /// How many can't be compared without a password.
+    pub unknown: usize,
     roots: Option<[String; 2]>,
     readers: [Option<Mutex<Reader>>; 2],
+    // Whether the archive itself was encrypted.
+    secret: [bool; 2],
+    passwords: Passwords,
 }
 
 // Only the open file holds readers. A visit in Back/Forward carries
@@ -221,6 +269,15 @@ impl Directory {
         })
     }
 
+    /// Not for an entry that nobody has entered a password for.
+    pub fn may_open(&self, item: &Item) -> bool {
+        match item.locked {
+            None => true,
+            Some(Cipher::Strong(_)) => false,
+            Some(_) => self.passwords.any(),
+        }
+    }
+
     pub fn member(
         &self,
         name: &str,
@@ -241,14 +298,20 @@ impl Directory {
         let Some(info) = row.items[side] else {
             return Ok(None);
         };
-        ensure!(!info.locked, "Encrypted ZIP entry");
         ensure!(info.size <= limit, "Entry exceeds the preview limit");
         // Every member is found anew, also after one that made a decoder panic.
         let reader = self.readers[side].as_ref().unwrap();
         let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
         let pos = row.positions[side];
+        let secret = self.secret[side];
         let source = match &mut *reader {
-            Reader::Zip(zip) => collect(zip.by_index(pos as usize)?.take(info.size + 1), cancel)?,
+            Reader::Zip(zip) if let Some(cipher) = info.locked => {
+                self.unlock(zip, pos as usize, &row.name, cipher, cancel)?
+            }
+            Reader::Zip(zip) => {
+                let entry = zip.by_index(pos as usize)?;
+                collect(entry.take(info.size + 1), secret, cancel)?
+            }
             Reader::Tar(input) if info.link || pos == u64::MAX => {
                 // Only links and sparse files need a second header walk.
                 input.rewind()?;
@@ -261,7 +324,7 @@ impl Directory {
                         found = Some(if info.link {
                             Source::bytes(file.link_name_bytes().unwrap_or_default().into_owned())
                         } else {
-                            collect(file, cancel)?
+                            collect(file, secret, cancel)?
                         });
                     }
                 }
@@ -269,21 +332,95 @@ impl Directory {
             }
             Reader::Tar(input) => {
                 input.seek(SeekFrom::Start(pos))?;
-                collect(input.take(info.size), cancel)?
+                collect(input.take(info.size), secret, cancel)?
             }
         };
         ensure!(source.size == info.size, "Truncated archive entry");
         Ok(Some(source))
     }
 
+    fn unlock(
+        &self,
+        zip: &mut zip::ZipArchive<InputFile>,
+        index: usize,
+        name: &Arc<str>,
+        cipher: Cipher,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Source> {
+        use zip::{SUPPORTED_COMPRESSION_METHODS, ZipReadOptions, result::ZipError};
+        if let Cipher::Strong(_) = cipher {
+            bail!(Closed {
+                what: format!("Encrypted with {cipher}"),
+                why: "Only programs of PKWARE can decrypt it",
+            });
+        }
+        // No password would help with these.
+        let method = zip.by_index_data(index)?.compression();
+        ensure!(
+            SUPPORTED_COMPRESSION_METHODS.contains(&method),
+            "Compression method not supported: {method}"
+        );
+        let locked = Locked::with(Some(cipher.to_string()), Some(name.clone()));
+        self.passwords.open(locked, |password| {
+            let mut result = Attempt::Wrong;
+            for password in spellings(password) {
+                ensure!(!cancel(), "Cancelled");
+                let options = ZipReadOptions::new().password(Some(&password));
+                let entry = match zip.by_index_with_options(index, options) {
+                    Err(ZipError::InvalidPassword) => continue,
+                    entry => entry?,
+                };
+                let size = entry.size();
+                match collect(entry.take(size + 1), true, cancel) {
+                    Ok(source) => return Ok(Attempt::Opened(source)),
+                    // One in 256 wrong passwords gets this far.
+                    Err(e) if cipher == Cipher::ZipCrypto && !cancel() => {
+                        result = Attempt::Doubtful(e);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(result)
+        })
+    }
+
+    // Find out which entries are the same if only their contents can tell.
+    fn compare_locked(&mut self, cancel: &dyn Fn() -> bool) -> Result<()> {
+        for i in 0..self.rows.len() {
+            if self.rows[i].change() != '?' {
+                continue;
+            }
+            for side in 0..2 {
+                let row = &self.rows[i];
+                if row.items[side].is_some_and(|item| item.checksum.is_none()) {
+                    ensure!(!cancel(), "Cancelled");
+                    let name = self.path_on_side(&row.name, side);
+                    let Ok(Some(source)) = self.member(&name, side, LIMIT, cancel) else {
+                        // Without one of them, the other is of no use.
+                        break;
+                    };
+                    let sum = crc32fast::hash(&source.prefix);
+                    if let Some(item) = &mut self.rows[i].items[side] {
+                        item.checksum = Some(sum);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(
         sources: [Option<Source>; 2],
         info: FileInfo,
+        passwords: &Passwords,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<Self>> {
         let compare = sources.iter().all(Option::is_some);
         let mut files = Members::new();
         let mut readers = [None, None];
+        let secret = sources
+            .each_ref()
+            .map(|s| s.as_ref().is_some_and(|s| s.secret));
         let mut duplicates = false;
         let mut kind = Kind::Tar;
         let mut names = 0usize;
@@ -325,37 +462,85 @@ impl Directory {
                 positions,
             })
             .collect();
-        let changes = compare.then(|| {
-            rows.iter()
-                .enumerate()
-                .filter_map(|(i, r)| (r.change() != '=').then_some(i))
-                .collect()
-        });
-        Ok(Arc::new(Self {
+        let mut dir = Self {
             info,
             kind,
-            encrypted: rows.iter().any(|r| r.change() == '?'),
+            unknown: 0,
             rows,
-            changes,
+            changes: None,
             duplicates,
             roots,
             readers,
-        }))
+            secret,
+            passwords: passwords.clone(),
+        };
+        if compare {
+            if passwords.any() {
+                dir.compare_locked(cancel)?;
+            }
+            let rows = dir.rows.iter().enumerate();
+            let changes = rows.filter_map(|(i, r)| (r.change() != '=').then_some(i));
+            dir.changes = Some(changes.collect());
+            dir.unknown = dir.rows.iter().filter(|r| r.change() == '?').count();
+        }
+        Ok(Arc::new(dir))
     }
 }
 
 // Members borrow their container, so detach the bytes before releasing
-// the reader. A large member goes straight into an anonymous file.
-fn collect(reader: impl Read, cancel: &dyn Fn() -> bool) -> Result<Source> {
+// the reader. A large member goes straight into an anonymous file, unless it
+// was encrypted.
+fn collect(reader: impl Read, secret: bool, cancel: &dyn Fn() -> bool) -> Result<Source> {
     let mut reader = Limited::new(reader);
     let mut prefix = vec![];
     super::compressed::sample(&mut reader, &mut prefix, cancel)?;
-    if prefix.len() as u64 <= SMALL_FILE {
-        return Ok(Source::bytes(prefix));
+    if secret {
+        transfer(&mut reader, &mut prefix, cancel)?;
     }
-    let file = spool(&mut Cursor::new(prefix).chain(reader), cancel)?;
-    let size = file.metadata()?.len();
-    Source::from_input(Input::File(file, 0), size)
+    if secret || prefix.len() as u64 <= SMALL_FILE {
+        return Ok(Source {
+            secret,
+            ..Source::bytes(prefix)
+        });
+    }
+    let mut all = Cursor::new(prefix).chain(reader);
+    Source::file(spool(&mut all, Spool::default(), cancel)?)
+}
+
+// The kind of encryption and whether the checksum counts.
+fn cipher(entry: &zip::read::ZipFileEntry) -> Option<(Cipher, bool)> {
+    use zip::HasZipMetadata;
+    if !entry.encrypted() {
+        return None;
+    }
+    if entry.flags().as_u16() & STRONG != 0 {
+        return Some((Cipher::Strong(None), true));
+    }
+    Some(match entry.get_metadata().aes_settings() {
+        Some((mode, version)) => {
+            let bits = 64 + 64 * u16::from(mode.as_u8());
+            (Cipher::Aes(bits), !version.is_ae2_encrypted())
+        }
+        None => (Cipher::ZipCrypto, true),
+    })
+}
+
+// Flags of an entry.
+const STRONG: u16 = 1 << 6;
+const MASKED: u16 = 1 << 13;
+
+// The method is in a record of its own.
+fn strong_method(zip: &mut zip::ZipArchive<InputFile>, index: usize) -> Option<u16> {
+    let extra = zip.by_index_raw(index).ok()?.extra_data()?;
+    let mut rest = &extra[..];
+    while let [a, b, c, d, next @ ..] = rest {
+        let (data, next) = next.split_at_checked(u16::from_le_bytes([*c, *d]).into())?;
+        if u16::from_le_bytes([*a, *b]) == 0x17 {
+            return Some(u16::from_le_bytes(*data.get(2..)?.first_chunk()?));
+        }
+        rest = next;
+    }
+    None
 }
 
 trait ReadSeek: Read + Seek + Send {}
@@ -393,6 +578,10 @@ impl Source {
     fn seekable(self, cancel: &dyn Fn() -> bool) -> Result<InputFile> {
         if matches!(self.input, Input::Empty) {
             Ok(Box::new(Cursor::new(self.prefix)))
+        } else if self.secret {
+            let mut all = vec![];
+            self.write(&mut all, cancel)?;
+            Ok(Box::new(Cursor::new(all)))
         } else {
             Ok(Box::new(BufReader::new(self.into_file(cancel)?)))
         }
@@ -405,9 +594,21 @@ impl Source {
         add: &mut dyn FnMut(&str, Item, u64) -> Result<()>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Reader> {
+        // Then even the list of what is inside is encrypted.
+        let flags = self
+            .prefix
+            .get(6..8)
+            .filter(|_| self.prefix.starts_with(b"PK\x03\x04"));
+        let masked = flags.is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) & MASKED != 0);
         let mut input = self.seekable(cancel)?;
         if kind == Kind::Zip {
-            let zip = unzip(input)?;
+            if masked {
+                bail!(Closed {
+                    what: format!("Encrypted with {}", Cipher::Strong(None)),
+                    why: "Only programs of PKWARE can decrypt it",
+                });
+            }
+            let mut zip = unzip(input)?;
             ensure!(
                 zip.len() <= MAX_FILES,
                 "More than {MAX_FILES} entries in archive"
@@ -415,19 +616,22 @@ impl Source {
             for i in 0..zip.len() {
                 ensure!(!cancel(), "Cancelled");
                 let f = zip.by_index_data(i)?;
-                if !f.is_dir() {
-                    add(
-                        &f.name()?,
-                        Item {
-                            size: f.size(),
-                            checksum: f.crc32(),
-                            locked: f.encrypted(),
-                            link: f.is_symlink(),
-                            executable: f.unix_mode().is_some_and(|mode| mode & 0o111 != 0),
-                        },
-                        i as u64,
-                    )?;
+                if f.is_dir() {
+                    continue;
                 }
+                let cipher = cipher(&f);
+                let mut item = Item {
+                    size: f.size(),
+                    checksum: cipher.is_none_or(|(_, sum)| sum).then(|| f.crc32()),
+                    locked: cipher.map(|(cipher, _)| cipher),
+                    link: f.is_symlink(),
+                    executable: f.unix_mode().is_some_and(|mode| mode & 0o111 != 0),
+                };
+                let name = f.name()?.into_owned();
+                if let Some(Cipher::Strong(method)) = &mut item.locked {
+                    *method = strong_method(&mut zip, i);
+                }
+                add(&name, item, i as u64)?;
             }
             return Ok(Reader::Zip(zip));
         }
@@ -461,7 +665,7 @@ impl Source {
             if link {
                 let target = file.link_name_bytes().unwrap_or_default();
                 item.size = target.len() as u64;
-                item.checksum = crc32fast::hash(&target);
+                item.checksum = Some(crc32fast::hash(&target));
             } else if compare {
                 ensure!(
                     file.size() <= LIMIT,
@@ -479,7 +683,7 @@ impl Source {
                     sum.update(&buffer[..size]);
                 }
                 ensure!(n == item.size, "Truncated tar entry");
-                item.checksum = sum.finalize();
+                item.checksum = Some(sum.finalize());
             }
             let pos = if ty.is_gnu_sparse() {
                 u64::MAX
@@ -522,7 +726,7 @@ fn compare_members_by_name_on_both_sides_without_extracting() -> Result<()> {
     let sources = [Some(before), Some(after)];
     let info = FileInfo::detect("release.docx", &sources, 0);
     assert_eq!(info.format, crate::format::Format::Archive);
-    let dir = Directory::open(sources, info, &|| false)?;
+    let dir = Directory::open(sources, info, &Passwords::default(), &|| false)?;
     assert_eq!(dir.changed(), Some(3));
     assert_eq!(dir.rows.iter().map(Row::change).collect::<String>(), "MAD=");
     for (side, want) in [b"old", b"new"].iter().enumerate() {
@@ -535,4 +739,160 @@ fn compare_members_by_name_on_both_sides_without_extracting() -> Result<()> {
     }
     assert!(dir.member("before.txt", 1, LIMIT, &|| false)?.is_none());
     Ok(())
+}
+
+#[cfg(test)]
+mod encrypted {
+    use super::*;
+    use std::io::Write;
+    use zip::{
+        AesMode, ZipWriter,
+        unstable::write::FileOptionsExt,
+        write::{FileOptions, SimpleFileOptions},
+    };
+
+    type Options<'a> = FileOptions<'a, 'a, ()>;
+
+    fn aes(password: &str) -> Options<'_> {
+        SimpleFileOptions::default().with_aes_encryption(AesMode::Aes256, password)
+    }
+
+    fn crypto(password: &[u8]) -> Options<'_> {
+        let options = SimpleFileOptions::default();
+        options.with_deprecated_encryption(password).unwrap()
+    }
+
+    fn pack(files: &[(&str, &[u8], Options)]) -> Source {
+        let mut zip = ZipWriter::new(Cursor::new(vec![]));
+        for (name, data, options) in files {
+            zip.start_file(*name, *options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        Source::bytes(zip.finish().unwrap().into_inner())
+    }
+
+    fn open(sources: [Option<Source>; 2], passwords: &Passwords) -> Result<Arc<Directory>> {
+        Directory::open(sources, FileInfo::default(), passwords, &|| false)
+    }
+
+    fn changes(dir: &Directory) -> String {
+        dir.rows.iter().map(Row::change).collect()
+    }
+
+    fn read(dir: &Directory, name: &str, side: usize) -> Result<Source> {
+        Ok(dir.member(name, side, LIMIT, &|| false)?.unwrap())
+    }
+
+    fn locked(dir: &Directory, name: &str, side: usize) -> Locked {
+        let error = read(dir, name, side).err().unwrap();
+        error.downcast::<Locked>().unwrap()
+    }
+
+    #[test]
+    fn versions_with_their_own_passwords_are_compared() -> Result<()> {
+        let plain = SimpleFileOptions::default();
+        let sources = || {
+            let before: &[(&str, &[u8], Options)] = &[
+                ("crc.txt", b"old", crypto(b"one")),
+                ("hidden.txt", b"old", aes("one")),
+                ("same.txt", b"same", aes("one")),
+                ("was plain.txt", b"same", plain),
+            ];
+            let after: &[(&str, &[u8], Options)] = &[
+                ("crc.txt", b"new", crypto(b"two")),
+                ("hidden.txt", b"new", aes("two")),
+                ("same.txt", b"same", aes("two")),
+                ("was plain.txt", b"same", aes("two")),
+            ];
+            [Some(pack(before)), Some(pack(after))]
+        };
+        let passwords = Passwords::default();
+        let dir = open(sources(), &passwords)?;
+        // Older encryption leaves the checksum readable.
+        assert_eq!((changes(&dir).as_str(), dir.unknown), ("M??M", 2));
+        let first = locked(&dir, "crc.txt", 0);
+        assert_eq!(first.to_string(), "Encrypted with ZipCrypto");
+        assert_eq!(
+            locked(&dir, "hidden.txt", 1).to_string(),
+            "Encrypted with AES-256"
+        );
+        for (side, password, text) in [(0, "one", b"old"), (1, "two", b"new")] {
+            passwords.enter("three".into());
+            assert!(locked(&dir, "hidden.txt", side).problem.is_some());
+            passwords.enter(password.into());
+            for name in ["hidden.txt", "crc.txt"] {
+                assert_eq!(read(&dir, name, side)?.all()?, text);
+            }
+        }
+        assert_eq!(changes(&*open(sources(), &passwords)?), "MM=M");
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_of_an_encrypted_entry_goes_into_a_file() -> Result<()> {
+        let large = vec![b'a'; SMALL_FILE as usize * 2];
+        let mut packed = flate2::write::GzEncoder::new(vec![], Default::default());
+        packed.write_all(&large)?;
+        let packed = packed.finish()?;
+        let plain = SimpleFileOptions::default();
+        let inner: [(&str, &[u8], Options); 2] =
+            [("large", &large, plain), ("large.gz", &packed, plain)];
+        let inner = pack(&inner).all()?;
+        let outer = pack(&[("inner.zip", &inner, aes("pw"))]);
+        let passwords = Passwords::default();
+        passwords.enter("pw".into());
+        let outer = open([None, Some(outer)], &passwords)?;
+        let dir = open([None, Some(read(&outer, "inner.zip", 1)?)], &passwords)?;
+        for name in ["large", "large.gz"] {
+            let source = read(&dir, name, 1)?;
+            assert!(source.secret && matches!(source.input, Input::Empty));
+            let source = source.decompress(|| false)?;
+            assert!(source.secret, "{name}");
+        }
+        // While an ordinary one this large does.
+        let dir = open([None, Some(Source::bytes(inner))], &passwords)?;
+        assert!(matches!(read(&dir, "large", 1)?.input, Input::File(..)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_damaged_entry_and_a_wrong_password_can_look_the_same() -> Result<()> {
+        let pack = || pack(&[("a", b"some text", crypto("Füße".as_bytes()))]).all();
+        let mut data = pack()?;
+        let passwords = Passwords::default();
+        passwords.enter("Füße".into());
+        let dir = open([None, Some(Source::bytes(data.clone()))], &passwords)?;
+        assert_eq!(read(&dir, "a", 1)?.all()?, b"some text");
+        // After the header and the name come the twelve bytes that tell
+        // whether the password is right.
+        data[30 + 1 + 12 + 3] ^= 0xff;
+        let dir = open([None, Some(Source::bytes(data))], &passwords)?;
+        let problem = locked(&dir, "a", 1).problem.unwrap();
+        assert!(problem.contains("damaged"), "{problem}");
+
+        // The code page of a console on Windows.
+        let old = self::pack(&[("a", b"some text", crypto(b"F\x81\xe1e"))]);
+        let dir = open([None, Some(old)], &passwords)?;
+        assert_eq!(read(&dir, "a", 1)?.all()?, b"some text");
+        Ok(())
+    }
+
+    #[test]
+    fn strong_encryption_is_named_and_asks_for_nothing() -> Result<()> {
+        let mut data = pack(&[("a", b"text", crypto(b"pw"))]).all()?;
+        let central = data.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        data[6] |= STRONG as u8;
+        data[central + 8] |= STRONG as u8;
+        let dir = open(
+            [None, Some(Source::bytes(data.clone()))],
+            &Passwords::default(),
+        )?;
+        let error = read(&dir, "a", 1).err().unwrap();
+        let closed = error.downcast::<Closed>().unwrap();
+        assert_eq!(closed.what, "Encrypted with PKWARE strong encryption");
+        data[7] |= (MASKED >> 8) as u8;
+        let error = open([None, Some(Source::bytes(data))], &Passwords::default());
+        assert!(error.err().unwrap().is::<Closed>());
+        Ok(())
+    }
 }

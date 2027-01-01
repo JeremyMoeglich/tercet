@@ -137,9 +137,11 @@ pub struct Raster {
 }
 
 /// Decode an image and reduce it if a side exceeds the limit.
-pub fn decode(data: &[u8], limit: u32, cancel: impl Fn() -> bool) -> Result<Raster> {
+///
+/// What is secret must not reach the disk.
+pub fn decode(data: &[u8], secret: bool, limit: u32, cancel: impl Fn() -> bool) -> Result<Raster> {
     let (width, height, pixels) = match foreign(data) {
-        Some(format) => ffmpeg(data, &format, cancel)?,
+        Some(format) => ffmpeg(data, secret, &format, cancel)?,
         None => {
             let format = native(data).or_else(|| tga(data).then_some(ImageFormat::Tga));
             builtin(data, format.context("This isn't an image")?, cancel)?
@@ -236,13 +238,18 @@ fn encode(light: f32) -> u8 {
     CURVE[usize::from((light * 65535.).round() as u16)]
 }
 
-fn ffmpeg(data: &[u8], format: &Foreign, cancel: impl Fn() -> bool) -> Result<Pixels> {
+fn ffmpeg(
+    data: &[u8],
+    secret: bool,
+    format: &Foreign,
+    cancel: impl Fn() -> bool,
+) -> Result<Pixels> {
     let name = format.name;
     let program = process::on_path("ffmpeg")
         .context("Install it with ffmpeg on PATH")
         .context(Unreadable(name))?;
     // FFmpeg needs a file it can seek in.
-    let mut file = crate::pages::unnamed(data)?;
+    let mut file = crate::pages::unnamed(data, secret)?;
     let head = &data[..data.len().min(1 << 16)];
     let contains = |text: &[u8]| head.windows(text.len()).any(|w| w == text);
     let grid = format.demuxer == "mov" && contains(b"infe\x02\0\0\0") && contains(b"grid");
@@ -385,7 +392,7 @@ mod tests {
             b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
         )?;
         encoder.write_image(&[10, 20], 2, 1, image::ExtendedColorType::L8)?;
-        let photo = decode(&file, 8192, || false)?;
+        let photo = decode(&file, false, 8192, || false)?;
         assert_eq!((photo.width, photo.height), (1, 2));
         assert_eq!(photo.pixels, [10, 10, 10, 255, 20, 20, 20, 255]);
         Ok(())
@@ -401,12 +408,12 @@ mod tests {
             3,
             image::ExtendedColorType::L8,
         )?;
-        let image = decode(&file, 3, || false)?;
+        let image = decode(&file, false, 3, || false)?;
         assert_eq!(image.size, vec2(5., 3.));
         assert_eq!((image.width, image.height), (3, 2));
         let row = [[188, 188, 188, 255], [188, 188, 188, 255], [7, 7, 7, 255]];
         assert_eq!(image.pixels, row.repeat(2).as_flattened());
-        assert!(decode(&file, 3, || true).is_err());
+        assert!(decode(&file, false, 3, || true).is_err());
         Ok(())
     }
 

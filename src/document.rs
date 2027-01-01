@@ -7,7 +7,7 @@ mod text;
 use crate::{
     files::Files,
     format::{FileInfo, Options},
-    pages::Book,
+    pages::{Book, secret::Passwords},
     table::{Entry, Table, Values},
 };
 pub use load::{link, open, stored};
@@ -221,6 +221,7 @@ pub struct Request {
     pub largest_image: u64,
     /// The reader asked for a file that is too large to come by itself.
     pub download: bool,
+    pub passwords: Passwords,
 }
 
 impl Request {
@@ -247,6 +248,7 @@ impl Request {
             link: None,
             largest_image: 512 << 20,
             download: false,
+            passwords: Default::default(),
         }
     }
 
@@ -258,6 +260,7 @@ impl Request {
             options: self.options,
             largest_image: self.largest_image,
             download: self.download,
+            passwords: self.passwords.clone(),
             ..Self::new(self.files.clone(), self.path.clone(), mode)
         }
     }

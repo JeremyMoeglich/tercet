@@ -5,6 +5,7 @@ mod changes;
 mod compressed;
 mod hex;
 mod index;
+pub mod secret;
 mod source;
 mod spool;
 pub mod terminal;

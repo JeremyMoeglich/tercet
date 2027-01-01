@@ -457,6 +457,7 @@ impl Records {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self> {
         let mut here = Place::default();
+        let output = source.spool();
         let (input, store, output): (Box<dyn Read + Send>, _, _) = match source.input {
             Input::File(file, _) if encoding == UTF_8 => {
                 if source.prefix.starts_with(b"\xef\xbb\xbf") {
@@ -466,11 +467,6 @@ impl Records {
                 (Box::new(Input::File(file, here.offset)), store, None)
             }
             input => {
-                let output = match input {
-                    // What came from memory stays there.
-                    Input::Empty => Spool::holding(u64::MAX),
-                    _ => Spool::default(),
-                };
                 let store = output.reader();
                 let decoder = encoding.new_decoder_with_bom_removal();
                 let input = Cursor::new(source.prefix).chain(input);

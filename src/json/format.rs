@@ -169,8 +169,10 @@ pub fn source(
         }
     });
     if render {
+        let secret = src.secret;
         *src = Source::bytes(formatted.into_bytes());
         src.original_encoding = Some(enc.name());
+        src.secret = secret;
     }
     Ok(mapped)
 }

@@ -117,12 +117,8 @@ impl Side {
         }
         let (store, mut output) = match &source.input {
             Input::File(f, _) if encoding == UTF_8 => (f.try_clone()?.into(), None),
-            input => {
-                let output = match input {
-                    // What came from memory stays there.
-                    Input::Empty => Spool::holding(u64::MAX),
-                    _ => Spool::default(),
-                };
+            _ => {
+                let output = source.spool();
                 (output.reader(), Some(output))
             }
         };

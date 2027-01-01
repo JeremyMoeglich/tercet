@@ -1059,7 +1059,7 @@ fn a_refresh_only_replaces_a_file_that_was_written_to() -> Result<()> {
     assert!(open != on_disk()?);
 
     // What Git has stored is copied again for every refresh.
-    let stored = |data: &[u8]| Content::of(&crate::pages::unnamed(data)?, None, &|| false);
+    let stored = |data: &[u8]| Content::of(&crate::pages::unnamed(data, false)?, None, &|| false);
     assert!(stored(b"first")? == stored(b"first")?);
     assert!(stored(b"first")? != stored(b"other")?);
     Ok(())

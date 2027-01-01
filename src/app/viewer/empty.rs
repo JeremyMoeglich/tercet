@@ -1,5 +1,6 @@
 //! Recovery and entry points when there is no displayable document.
 use super::*;
+use crate::pages::secret::{Closed, Locked};
 
 impl App {
     pub(super) fn file_error(&mut self, ui: &mut Ui) {
@@ -44,6 +45,40 @@ impl App {
             Some(i) => format!("{} · {title}", labels[i]),
             None => title,
         };
+        // Both versions are encrypted more often than not.
+        let of_either = |title: String| match alone {
+            Some(_) => of_version(title),
+            None => title,
+        };
+        if let Some(closed) = error.downcast_ref::<Closed>() {
+            ui.label(RichText::new(of_either(closed.what.clone())).size(18.));
+            ui.label(label(closed.why, DIM));
+            ui.add_space(6.);
+            self.open_alone(ui, alone);
+            return;
+        }
+        if let Some(locked) = error.downcast_ref::<Locked>() {
+            // An archive around the open file can be the one that is locked.
+            let around = locked.entry.as_deref().filter(|&name| {
+                let open = r.archive.path.last().map(AsRef::as_ref);
+                open.is_some_and(|open| open.rsplit('/').next() != name.rsplit('/').next())
+            });
+            let title = match around {
+                Some(name) => format!("{} · {locked}", one_line(name)),
+                None => locked.to_string(),
+            };
+            let title = of_either(title);
+            let (note, color) = match &locked.problem {
+                Some(problem) => (problem.as_str(), MINUS),
+                None if locked.other => ("It has another password than those entered before", DIM),
+                // The field stays where it is when there is more to say.
+                None => (" ", DIM),
+            };
+            let note = label(note, color);
+            self.ask_password(ui, &title, note);
+            self.open_alone(ui, alone);
+            return;
+        }
         let video = error.is::<crate::document::media::video::Problem>();
         let missing = error.downcast_ref::<crate::document::media::raster::Unreadable>();
         let title = match format {

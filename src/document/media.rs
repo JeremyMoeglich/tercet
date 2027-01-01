@@ -12,7 +12,7 @@ pub mod worker;
 use super::{Document, Side};
 use crate::{
     format::{FileInfo, Format, is_svg},
-    pages::Source,
+    pages::{Source, secret::Passwords},
     work::caught,
 };
 use anyhow::{Context, Result, ensure};
@@ -203,17 +203,21 @@ impl Decoder {
     // than most images do.
     pub(super) fn pictures(
         &mut self,
-        files: [Option<Vec<u8>>; 2],
+        mut files: [Option<Vec<u8>>; 2],
+        secret: [bool; 2],
         cancel: Cancel,
     ) -> Result<[Option<Arc<Picture>>; 2]> {
         let (textures, cache) = (&self.textures, &self.cache);
         let opened = std::thread::scope(|scope| {
-            let started = files.map(|file| {
-                let data: Arc<[u8]> = file?.into();
+            let started = [0, 1].map(|i| {
+                let data: Arc<[u8]> = files[i].take()?.into();
+                let secret = secret[i];
                 Some(scope.spawn(move || {
                     let picture = match cache.find(&data) {
                         Some(picture) => picture,
-                        None => Arc::new(caught(|| open(textures, &data, cancel)).flatten()?),
+                        None => {
+                            Arc::new(caught(|| open(textures, &data, secret, cancel)).flatten()?)
+                        }
                     };
                     anyhow::Ok((data, picture))
                 }))
@@ -285,8 +289,10 @@ impl Decoder {
         sources: &mut [Option<Source>; 2],
         format: Format,
         file_info: FileInfo,
+        passwords: &Passwords,
         cancel: Cancel,
     ) -> Result<Document> {
+        let secret = [0, 1].map(|i| sources[i].as_ref().is_some_and(|s| s.secret));
         let mut files = [None, None];
         for (i, (file, src)) in files.iter_mut().zip(sources).enumerate() {
             if let Some(src) = src
@@ -297,10 +303,10 @@ impl Decoder {
         }
         ensure!(files.iter().any(Option::is_some), "The file is empty");
         if format == Format::Pdf {
-            pdf::Preview::open(&self.ctx, files, file_info)
+            pdf::Preview::open(&self.ctx, files, file_info, passwords)
                 .map(|pages| Document::Pdf(Box::new(pages)))
         } else {
-            let pics = self.pictures(files, cancel)?;
+            let pics = self.pictures(files, secret, cancel)?;
             Ok(Document::Images(Pictures {
                 media: Media::Image(self.difference(&pics, cancel)),
                 pics,
@@ -323,12 +329,12 @@ impl Decoder {
     }
 }
 
-fn open(textures: &Textures, data: &Arc<[u8]>, cancel: Cancel) -> Result<Picture> {
+fn open(textures: &Textures, data: &Arc<[u8]>, secret: bool, cancel: Cancel) -> Result<Picture> {
     if is_svg(data) {
         return svg::open(textures, data, svg::PREVIEW);
     }
     let limit = textures.gpu.device.limits().max_texture_dimension_2d;
-    let image = raster::decode(data, limit, cancel)?;
+    let image = raster::decode(data, secret, limit, cancel)?;
     let bitmap = textures.bitmap(image.width, image.height, &image.pixels, false);
     Ok(Picture {
         size: image.size,

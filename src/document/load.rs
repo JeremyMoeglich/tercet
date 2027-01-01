@@ -7,7 +7,11 @@ use crate::{
     format::{FileInfo, Format},
     host,
     language::Language,
-    pages::{Book, Source, archive::Stack},
+    pages::{
+        Book, Source,
+        archive::Stack,
+        secret::{Closed, Locked, Passwords},
+    },
     table::{Entry, Table},
 };
 use anyhow::{Context, Result, ensure};
@@ -130,6 +134,7 @@ fn read(
             &request.members,
             &request.path,
             format,
+            &request.passwords,
             cancelled,
             files,
         )
@@ -161,7 +166,11 @@ pub fn stored(
     cancelled: impl Fn() -> bool + Sync,
 ) -> Result<(Source, String)> {
     request.archives.truncate(request.members.len());
-    let sources = read(&mut request, Format::Compressed, &cancelled)?;
+    let sources = read(&mut request, Format::Compressed, &cancelled);
+    let sources = sources.map_err(|error| match error.is::<Locked>() {
+        true => error.context("Open this entry first to enter its password"),
+        false => error,
+    })?;
     let info = FileInfo::detect("", &sources, 0);
     let source = sources.into_iter().nth(side).flatten();
     let source = source.context("This version no longer exists")?;
@@ -349,7 +358,12 @@ pub fn open(
         return Ok(Document::Markdown(Box::new(page)));
     }
     if format == Format::Archive {
-        let dir = crate::pages::archive::Directory::open(sources, file_info, &cancelled)?;
+        let dir = crate::pages::archive::Directory::open(
+            sources,
+            file_info,
+            &request.passwords,
+            &cancelled,
+        )?;
         request.archives.push(dir.clone());
         return Ok(Document::Archive(dir.listing()));
     }
@@ -401,8 +415,18 @@ pub fn open(
             request.options.format = Format::Image;
             return open(request, media, cancelled);
         }
-        let result = media.preview(&mut sources, format, file_info, &cancelled);
-        if result.is_err() && options.format == Format::Auto && file_info.lines {
+        let result = media.preview(
+            &mut sources,
+            format,
+            file_info,
+            &request.passwords,
+            &cancelled,
+        );
+        let encrypted = |e: &anyhow::Error| e.is::<Locked>() || e.is::<Closed>();
+        if result.as_ref().is_err_and(|e| !encrypted(e))
+            && options.format == Format::Auto
+            && file_info.lines
+        {
             // The decoder consumed the inputs. Reopen to show the source.
             request.options.format = Format::Text;
             return open(request, media, cancelled);
@@ -496,7 +520,10 @@ impl Images {
         data.hash(&mut key);
         let key = key.finish();
         let picture = self.opened.entry(key).or_insert_with(|| {
-            let picture = media.pictures([Some(data), None], cancel).ok()?[0].take()?;
+            let picture = media
+                .pictures([Some(data), None], [source.secret, false], cancel)
+                .ok()?[0]
+                .take()?;
             self.pixels += picture.size.x * picture.size.y;
             Some(picture)
         });
@@ -536,6 +563,7 @@ fn read_sources(
     members: &[Arc<str>],
     path: &str,
     format: Format,
+    passwords: &Passwords,
     cancelled: &dyn Fn() -> bool,
     initial: impl Fn() -> Result<Sources>,
 ) -> Result<Sources> {
@@ -577,7 +605,7 @@ fn read_sources(
         let mut info = FileInfo::detect(name, &pair, 0);
         info.member = at != 0;
         archives.push(crate::pages::archive::Directory::open(
-            pair, info, cancelled,
+            pair, info, passwords, cancelled,
         )?);
     }
 }

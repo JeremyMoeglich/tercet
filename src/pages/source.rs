@@ -59,6 +59,8 @@ pub struct Source {
     pub path: Option<PathBuf>,
     /// This is not a file but the text of a symbolic link.
     pub link: bool,
+    /// It was encrypted, so nothing of it may reach the disk.
+    pub secret: bool,
     /// The colors of decoded terminal output.
     pub inks: Option<terminal::SharedInks>,
     // What an earlier read of the same file found, up to the last block.
@@ -73,11 +75,22 @@ impl Source {
             file.rewind()?;
             return Ok(file);
         }
-        let packed = self.packed;
-        let file = spool(&mut Limited::new(self.reader()), cancel);
+        let (packed, out) = (self.packed, self.spool());
+        let file = spool(&mut Limited::new(self.reader()), out, cancel);
         match packed {
             Some((method, _)) => file.context(method),
             None => file,
+        }
+    }
+
+    /// Where to put it once it is decoded. What came from memory stays there.
+    pub fn spool(&self) -> Spool {
+        if self.secret {
+            Spool::secret()
+        } else if matches!(self.input, Input::Empty) {
+            Spool::holding(u64::MAX)
+        } else {
+            Spool::default()
         }
     }
 
@@ -197,6 +210,7 @@ impl Source {
             path: None,
             link: false,
             packed: None,
+            secret: false,
             inks: None,
             known: vec![],
         }
@@ -324,12 +338,19 @@ impl Source {
     }
 }
 
-pub(super) fn spool(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<File> {
-    let mut out = Spool::default();
+pub(super) fn spool(
+    reader: &mut impl Read,
+    mut out: Spool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<File> {
     transfer(reader, &mut out, cancel)?;
     Ok(out.finish()?)
 }
-fn transfer(reader: &mut impl Read, out: &mut impl Write, cancel: &dyn Fn() -> bool) -> Result<()> {
+pub(super) fn transfer(
+    reader: &mut impl Read,
+    out: &mut impl Write,
+    cancel: &dyn Fn() -> bool,
+) -> Result<()> {
     let mut buffer = vec![0; 65536];
     loop {
         ensure!(!cancel(), "Cancelled");

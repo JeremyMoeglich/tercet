@@ -43,7 +43,7 @@ bzip2 = "0.6"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization", "xz"] }
 quick-xml = "0.42"
 tar = { version = "0.4", default-features = false }
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2", "zstd"] }
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2", "zstd"] }
 zstd = { version = "0.14", default-features = false }
 lucide-static-svg = "1.94"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "clipboard", "wayland", "x11", "wgpu_no_default_features"] }

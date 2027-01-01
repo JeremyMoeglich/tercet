@@ -39,7 +39,9 @@ impl std::error::Error for NotWorkbook {}
 pub(super) type Parts = std::collections::BTreeMap<Box<str>, [Option<(u64, u32)>; 2]>;
 fn verify(data: &[u8], cancel: &dyn Fn() -> bool, parts: &mut Parts, side: usize) -> Result<()> {
     let mut zip = crate::pages::archive::unzip(Cursor::new(data))?;
-    if zip.index_for_name("xl/workbook.xml").is_none() {
+    // As an archive, it asks for the password of an encrypted part.
+    let sheets = zip.index_for_name("xl/workbook.xml");
+    if sheets.is_none_or(|i| zip.by_index_data(i).is_ok_and(|part| part.encrypted())) {
         return Err(NotWorkbook.into());
     }
     ensure!(

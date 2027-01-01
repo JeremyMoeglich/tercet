@@ -1,6 +1,6 @@
 //! Decoded content that is read while more of it arrives. It stays in memory
 //! unless it is too large for that. Only then does it go into a file, which has
-//! no name or loses it when closed.
+//! no name or loses it when closed. What was encrypted never does.
 use super::FileExt;
 use std::{
     fs::{self, File},
@@ -46,6 +46,8 @@ pub struct Spool {
     len: u64,
     // How much may stay in memory.
     memory: u64,
+    // Never on disk, not even for a program that needs a file there.
+    secret: bool,
 }
 
 impl Default for Spool {
@@ -60,6 +62,15 @@ impl Spool {
             store: Store(Arc::new(RwLock::new(Content::Memory(vec![])))),
             len: 0,
             memory,
+            secret: false,
+        }
+    }
+
+    /// For what was encrypted.
+    pub fn secret() -> Self {
+        Self {
+            secret: true,
+            ..Self::holding(u64::MAX)
         }
     }
 
@@ -70,7 +81,7 @@ impl Spool {
     /// For a program or decoder that can only read a file.
     pub fn finish(self) -> io::Result<File> {
         match &*self.store.0.read().unwrap() {
-            Content::Memory(held) => unnamed(held),
+            Content::Memory(held) => unnamed(held, self.secret),
             Content::File(file) => {
                 let mut file = file.try_clone()?;
                 file.rewind()?;
@@ -115,13 +126,24 @@ impl Write for Spool {
 }
 
 /// A file with this content that nobody else can find. Linux keeps it in memory.
-pub fn unnamed(data: &[u8]) -> io::Result<File> {
+/// Elsewhere there is none for what must not be on disk.
+pub fn unnamed(data: &[u8], secret: bool) -> io::Result<File> {
     #[cfg(target_os = "linux")]
-    let mut file = rustix::fs::memfd_create("tercet", rustix::fs::MemfdFlags::CLOEXEC)
-        .map(File::from)
-        .or_else(|_| disk())?;
+    let mut file = {
+        let _ = secret;
+        File::from(rustix::fs::memfd_create(
+            "tercet",
+            rustix::fs::MemfdFlags::CLOEXEC,
+        )?)
+    };
     #[cfg(not(target_os = "linux"))]
-    let mut file = disk()?;
+    let mut file = if secret {
+        return Err(io::Error::other(
+            "FFmpeg needs a file on disk, where nothing that was encrypted may go. Save a copy to open it elsewhere.",
+        ));
+    } else {
+        disk()?
+    };
     file.write_all(data)?;
     file.rewind()?;
     Ok(file)

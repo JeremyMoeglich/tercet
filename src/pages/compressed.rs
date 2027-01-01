@@ -130,7 +130,7 @@ impl Source {
         let Some(method) = Compression::detect(&self.prefix) else {
             return Ok(self);
         };
-        let size = self.size;
+        let (size, secret) = (self.size, self.secret);
         let input = io::Cursor::new(self.prefix).chain(self.input);
         let mut output = match method {
             Compression::Gzip => Self::decoded(flate2::read::MultiGzDecoder::new(input), cancel),
@@ -149,6 +149,7 @@ impl Source {
         }
         .context(method)?;
         output.packed = Some((method, size));
+        output.secret = secret;
         Ok(output)
     }
 

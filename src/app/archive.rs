@@ -65,7 +65,7 @@ impl Position {
             },
             Some(0) if dir.changed_root().is_some() => "Contents unchanged".to_owned(),
             Some(0) if n > 0 => "No file changes".to_owned(),
-            Some(c) if c > 0 && dir.encrypted => format!("{c} to check"),
+            Some(c) if c > 0 && dir.unknown > 0 => format!("{c} to check"),
             Some(c) if c > 0 => format!("{c} changed"),
             _ if n == 1 => "1 file".into(),
             _ => format!("{n} files"),
@@ -281,8 +281,12 @@ impl Place {
             let text = format!("Folder renamed   {}  →  {}", one_line(a), one_line(b));
             note(ui, &text);
         }
-        if dir.encrypted && dir.changed().is_some() {
-            note(ui, "Encrypted entries can’t be compared");
+        if dir.unknown > 0 {
+            let text = match dir.unknown {
+                1 => "The encrypted file marked ? can only be compared with its password · Open it to enter one".into(),
+                n => format!("The {n} encrypted files marked ? can only be compared with their password · Open one to enter it"),
+            };
+            note(ui, &text);
         }
         if dir.duplicates {
             note(ui, "Duplicate paths · Showing the last entry for each path");
@@ -457,7 +461,7 @@ impl Place {
                 }
                 // Other entries can take this place while the menu is open.
                 if i == cursor && text_menu::opened(&response).is_some() {
-                    chosen = menu(&response, entry, labels);
+                    chosen = menu(&response, dir, entry, labels);
                 }
                 response.on_hover_cursor(CursorIcon::PointingHand);
             }
@@ -469,9 +473,9 @@ impl Place {
     }
 }
 
-fn menu(response: &Response, entry: &Row, labels: [&str; 2]) -> Option<Choice> {
+fn menu(response: &Response, dir: &Directory, entry: &Row, labels: [&str; 2]) -> Option<Choice> {
     let save = |side: usize| {
-        entry.items[side].filter(|item| !item.locked && !item.link)?;
+        entry.items[side].filter(|item| !item.link && dir.may_open(item))?;
         let title = if entry.change() == 'M' {
             save_title(Some(labels[side]))
         } else if side == 0 && entry.items[1].is_some() {
@@ -502,12 +506,13 @@ pub(super) fn save_title(version: Option<&str>) -> std::borrow::Cow<'static, str
 }
 
 fn detail(row: &Row) -> String {
-    let note = if row.items.iter().flatten().any(|m| m.locked) {
-        "Encrypted   "
-    } else if row.items.iter().flatten().any(|m| m.link) {
-        "Link   "
-    } else {
-        ""
+    let locked = row.items.map(|item| Some(item?.locked.is_some()));
+    let note = match locked {
+        [Some(false), Some(true)] => "Now encrypted   ",
+        [Some(true), Some(false)] => "No longer encrypted   ",
+        _ if locked.contains(&Some(true)) => "Encrypted   ",
+        _ if row.items.iter().flatten().any(|m| m.link) => "Link   ",
+        _ => "",
     };
     let text = match row.items {
         [Some(a), Some(b)] if a.size != b.size => {

@@ -5,6 +5,7 @@ mod empty;
 mod header;
 mod picker;
 mod render;
+pub(super) mod unlock;
 
 pub(super) use details::git_info;
 use details::{file_details, file_notes};

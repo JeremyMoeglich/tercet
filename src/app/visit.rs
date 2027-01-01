@@ -432,6 +432,7 @@ impl App {
     ) {
         self.edits.leave_file();
         self.interrupt();
+        self.password.clear();
         self.focus_after_scan = None;
         self.session.pending = jump
             .or_else(|| {
