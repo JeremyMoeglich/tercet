@@ -22,6 +22,12 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - run: cargo test --workspace --locked --no-fail-fast
+      # The kernel of the Linux runners is too old for a sandbox.
+      - if: runner.os != 'Linux'
+        run: |
+          rustup component add rust-analyzer rust-src
+          cargo build --locked
+          cargo test --locked --bin tercet -- --ignored --nocapture a_sandbox_holds
       - if: matrix.os == 'ubuntu-22.04'
         run: |
           rustup component add clippy rustfmt

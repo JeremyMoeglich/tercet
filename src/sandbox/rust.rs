@@ -120,7 +120,8 @@ impl Toolchain {
         let Some(rustup) = &self.rustup else {
             return Ok(real);
         };
-        if real != dunce::canonicalize(rustup)? {
+        // Its stand-ins are links of either kind, next to it.
+        if real != dunce::canonicalize(rustup)? && program.parent() != rustup.parent() {
             return Ok(real);
         }
         let name = self
