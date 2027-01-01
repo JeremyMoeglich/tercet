@@ -1,6 +1,6 @@
 //! Pixels of image files. The image crate reads the common formats. The local
 //! FFmpeg reads the others.
-use super::video;
+use super::{texture, video};
 use crate::{pages::Source, process};
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{Vec2, vec2};
@@ -61,13 +61,56 @@ fn foreign(b: &[u8]) -> Option<Foreign> {
 }
 
 fn native(b: &[u8]) -> Option<ImageFormat> {
-    image::guess_format(b)
-        .ok()
-        .filter(ImageFormat::reading_enabled)
+    let format = image::guess_format(b).ok()?;
+    // These start with so little of their own that others do as well.
+    let header = match format {
+        ImageFormat::Ico => icon(b),
+        ImageFormat::Bmp => matches!(
+            b.get(14..18),
+            Some([12 | 16 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0])
+        ),
+        ImageFormat::Pnm => PnmDecoder::new(b).is_ok(),
+        _ => true,
+    };
+    (header && format.reading_enabled()).then_some(format)
+}
+
+// The first picture comes after the list of all.
+fn icon(b: &[u8]) -> bool {
+    let &[
+        _,
+        _,
+        _,
+        _,
+        a,
+        b,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        c,
+        d,
+        e,
+        f,
+        g,
+        h,
+        i,
+        j,
+        ..,
+    ] = b
+    else {
+        return false;
+    };
+    let (count, size) = (u16::from_le_bytes([a, b]), u32::from_le_bytes([c, d, e, f]));
+    count > 0 && size > 0 && u32::from_le_bytes([g, h, i, j]) >= 6 + 16 * u32::from(count)
 }
 
 pub fn detect(b: &[u8]) -> bool {
-    native(b).is_some() || foreign(b).is_some()
+    native(b).is_some() || foreign(b).is_some() || texture::detect(b)
 }
 
 /// The pixels of a binary PPM can all be letters. Its header can't be text.
@@ -75,8 +118,17 @@ pub fn pnm(b: &[u8]) -> bool {
     matches!(b, [b'P', b'5'..=b'7', ..]) && PnmDecoder::new(b).is_ok()
 }
 
-/// TGA has no signature. This only tells whether a file named so can be one.
-pub fn tga(b: &[u8]) -> bool {
+/// These formats have no signature. This only tells whether a file with such a
+/// name can be one.
+pub fn named(extension: &str, b: &[u8]) -> bool {
+    match extension {
+        "tga" => tga(b),
+        "bti" => texture::bti(b),
+        _ => false,
+    }
+}
+
+fn tga(b: &[u8]) -> bool {
     matches!(b, [_, 0 | 1, 1..=3 | 9..=11, _, _, _, _, _, _, _, _, _, w, x, h, y, 8 | 15 | 16 | 24 | 32, ..]
         if [w, x] != [&0; 2] && [h, y] != [&0; 2])
 }
@@ -142,6 +194,10 @@ pub struct Raster {
 pub fn decode(data: &[u8], secret: bool, limit: u32, cancel: impl Fn() -> bool) -> Result<Raster> {
     let (width, height, pixels) = match foreign(data) {
         Some(format) => ffmpeg(data, secret, &format, cancel)?,
+        None if texture::detect(data) => texture::decode(data, MEMORY)?,
+        None if native(data).is_none() && !tga(data) && texture::bti(data) => {
+            texture::decode(data, MEMORY)?
+        }
         None => {
             let format = native(data).or_else(|| tga(data).then_some(ImageFormat::Tga));
             builtin(data, format.context("This isn't an image")?, cancel)?
@@ -422,5 +478,24 @@ mod tests {
         let mut target = [0; 4];
         average(&[255, 0, 0, 255, 0, 0, 0, 0], &mut target, 2, 2);
         assert_eq!(target, [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn a_short_signature_needs_the_rest_of_its_header() {
+        // A program for the GameCube begins with where its first section is.
+        let sections: Vec<u8> = [0x100, 0x2520, 0, 0, 0, 0, 0, 0x3a_5840, 0x3b_1580]
+            .iter()
+            .flat_map(|n: &u32| n.to_be_bytes())
+            .collect();
+        assert!(!detect(&sections));
+        assert!(!detect(b"BM\0\x01\x02\x03\0\0\0\0\0\0\0\0\0\0\0\0\0\0"));
+        assert!(!detect(b"P4\0\x01\x02\x03\xff\xfe\0\0"));
+        assert!(detect(include_bytes!("../../../assets/icon/tercet.ico")));
+        for format in [ImageFormat::Bmp, ImageFormat::Ico, ImageFormat::Pnm] {
+            let mut file = Cursor::new(vec![]);
+            let image = DynamicImage::new_rgb8(3, 2);
+            image.write_to(&mut file, format).unwrap();
+            assert!(detect(file.get_ref()), "{format:?}");
+        }
     }
 }

@@ -3,7 +3,7 @@
 use super::{
     Input, SMALL_FILE, Source, Spool, Store,
     compressed::Decoder,
-    disc,
+    disc, nintendo,
     secret::{Attempt, Closed, Locked, Passwords, spellings},
     source::transfer,
 };
@@ -26,6 +26,7 @@ pub enum Kind {
     Zip,
     Tar,
     Disc,
+    Rarc,
 }
 
 impl Kind {
@@ -41,6 +42,9 @@ impl Kind {
         }
         if disc::detect(bytes) {
             return Some(Self::Disc);
+        }
+        if nintendo::rarc(bytes) {
+            return Some(Self::Rarc);
         }
         // Include old tar headers without the optional ustar marker. The
         // eight checksum bytes count as spaces in the header checksum.
@@ -62,6 +66,7 @@ impl Kind {
             Self::Zip => "ZIP",
             Self::Tar => "tar",
             Self::Disc => "Disc image",
+            Self::Rarc => "RARC",
         }
     }
 }
@@ -336,7 +341,7 @@ impl Directory {
                 })?
             }
             Reader::Tar(input) => Source::part(input.store.after(pos), size)?,
-            Reader::Disc(input, files) => match &files[pos as usize] {
+            Reader::Places(input, files) => match &files[pos as usize] {
                 disc::Content::Link(target) => Source::bytes(target.clone()),
                 disc::Content::Pieces(pieces) => input.pieces(pieces, size, cancel)?,
             },
@@ -475,7 +480,7 @@ impl Directory {
         // Games and films can have most of theirs where no list leads to.
         let side = usize::from(readers[1].is_some());
         let covered = match &readers[side] {
-            Some(Reader::Disc(input, _)) => {
+            Some(Reader::Places(input, _)) if kind == Kind::Disc => {
                 let files = rows.iter().filter_map(|row: &Row| row.items[side]);
                 let files = files.map(|item| item.size).sum::<u64>();
                 let most = files >= input.size / 2 || input.size < 16 << 20;
@@ -815,7 +820,8 @@ impl Write for Fill {
 enum Reader {
     Zip(zip::ZipArchive<InputFile>),
     Tar(InputFile),
-    Disc(InputFile, Vec<disc::Content>),
+    /// Files that are stored as they are.
+    Places(InputFile, Vec<disc::Content>),
 }
 
 /// The list of what a ZIP contains is at its end.
@@ -833,7 +839,7 @@ impl Source {
     pub fn archive_kind(&self) -> Result<Kind> {
         Kind::detect(&self.prefix)
             .or_else(|| self.empty_tar().then_some(Kind::Tar))
-            .context("This is no ZIP, tar or disc image")
+            .context("This is no archive or disc image that Tercet knows")
     }
 
     pub fn empty_tar(&self) -> bool {
@@ -937,7 +943,7 @@ impl Source {
             }
             return Ok(Reader::Zip(zip));
         }
-        if kind == Kind::Disc {
+        if matches!(kind, Kind::Disc | Kind::Rarc) {
             let mut files = vec![];
             let mut add = |name: &str, mut item: Item, content: disc::Content| {
                 if compare {
@@ -957,8 +963,11 @@ impl Source {
                 input: &input,
                 cancel,
             };
-            disc::list(image, &mut add)?;
-            return Ok(Reader::Disc(input, files));
+            match kind {
+                Kind::Rarc => nintendo::archive(image, &mut add)?,
+                _ => disc::list(image, &mut add)?,
+            }
+            return Ok(Reader::Places(input, files));
         }
 
         let length = input.seek(SeekFrom::End(0))?;

@@ -51,23 +51,23 @@ formats! {
     /// Called by its language.
     Text: "", "Source", CodeXml, "", [], [];
     Hex: "Hex", "Hex", Binary, "Binary", [], ["bytes"];
-    Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd", "xz", "bzip2"];
+    Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd", "xz", "bzip2", "yaz0"];
     // A .dds is as often the source of a display file as a texture.
     Image: "Image preview", "Preview", Image, "",
         [
             "png", "jpeg", "jpg", "svg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif",
             "jxl", "tiff", "tif", "exr", "hdr", "qoi", "tga", "psd", "jp2", "ppm", "pgm",
-            "pnm",
+            "pnm", "bti", "tpl",
         ], ["photo", "picture", "texture", "dds"];
     Pdf: "PDF pages", "PDF", FileText, "", ["pdf"], [];
     Video: "Video", "Video", Play, "FFmpeg",
-        ["mp4", "mkv", "webm", "mov", "avi", "mpeg"], ["h264", "hevc", "vp9", "av1", "movie"];
+        ["mp4", "mkv", "webm", "mov", "avi", "mpeg", "thp"], ["h264", "hevc", "vp9", "av1", "movie"];
     Audio: "Audio", "Audio", Volume2, "FFmpeg",
-        ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff"], ["sound", "music"];
+        ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff", "ast", "brstm"], ["sound", "music"];
     Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
         ["xlsx", "xlsm", "sqlite", "sqlite3", "db"],
         ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database"];
-    Archive: "Archive", "Archive", File, "ZIP, tar, ISO", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar", "iso", "gcm"], ["disc"];
+    Archive: "Archive", "Archive", File, "ZIP, tar, ISO", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar", "iso", "gcm", "arc"], ["disc"];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];
     JsonFormatted: "Formatted JSON", "Formatted", ListTree, "", [],
@@ -227,7 +227,7 @@ impl FileInfo {
             } else if archive::Kind::detect(&source.prefix).is_some() {
                 // A disc image tells later than in the sample what it is.
                 Format::Archive
-            } else if extension == "tga" && crate::document::media::raster::tga(source.sample()) {
+            } else if crate::document::media::raster::named(&extension, source.sample()) {
                 Format::Image
             } else {
                 match Format::detect(source.sample()) {
@@ -410,7 +410,11 @@ mod tests {
             ("ID3 tag notes".into(), Format::Text),
             ("\x1b[1m\x1b[31merror\x1b(B\x1b[m\n".into(), Format::Text),
             ("%PDF-1.6\n".into(), Format::Pdf),
-            ("BM\0\0\0\0".into(), Format::Image),
+            (
+                "BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".into(),
+                Format::Image,
+            ),
+            ("BM\0\0\0\0".into(), Format::Hex),
             ("ID3\x03\0\0\0".into(), Format::Audio),
             ("\0\0\0\x18ftypavif\0\0\0\0avifmif1".into(), Format::Image),
             ("\0\0\0\x18ftypmif1\0\0\0\0mif1heic".into(), Format::Image),

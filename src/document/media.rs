@@ -7,6 +7,7 @@ mod frame;
 pub mod pdf;
 pub mod raster;
 pub mod svg;
+mod texture;
 pub mod video;
 pub mod worker;
 use super::{Document, Side};

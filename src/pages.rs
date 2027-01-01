@@ -6,6 +6,7 @@ mod compressed;
 mod disc;
 mod hex;
 mod index;
+mod nintendo;
 pub mod secret;
 mod source;
 mod spool;

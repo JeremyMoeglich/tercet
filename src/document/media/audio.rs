@@ -26,6 +26,15 @@ pub fn detect(b: &[u8]) -> bool {
         b"ID3", b"fLaC", b"OggS", b"caff", b"wvpk", b"#!AMR", b"MAC ", b"ADIF",
     ];
     starts.iter().any(|s| b.starts_with(s))
+        || b.starts_with(b"STRM") && b.get(64..68) == Some(b"BLCK")
+        || [
+            b"RSTM\xfe\xff",
+            b"CSTM\xff\xfe",
+            b"FSTM\xfe\xff",
+            b"FSTM\xff\xfe",
+        ]
+        .iter()
+        .any(|s| b.starts_with(*s))
         || riff(b"RIFF", &[b"WAVE"])
         || riff(b"RF64", &[b"WAVE"])
         || riff(b"FORM", &[b"AIFF", b"AIFC"])

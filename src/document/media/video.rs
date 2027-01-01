@@ -31,6 +31,7 @@ pub fn detect(b: &[u8]) -> bool {
         || b.starts_with(b"FLV\x01")
         || b.starts_with(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11") // ASF
         || b.starts_with(b"\0\0\x01\xba") // MPEG program stream
+        || b.starts_with(b"THP\0") // GameCube and Wii
         || mp4(b)
 }
 fn mp4(b: &[u8]) -> bool {
@@ -57,7 +58,7 @@ fn program(name: &str) -> Result<PathBuf> {
 }
 
 pub fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
-    const FORMATS: &str = "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,gif,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape";
+    const FORMATS: &str = "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,gif,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape,thp,ast,brstm,bfstm";
     read(program, file, FORMATS, 128 << 20)
 }
 

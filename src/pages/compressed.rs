@@ -10,6 +10,8 @@ pub enum Compression {
     Zstd,
     Xz,
     Bzip2,
+    /// Nintendo's own, from the N64 to the Switch.
+    Yaz0,
 }
 
 impl std::fmt::Display for Compression {
@@ -30,6 +32,8 @@ impl Compression {
             {
                 Some(Self::Bzip2)
             }
+            // Followed by the size, so this is no text.
+            [b'Y', b'a', b'z', b'0', ..0x10, _, _, _, ..] => Some(Self::Yaz0),
             _ => None,
         }
     }
@@ -40,6 +44,7 @@ impl Compression {
             Self::Zstd => "Zstandard",
             Self::Xz => "xz",
             Self::Bzip2 => "bzip2",
+            Self::Yaz0 => "Yaz0",
         }
     }
 
@@ -49,6 +54,8 @@ impl Compression {
             Self::Zstd => &["zst", "zstd"],
             Self::Xz => &["xz"],
             Self::Bzip2 => &["bz2"],
+            // Games call them like what is inside.
+            Self::Yaz0 => &["yaz0"],
         };
         match name.rsplit_once('.') {
             Some((stem, ext)) if suffixes.iter().any(|e| ext.eq_ignore_ascii_case(e)) => stem,
@@ -93,6 +100,82 @@ impl<R: Read> Read for Decoder<R> {
     }
 }
 
+// Each bit of a byte tells whether one more byte follows or a piece of the last
+// 4 KiB comes again.
+struct Yaz0<R> {
+    input: io::BufReader<R>,
+    left: u32,
+    last: [u8; 4096],
+    at: usize,
+    kinds: u8,
+    more: u8,
+    repeat: usize,
+    back: usize,
+}
+
+impl<R: Read> Yaz0<R> {
+    fn new(input: R) -> io::Result<Self> {
+        let mut input = io::BufReader::new(input);
+        let mut header = [0; 16];
+        input.read_exact(&mut header)?;
+        let size = header[4..8].try_into().unwrap();
+        Ok(Self {
+            input,
+            left: u32::from_be_bytes(size),
+            last: [0; 4096],
+            at: 0,
+            kinds: 0,
+            more: 0,
+            repeat: 0,
+            back: 0,
+        })
+    }
+
+    fn byte(&mut self) -> io::Result<u8> {
+        let mut byte = [0];
+        self.input.read_exact(&mut byte)?;
+        Ok(byte[0])
+    }
+
+    fn next(&mut self) -> io::Result<u8> {
+        if self.repeat == 0 {
+            if self.more == 0 {
+                (self.kinds, self.more) = (self.byte()?, 8);
+            }
+            self.more -= 1;
+            if self.kinds >> self.more & 1 == 1 {
+                return self.byte();
+            }
+            let (a, b) = (usize::from(self.byte()?), usize::from(self.byte()?));
+            self.back = (a & 15) << 8 | b;
+            self.repeat = match a >> 4 {
+                0 => usize::from(self.byte()?) + 18,
+                n => n + 2,
+            };
+        }
+        self.repeat -= 1;
+        Ok(self.last[self.at.wrapping_sub(self.back + 1) % 4096])
+    }
+}
+
+impl<R: Read> Read for Yaz0<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let len = buf.len().min(self.left as usize);
+        for (i, out) in buf[..len].iter_mut().enumerate() {
+            *out = match self.next() {
+                Ok(byte) => byte,
+                // Whoever reads on gets the error.
+                Err(_) if i > 0 => return Ok(i),
+                Err(error) => return Err(error),
+            };
+            self.last[self.at] = *out;
+            self.at = (self.at + 1) % 4096;
+            self.left -= 1;
+        }
+        Ok(len)
+    }
+}
+
 /// An error leaves what was read before it.
 fn sample(reader: &mut impl Read, prefix: &mut Vec<u8>, cancel: &dyn Fn() -> bool) -> Result<()> {
     while prefix.len() as u64 <= SMALL_FILE {
@@ -125,6 +208,7 @@ impl Source {
                 Self::decoded(decoder, cancel)
             }
             Compression::Bzip2 => Self::decoded(bzip2::read::MultiBzDecoder::new(input), cancel),
+            Compression::Yaz0 => Self::decoded(Yaz0::new(input).context(method)?, cancel),
         }
         .context(method)?;
         output.packed = Some((method, size));
@@ -223,6 +307,20 @@ fn concatenated_streams_are_read_only() -> Result<()> {
         );
         assert!(!source.writable("abcdef"));
     }
+    Ok(())
+}
+
+#[test]
+fn yaz0_repeats_what_came_before() -> Result<()> {
+    let header = |size: u8| [&b"Yaz0\0\0\0"[..], &[size], &[0; 8]].concat();
+    // Two bytes, five from two back, and then twenty of the last one.
+    let data = [&header(28)[..], b"\xd0ab\x30\x01x\x00\x00\x02"].concat();
+    let mut source = Source::bytes(data.clone()).decompress(|| false)?;
+    let text = ["abababa", "x", &"x".repeat(20)].concat();
+    assert_eq!(source.all()?, text.as_bytes());
+    let cut = Source::bytes(data[..data.len() - 1].to_vec()).decompress(|| false)?;
+    assert_eq!(cut.prefix, b"abababax");
+    assert!(Compression::detect(b"Yaz0 is a format").is_none());
     Ok(())
 }
 

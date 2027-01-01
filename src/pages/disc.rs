@@ -1,12 +1,14 @@
 //! What is on a disc image: ISO 9660 with the names of Rock Ridge or Joliet,
-//! UDF, and the discs of a GameCube. Files are found in place and never copied.
-use super::archive::{InputFile, Item};
+//! and UDF. Files are found in place and never copied.
+use super::{
+    archive::{InputFile, Item},
+    nintendo,
+};
 use anyhow::{Context, Result, bail, ensure};
-use encoding_rs::{SHIFT_JIS, UTF_16BE};
+use encoding_rs::UTF_16BE;
 use std::collections::{HashMap, HashSet};
 
 const SECTOR: u64 = 2048;
-const GAMECUBE: [u8; 4] = [0xc2, 0x33, 0x9f, 0x3d];
 
 /// Where it starts, unless it is a gap that reads as zeros, and how long it is.
 pub type Piece = (Option<u64>, u64);
@@ -16,7 +18,7 @@ pub enum Content {
     Link(Vec<u8>),
 }
 
-type Add<'a> = &'a mut dyn FnMut(&str, Item, Content) -> Result<()>;
+pub type Add<'a> = &'a mut dyn FnMut(&str, Item, Content) -> Result<()>;
 
 /// What to read, for as long as somebody wants to know.
 #[derive(Clone, Copy)]
@@ -26,19 +28,18 @@ pub struct Image<'a> {
 }
 
 impl Image<'_> {
-    fn bytes(&self, at: u64, len: u64) -> Result<Vec<u8>> {
+    pub fn bytes(&self, at: u64, len: u64) -> Result<Vec<u8>> {
         self.input.bytes(at, len, self.cancel)
     }
 }
 
 pub fn detect(bytes: &[u8]) -> bool {
-    bytes.get(0x1c..0x20) == Some(&GAMECUBE)
-        || matches!(bytes.get(0x8001..0x8006), Some(b"CD001" | b"BEA01"))
+    nintendo::disc(bytes) || matches!(bytes.get(0x8001..0x8006), Some(b"CD001" | b"BEA01"))
 }
 
 pub fn list(image: Image, add: Add) -> Result<()> {
-    if image.bytes(0x1c, 4)? == GAMECUBE {
-        return gamecube(image, add);
+    if nintendo::disc(&image.bytes(0, 5 * SECTOR)?) {
+        return nintendo::gamecube(image, add);
     }
     // A disc with both can have only a note in ISO 9660 that it needs UDF.
     let mut volumes = [None, None];
@@ -65,10 +66,6 @@ fn le16(data: &[u8], at: usize) -> Result<u16> {
 fn le32(data: &[u8], at: usize) -> Result<u32> {
     let bytes = data.get(at..).and_then(<[u8]>::first_chunk);
     Ok(u32::from_le_bytes(*bytes.context("A record is too short")?))
-}
-
-fn be32(data: &[u8], at: usize) -> Result<u32> {
-    Ok(le32(data, at)?.swap_bytes())
 }
 
 // What follows the last piece without a gap belongs to it.
@@ -436,65 +433,6 @@ fn target_of(mut parts: &[u8]) -> Result<Vec<u8>> {
     Ok(target.into_bytes())
 }
 
-// GameCube
-
-fn gamecube(image: Image, add: Add) -> Result<()> {
-    let header = image.bytes(0, 0x440)?;
-    let (program, table) = (be32(&header, 0x420)?, be32(&header, 0x424)?);
-    let table_size = be32(&header, 0x428)?;
-    let loader = image.bytes(0x2440, 0x20)?;
-    let loader = 0x20 + u64::from(be32(&loader, 0x14)?) + u64::from(be32(&loader, 0x18)?);
-    // Eighteen sections, each with its place and its size.
-    let sections = image.bytes(program.into(), 0x100)?;
-    let mut end = 0x100;
-    for i in 0..18 {
-        let (at, size) = (be32(&sections, 4 * i)?, be32(&sections, 0x90 + 4 * i)?);
-        end = end.max(u64::from(at) + u64::from(size));
-    }
-    let mut file = |name: &str, at: u64, size: u64| {
-        let item = Item {
-            size,
-            ..Item::default()
-        };
-        add(name, item, Content::Pieces(vec![(Some(at), size)]))
-    };
-    // Other programs call them the same.
-    for (name, at, size) in [
-        ("sys/boot.bin", 0, 0x440),
-        ("sys/bi2.bin", 0x440, 0x2000),
-        ("sys/apploader.img", 0x2440, loader),
-        ("sys/main.dol", program.into(), end),
-        ("sys/fst.bin", table.into(), table_size.into()),
-    ] {
-        file(name, at, size)?;
-    }
-    let table = image.bytes(table.into(), table_size.into())?;
-    let count = be32(&table, 8)? as usize;
-    let (entries, names) = (count.checked_mul(12))
-        .and_then(|len| table.split_at_checked(len))
-        .context("The list of files is damaged")?;
-    // The folders around an entry and where each of them ends.
-    let mut folders = vec![("files/".to_owned(), count)];
-    for (i, entry) in entries.as_chunks::<12>().0.iter().enumerate().skip(1) {
-        while folders.pop_if(|(_, end)| *end <= i).is_some() {}
-        let name = names.get((be32(entry, 0)? & 0xff_ffff) as usize..);
-        let name = name.context("The list of files is damaged")?;
-        let name = name.split(|&b| b == 0).next().unwrap_or_default();
-        let name = match std::str::from_utf8(name) {
-            Ok(name) => name.into(),
-            Err(_) => SHIFT_JIS.decode_without_bom_handling(name).0,
-        };
-        let folder = folders.last().context("The list of files is damaged")?;
-        let path = format!("{}{name}", folder.0);
-        let (at, size) = (be32(entry, 4)?, be32(entry, 8)?);
-        match entry[0] {
-            0 => file(&path, at.into(), size.into())?,
-            _ => folders.push((path + "/", size as usize)),
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,42 +491,6 @@ mod tests {
         assert!(plain.contains(&"RUN.SH:#!/bin/sh".into()), "{plain:?}");
         disc.truncate(200 * SECTOR as usize);
         assert!(open(&disc).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn a_gamecube_disc_has_folders_within_folders() -> Result<()> {
-        let mut disc = vec![b'.'; 0x3000];
-        let mut put = |at: usize, data: &[u8]| disc[at..at + data.len()].copy_from_slice(data);
-        let numbers =
-            |numbers: &[u32]| -> Vec<u8> { numbers.iter().flat_map(|n| n.to_be_bytes()).collect() };
-        put(0x1c, &GAMECUBE);
-        put(0x2440, &[b' '; 0x20]);
-        put(0x2440 + 0x14, &numbers(&[0, 0]));
-        put(0x2600, &[0; 0x100]);
-        put(0x2f00, b"onetwothree");
-        let folder = 1 << 24;
-        let list = [
-            numbers(&[folder, 0, 6]),
-            numbers(&[folder, 0, 4]),
-            numbers(&[folder | 2, 1, 4]),
-            numbers(&[4, 0x2f00, 3]),
-            numbers(&[6, 0x2f03, 3]),
-            numbers(&[8, 0x2f06, 5]),
-            b"a\0b\0c\0d\0\x83\x5c\0".to_vec(),
-        ]
-        .concat();
-        put(0x2800, &list);
-        put(0x420, &numbers(&[0x2600, 0x2800, list.len() as u32]));
-        let input = [None, Some(Source::bytes(disc))];
-        let none = Default::default();
-        let dir = Directory::open(input, Default::default(), &none, &|| false)?;
-        let read = |name: &str| dir.member(name, 1, &|| false)?.context("Missing")?.all();
-        assert_eq!(read("files/a/b/c")?, b"one");
-        assert_eq!(read("files/d")?, b"two");
-        assert_eq!(read("files/ソ")?, b"three");
-        assert_eq!(read("sys/main.dol")?, [0; 0x100]);
-        assert_eq!(dir.rows.len(), 8);
         Ok(())
     }
 }

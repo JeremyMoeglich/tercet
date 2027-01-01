@@ -299,6 +299,8 @@ An entry of any size opens as text or Hex, and you can read its start while the 
 
 Disc images open the same way, with the files of ISO 9660, UDF and GameCube discs. If those are less than half of a large image, a line above the list says so. Hex shows everything.
 
+From **GameCube and Wii games**, Tercet also reads Yaz0 compression, RARC archives, BTI and TPL textures and the banner of a disc, and with FFmpeg THP videos and AST, BRSTM and BFSTM sound. Models and the formats of a single game show as Hex.
+
 ### Encrypted files
 
 Open an entry of a ZIP or a **PDF** that is encrypted, and Tercet says with what and asks for the password. After that it is like any other file, also in comparisons and nested archives. Two versions can have different passwords. If you don't know both, open the other one on its own. A PDF that anybody may read opens without asking.
