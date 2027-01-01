@@ -378,7 +378,10 @@ impl Transfer {
         self.spawn(ctx, SAVING, move |cancel| {
             let (source, name) = crate::document::stored(request, side, cancel)?;
             let size = Some(source.size);
-            write_file(&name, size, saves, cancel, |out| source.write(out, cancel))
+            write_file(&name, size, saves, cancel, |out| {
+                source.write(out, cancel)?;
+                Ok(())
+            })
         });
     }
     /// Encode a picture and offer it without a file.

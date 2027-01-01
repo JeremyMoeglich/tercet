@@ -381,17 +381,6 @@ pub fn open(
         request.archives.push(dir.clone());
         return Ok(Document::Archive(dir.listing()));
     }
-    if file_info.member
-        && matches!(
-            format,
-            Format::JsonFormatted | Format::JsonExplorer | Format::Pdf
-        )
-    {
-        ensure!(
-            sources.iter().flatten().all(|s| s.size <= 64 << 20),
-            "Entry exceeds the 64 MiB preview limit. Choose source or Hex."
-        );
-    }
     let guess = entry.is_some() && request.options.format == Format::Auto;
     let json = guess && format == Format::JsonFormatted;
     // Formatting replaces each side in turn, but both or neither should be.
@@ -594,13 +583,8 @@ fn read_sources(
         let mut pair = if let Some(dir) = archives.last() {
             let key = &members[at - 1];
             let read = |side| {
-                dir.member(
-                    &dir.path_on_side(key, side),
-                    side,
-                    crate::pages::EXPANDED_LIMIT,
-                    cancelled,
-                )
-                .context(Side(side))
+                dir.member(&dir.path_on_side(key, side), side, cancelled)
+                    .context(Side(side))
             };
             let pair = [read(0)?, read(1)?];
             ensure!(

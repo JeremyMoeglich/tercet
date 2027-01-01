@@ -10,7 +10,7 @@ use super::{
     survey::{Counts, Survey, heading},
 };
 use crate::{
-    pages::{Input, Source, Spool, Store, tail_column},
+    pages::{Source, Spool, Store, tail_column},
     work::caught,
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -510,15 +510,16 @@ impl Records {
     ) -> Result<Self> {
         let mut here = Place::default();
         let (output, secret) = (source.spool(), source.secret);
-        let (input, store, output): (Box<dyn Read + Send>, _, _) = match source.input {
-            Input::File(file, _) if encoding == UTF_8 => {
+        let mut input = source.input;
+        let (input, store, output): (Box<dyn Read + Send>, _, _) = match input.store()? {
+            Some(store) if encoding == UTF_8 => {
                 if source.prefix.starts_with(b"\xef\xbb\xbf") {
                     here.offset = 3;
                 }
-                let store = file.try_clone()?.into();
-                (Box::new(Input::File(file, here.offset)), store, None)
+                input.seek(here.offset);
+                (Box::new(input), store, None)
             }
-            input => {
+            _ => {
                 let store = output.reader();
                 let decoder = encoding.new_decoder_with_bom_removal();
                 let input = Cursor::new(source.prefix).chain(input);

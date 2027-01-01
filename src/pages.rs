@@ -3,6 +3,7 @@
 pub mod archive;
 mod changes;
 mod compressed;
+mod disc;
 mod hex;
 mod index;
 pub mod secret;
@@ -17,7 +18,7 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use changes::align;
 pub use changes::{ChangedLines, current_changes, edits};
-pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
+pub use compressed::Compression;
 pub use hex::hex_columns;
 use hex::hex_dump;
 use index::{Block, Side};

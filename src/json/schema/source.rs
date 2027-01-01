@@ -134,9 +134,10 @@ impl Location {
                 let dir = archive
                     .and_then(std::sync::Weak::upgrade)
                     .context("Archive closed")?;
-                dir.member(path, side, LIMIT, &cancel)?
-                    .context("Schema file not found inside this archive")?
-                    .all()?
+                let member = dir.member(path, side, &cancel)?;
+                let mut member = member.context("Schema file not found inside this archive")?;
+                ensure!(member.size <= LIMIT, "Schema exceeds 4 MiB");
+                member.all()?
             }
             Self::Local(path) => {
                 let s = files.comparison();

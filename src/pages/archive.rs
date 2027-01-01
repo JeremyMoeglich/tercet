@@ -1,10 +1,11 @@
 //! Archives are file views. A member name is only ever an index key.
 //! Never join it onto the worktree, extract it, or follow a member link.
 use super::{
-    Input, SMALL_FILE, Source, Spool,
-    compressed::{LIMIT, Limited},
+    Input, SMALL_FILE, Source, Spool, Store,
+    compressed::Decoder,
+    disc,
     secret::{Attempt, Closed, Locked, Passwords, spellings},
-    source::{spool, transfer},
+    source::transfer,
 };
 use crate::{document::Side, format::FileInfo, keys::ListKeys, work::Work};
 use anyhow::{Context, Result, bail, ensure};
@@ -12,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
-    io::{BufReader, Cursor, Read, Seek, SeekFrom},
-    sync::{Arc, Mutex, PoisonError},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    sync::{Arc, Condvar, Mutex, Weak, mpsc},
+    time::Duration,
 };
 
 const MAX_FILES: usize = 1_000_000;
@@ -23,6 +25,7 @@ pub const MAX_DEPTH: usize = 6;
 pub enum Kind {
     Zip,
     Tar,
+    Disc,
 }
 
 impl Kind {
@@ -35,6 +38,9 @@ impl Kind {
                 | [b'P', b'K', 7, 8, ..]
         ) {
             return Some(Self::Zip);
+        }
+        if disc::detect(bytes) {
+            return Some(Self::Disc);
         }
         // Include old tar headers without the optional ustar marker. The
         // eight checksum bytes count as spaces in the header checksum.
@@ -55,13 +61,17 @@ impl Kind {
         match self {
             Self::Zip => "ZIP",
             Self::Tar => "tar",
+            Self::Disc => "Disc image",
         }
     }
 }
 
 impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "Cannot read {} archive", self.label())
+        match self {
+            Self::Disc => f.write_str("Cannot read disc image"),
+            _ => write!(f, "Cannot read {} archive", self.label()),
+        }
     }
 }
 
@@ -106,7 +116,7 @@ pub struct Item {
     pub link: bool,
     pub executable: bool,
     // Newer encryption hides it, since it helps to guess what is inside.
-    checksum: Option<u32>,
+    pub(super) checksum: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -142,8 +152,10 @@ pub struct Directory {
     pub duplicates: bool,
     /// How many can't be compared without a password.
     pub unknown: usize,
+    /// How much of a large disc image its files are, if less than half.
+    pub covered: Option<(u64, u64)>,
     roots: Option<[String; 2]>,
-    readers: [Option<Mutex<Reader>>; 2],
+    readers: [Option<Reader>; 2],
     // Whether the archive itself was encrypted.
     secret: [bool; 2],
     passwords: Passwords,
@@ -282,7 +294,6 @@ impl Directory {
         &self,
         name: &str,
         side: usize,
-        limit: u64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<Source>> {
         if self
@@ -298,44 +309,39 @@ impl Directory {
         let Some(info) = row.items[side] else {
             return Ok(None);
         };
-        ensure!(info.size <= limit, "Entry exceeds the preview limit");
-        // Every member is found anew, also after one that made a decoder panic.
-        let reader = self.readers[side].as_ref().unwrap();
-        let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
-        let pos = row.positions[side];
-        let secret = self.secret[side];
-        let source = match &mut *reader {
+        let (pos, size) = (row.positions[side], info.size);
+        let mut source = match self.readers[side].as_ref().unwrap() {
             Reader::Zip(zip) if let Some(cipher) = info.locked => {
-                self.unlock(zip, pos as usize, &row.name, cipher, cancel)?
+                self.unlock(&mut zip.clone(), pos as usize, &row.name, cipher, cancel)?
             }
             Reader::Zip(zip) => {
-                let entry = zip.by_index(pos as usize)?;
-                collect(entry.take(info.size + 1), secret, cancel)?
+                let mut zip = zip.clone();
+                unpack(size, cancel, move |out, cancel| {
+                    exactly(zip.by_index(pos as usize)?, size, out, cancel)
+                })?
             }
-            Reader::Tar(input) if info.link || pos == u64::MAX => {
-                // Only links and sparse files need a second header walk.
-                input.rewind()?;
-                let mut tar = tar::Archive::new(input);
-                let mut found = None;
-                for entry in tar.entries_with_seek()? {
-                    ensure!(!cancel(), "Cancelled");
-                    let file = entry?;
-                    if crate::files::git_paths(&file.path_bytes())? == name {
-                        found = Some(if info.link {
-                            Source::bytes(file.link_name_bytes().unwrap_or_default().into_owned())
-                        } else {
-                            collect(file, secret, cancel)?
-                        });
-                    }
-                }
-                found.context("Archive changed")?
+            // Only links and sparse files need a second header walk.
+            Reader::Tar(input) if info.link => {
+                let (mut input, mut target) = (input.clone(), None);
+                input.find(name, cancel, |file| {
+                    target = file.link_name_bytes().map(Cow::into_owned);
+                    Ok(())
+                })?;
+                Source::bytes(target.unwrap_or_default())
             }
-            Reader::Tar(input) => {
-                input.seek(SeekFrom::Start(pos))?;
-                collect(input.take(info.size), secret, cancel)?
+            Reader::Tar(input) if pos == u64::MAX => {
+                let (mut input, name) = (input.clone(), name.to_owned());
+                unpack(size, cancel, move |out, cancel| {
+                    input.find(&name, cancel, |file| exactly(file, size, out, cancel))
+                })?
             }
+            Reader::Tar(input) => Source::part(input.store.after(pos), size)?,
+            Reader::Disc(input, files) => match &files[pos as usize] {
+                disc::Content::Link(target) => Source::bytes(target.clone()),
+                disc::Content::Pieces(pieces) => input.pieces(pieces, size, cancel)?,
+            },
         };
-        ensure!(source.size == info.size, "Truncated archive entry");
+        source.secret |= self.secret[side];
         Ok(Some(source))
     }
 
@@ -370,9 +376,13 @@ impl Directory {
                     Err(ZipError::InvalidPassword) => continue,
                     entry => entry?,
                 };
-                let size = entry.size();
-                match collect(entry.take(size + 1), true, cancel) {
-                    Ok(source) => return Ok(Attempt::Opened(source)),
+                let (size, mut out) = (entry.size(), Spool::secret());
+                match exactly(entry, size, &mut out, cancel) {
+                    Ok(()) => {
+                        let mut source = Source::part(out.reader(), size)?;
+                        source.secret = true;
+                        return Ok(Attempt::Opened(source));
+                    }
                     // One in 256 wrong passwords gets this far.
                     Err(e) if cipher == Cipher::ZipCrypto && !cancel() => {
                         result = Attempt::Doubtful(e);
@@ -395,11 +405,11 @@ impl Directory {
                 if row.items[side].is_some_and(|item| item.checksum.is_none()) {
                     ensure!(!cancel(), "Cancelled");
                     let name = self.path_on_side(&row.name, side);
-                    let Ok(Some(source)) = self.member(&name, side, LIMIT, cancel) else {
+                    let Ok(Some(source)) = self.member(&name, side, cancel) else {
                         // Without one of them, the other is of no use.
                         break;
                     };
-                    let sum = crc32fast::hash(&source.prefix);
+                    let sum = checksum(source, cancel)?;
                     if let Some(item) = &mut self.rows[i].items[side] {
                         item.checksum = Some(sum);
                     }
@@ -451,7 +461,7 @@ impl Directory {
                 .context(Side(side))
                 .context(kind)?;
             duplicates |= matches!(&reader, Reader::Zip(zip) if zip.has_duplicate_names());
-            readers[side] = Some(Mutex::new(reader));
+            readers[side] = Some(reader);
         }
         let roots = align_releases(&mut files, compare);
         let rows: Vec<_> = files
@@ -462,6 +472,17 @@ impl Directory {
                 positions,
             })
             .collect();
+        // Games and films can have most of theirs where no list leads to.
+        let side = usize::from(readers[1].is_some());
+        let covered = match &readers[side] {
+            Some(Reader::Disc(input, _)) => {
+                let files = rows.iter().filter_map(|row: &Row| row.items[side]);
+                let files = files.map(|item| item.size).sum::<u64>();
+                let most = files >= input.size / 2 || input.size < 16 << 20;
+                (!most).then_some((files, input.size))
+            }
+            _ => None,
+        };
         let mut dir = Self {
             info,
             kind,
@@ -469,6 +490,7 @@ impl Directory {
             rows,
             changes: None,
             duplicates,
+            covered,
             roots,
             readers,
             secret,
@@ -487,24 +509,107 @@ impl Directory {
     }
 }
 
-// Members borrow their container, so detach the bytes before releasing
-// the reader. A large member goes straight into an anonymous file, unless it
-// was encrypted.
-fn collect(reader: impl Read, secret: bool, cancel: &dyn Fn() -> bool) -> Result<Source> {
-    let mut reader = Limited::new(reader);
-    let mut prefix = vec![];
-    super::compressed::sample(&mut reader, &mut prefix, cancel)?;
-    if secret {
-        transfer(&mut reader, &mut prefix, cancel)?;
+// Entries borrow their archive. A large one is unpacked on a thread of its own,
+// so that the start of it can be shown before the rest is there.
+fn unpack(
+    size: u64,
+    cancel: &dyn Fn() -> bool,
+    work: impl FnOnce(&mut dyn Write, &dyn Fn() -> bool) -> Result<()> + Send + 'static,
+) -> Result<Source> {
+    if size <= SMALL_FILE {
+        let mut data = vec![];
+        work(&mut data, cancel)?;
+        return Ok(Source::bytes(data));
     }
-    if secret || prefix.len() as u64 <= SMALL_FILE {
-        return Ok(Source {
-            secret,
-            ..Source::bytes(prefix)
-        });
+    let (sender, parts) = mpsc::sync_channel(4);
+    std::thread::spawn(move || {
+        let mut out = Sender(sender);
+        if let Err(error) = crate::work::answer(|| work(&mut out, &|| false)) {
+            let _ = out.0.send(Err(error));
+        }
+    });
+    let pipe = Pipe(parts, Cursor::new(vec![]));
+    Source::from_input(Input::Entry(Box::new(Decoder::new(pipe))), size)
+}
+
+// Once nobody reads on, the next part has nowhere to go and ends the thread.
+struct Sender(mpsc::SyncSender<Result<Vec<u8>, String>>);
+
+impl Write for Sender {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let sent = self.0.send(Ok(data.to_vec()));
+        sent.map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(data.len())
     }
-    let mut all = Cursor::new(prefix).chain(reader);
-    Source::file(spool(&mut all, Spool::default(), cancel)?)
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Pipe(mpsc::Receiver<Result<Vec<u8>, String>>, Cursor<Vec<u8>>);
+
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let n = self.1.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            self.1 = match self.0.recv() {
+                Ok(part) => Cursor::new(part.map_err(io::Error::other)?),
+                Err(_) => return Ok(0),
+            };
+        }
+    }
+}
+
+// Reading up to the end also compares the checksum.
+fn exactly(
+    entry: impl Read,
+    size: u64,
+    out: &mut (impl Write + ?Sized),
+    cancel: &dyn Fn() -> bool,
+) -> Result<()> {
+    let read = transfer(Decoder::new(entry).take(size + 1), out, cancel)?;
+    ensure!(read >= size, "It ends after {read} of {size} bytes");
+    ensure!(read == size, "It is longer than {size} bytes");
+    Ok(())
+}
+
+/// A file whose parts are not next to each other.
+struct Pieces(std::vec::IntoIter<Input>);
+
+impl Read for Pieces {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(piece) = self.0.as_mut_slice().first_mut() {
+            let n = piece.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            self.0.next();
+        }
+        Ok(0)
+    }
+}
+
+struct Sum(crc32fast::Hasher);
+
+impl Write for Sum {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.update(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn checksum(source: Source, cancel: &dyn Fn() -> bool) -> Result<u32> {
+    let mut sum = Sum(crc32fast::Hasher::new());
+    source.write(&mut sum, cancel)?;
+    Ok(sum.0.finalize())
 }
 
 // The kind of encryption and whether the checksum counts.
@@ -543,12 +648,174 @@ fn strong_method(zip: &mut zip::ZipArchive<InputFile>, index: usize) -> Option<u
     None
 }
 
-trait ReadSeek: Read + Seek + Send {}
-impl<T: Read + Seek + Send> ReadSeek for T {}
-type InputFile = Box<dyn ReadSeek>;
+/// An archive that is read in place. Each clone is at a place of its own.
+#[derive(Clone)]
+pub struct InputFile {
+    store: Store,
+    size: u64,
+    at: u64,
+    // While it is still unpacked.
+    filling: Option<Arc<Filling>>,
+    // What was read last, and from where. Headers take many small reads.
+    buffer: Vec<u8>,
+    start: u64,
+}
+
+impl InputFile {
+    /// Wait until it is there up to this place.
+    fn reach(&self, end: Option<u64>, cancel: &dyn Fn() -> bool) -> Result<()> {
+        let end = end.filter(|end| *end <= self.size);
+        let end = end.context("the end is missing")?;
+        let Some(filling) = &self.filling else {
+            return Ok(());
+        };
+        let mut filled = filling.filled.lock().unwrap();
+        while filled.size < end {
+            ensure!(!cancel(), "Cancelled");
+            if let Some(error) = &filled.error {
+                bail!("{error}");
+            }
+            // Nothing announces that the answer is no longer wanted.
+            let pause = Duration::from_millis(5);
+            filled = filling.grown.wait_timeout(filled, pause).unwrap().0;
+        }
+        Ok(())
+    }
+
+    pub fn bytes(&self, at: u64, len: u64, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+        self.reach(at.checked_add(len), cancel)?;
+        let mut bytes = vec![0; len as usize];
+        self.store.read(&mut bytes, at)?;
+        Ok(bytes)
+    }
+
+    fn pieces(
+        &self,
+        pieces: &[disc::Piece],
+        size: u64,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Source> {
+        for (at, size) in pieces {
+            if let Some(at) = at {
+                self.reach(at.checked_add(*size), cancel)?;
+            }
+        }
+        if let [(Some(at), _)] = pieces {
+            return Source::part(self.store.after(*at), size);
+        }
+        let pieces = pieces.iter().map(|&(at, size)| match at {
+            Some(at) => Input::Part(self.store.after(at), 0, size),
+            None => Input::Entry(Box::new(io::repeat(0).take(size))),
+        });
+        let pieces = Pieces(pieces.collect::<Vec<_>>().into_iter());
+        Source::from_input(Input::Entry(Box::new(pieces)), size)
+    }
+
+    // The last one of this name in a tar counts.
+    fn find(
+        &mut self,
+        name: &str,
+        cancel: &dyn Fn() -> bool,
+        found: impl FnOnce(&mut tar::Entry<&mut Self>) -> Result<()>,
+    ) -> Result<()> {
+        let mut last = None;
+        for read in [false, true] {
+            self.rewind()?;
+            let mut tar = tar::Archive::new(&mut *self);
+            for (i, entry) in tar.entries_with_seek()?.enumerate() {
+                ensure!(!cancel(), "Cancelled");
+                let mut file = entry?;
+                if read && last == Some(i) {
+                    return found(&mut file);
+                }
+                if !read && crate::files::git_paths(&file.path_bytes())? == name {
+                    last = Some(i);
+                }
+            }
+        }
+        bail!("Archive changed")
+    }
+}
+
+impl Read for InputFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        const AHEAD: usize = 8192;
+        let held = (self.at.checked_sub(self.start))
+            .and_then(|at| self.buffer.get(at as usize..))
+            .unwrap_or_default();
+        let mut n = held.len().min(buf.len());
+        if n > 0 {
+            buf[..n].copy_from_slice(&held[..n]);
+        } else {
+            let left = self.size.saturating_sub(self.at);
+            n = left.min(buf.len() as u64) as usize;
+            if n >= AHEAD {
+                self.store.read(&mut buf[..n], self.at)?;
+            } else if n > 0 {
+                self.buffer.resize(left.min(AHEAD as u64) as usize, 0);
+                self.start = self.at;
+                let read = self.store.read(&mut self.buffer, self.at);
+                read.inspect_err(|_| self.buffer.clear())?;
+                buf[..n].copy_from_slice(&self.buffer[..n]);
+            }
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for InputFile {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(by) => self.size.checked_add_signed(by),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+#[derive(Default)]
+struct Filling {
+    filled: Mutex<Filled>,
+    grown: Condvar,
+}
+
+#[derive(Default)]
+struct Filled {
+    size: u64,
+    error: Option<String>,
+}
+
+// Stops once nobody has the archive open.
+struct Fill(Spool, Weak<Filling>);
+
+impl Fill {
+    fn update(&self, change: impl FnOnce(&mut Filled)) -> io::Result<()> {
+        let filling = self.1.upgrade().ok_or(io::ErrorKind::BrokenPipe)?;
+        change(&mut filling.filled.lock().unwrap());
+        filling.grown.notify_all();
+        Ok(())
+    }
+}
+
+impl Write for Fill {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.write_all(data)?;
+        self.update(|filled| filled.size = self.0.len())?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 enum Reader {
     Zip(zip::ZipArchive<InputFile>),
     Tar(InputFile),
+    Disc(InputFile, Vec<disc::Content>),
 }
 
 /// The list of what a ZIP contains is at its end.
@@ -566,7 +833,7 @@ impl Source {
     pub fn archive_kind(&self) -> Result<Kind> {
         Kind::detect(&self.prefix)
             .or_else(|| self.empty_tar().then_some(Kind::Tar))
-            .context("No ZIP or tar header found")
+            .context("This is no ZIP, tar or disc image")
     }
 
     pub fn empty_tar(&self) -> bool {
@@ -576,14 +843,46 @@ impl Source {
     }
 
     fn seekable(self, cancel: &dyn Fn() -> bool) -> Result<InputFile> {
-        if matches!(self.input, Input::Empty) {
-            Ok(Box::new(Cursor::new(self.prefix)))
-        } else if self.secret {
-            let mut all = vec![];
-            self.write(&mut all, cancel)?;
-            Ok(Box::new(Cursor::new(all)))
-        } else {
-            Ok(Box::new(BufReader::new(self.into_file(cancel)?)))
+        let (store, size) = match self.input.store()? {
+            Some(store) => (store, self.size),
+            None => {
+                let all = self.spooled(cancel)?;
+                (all.reader(), all.len())
+            }
+        };
+        Ok(InputFile {
+            store,
+            size,
+            at: 0,
+            filling: None,
+            buffer: vec![],
+            start: 0,
+        })
+    }
+
+    // The list of a disc is near its start, and files can be read before the
+    // last one is there.
+    fn growing(self) -> InputFile {
+        let (size, out) = (self.size, self.spool());
+        let store = out.reader();
+        let filling = Arc::new(Filling::default());
+        let mut out = Fill(out, Arc::downgrade(&filling));
+        std::thread::spawn(move || {
+            let read = crate::work::answer(|| self.write(&mut out, || false));
+            let error = match read {
+                Ok(read) if read >= size => return,
+                Ok(_) => "the end is missing".into(),
+                Err(error) => error,
+            };
+            let _ = out.update(|filled| filled.error = Some(error));
+        });
+        InputFile {
+            store,
+            size,
+            at: 0,
+            filling: Some(filling),
+            buffer: vec![],
+            start: 0,
         }
     }
 
@@ -600,7 +899,10 @@ impl Source {
             .get(6..8)
             .filter(|_| self.prefix.starts_with(b"PK\x03\x04"));
         let masked = flags.is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) & MASKED != 0);
-        let mut input = self.seekable(cancel)?;
+        let mut input = match self.input {
+            Input::Entry(_) | Input::Git(_) if kind == Kind::Disc => self.growing(),
+            _ => self.seekable(cancel)?,
+        };
         if kind == Kind::Zip {
             if masked {
                 bail!(Closed {
@@ -635,11 +937,33 @@ impl Source {
             }
             return Ok(Reader::Zip(zip));
         }
+        if kind == Kind::Disc {
+            let mut files = vec![];
+            let mut add = |name: &str, mut item: Item, content: disc::Content| {
+                if compare {
+                    item.checksum = Some(match &content {
+                        disc::Content::Link(target) => crc32fast::hash(target),
+                        disc::Content::Pieces(pieces) => {
+                            let source = input.pieces(pieces, item.size, cancel);
+                            let sum = source.and_then(|source| checksum(source, cancel));
+                            sum.with_context(|| format!("Cannot read {name}"))?
+                        }
+                    });
+                }
+                files.push(content);
+                add(name, item, files.len() as u64 - 1)
+            };
+            let image = disc::Image {
+                input: &input,
+                cancel,
+            };
+            disc::list(image, &mut add)?;
+            return Ok(Reader::Disc(input, files));
+        }
 
         let length = input.seek(SeekFrom::End(0))?;
         input.rewind()?;
         let mut tar = tar::Archive::new(&mut input);
-        let mut buffer = vec![0; 65536];
         for entry in tar.entries_with_seek()? {
             ensure!(!cancel(), "Cancelled");
             let mut file = entry?;
@@ -667,23 +991,10 @@ impl Source {
                 item.size = target.len() as u64;
                 item.checksum = Some(crc32fast::hash(&target));
             } else if compare {
-                ensure!(
-                    file.size() <= LIMIT,
-                    "Tar entry exceeds the 1 GiB comparison limit"
-                );
-                let mut sum = crc32fast::Hasher::new();
-                let mut n = 0;
-                loop {
-                    ensure!(!cancel(), "Cancelled");
-                    let size = file.read(&mut buffer)?;
-                    if size == 0 {
-                        break;
-                    }
-                    n += size as u64;
-                    sum.update(&buffer[..size]);
-                }
+                let mut sum = Sum(crc32fast::Hasher::new());
+                let n = transfer(&mut file, &mut sum, cancel)?;
                 ensure!(n == item.size, "Truncated tar entry");
-                item.checksum = Some(sum.finalize());
+                item.checksum = Some(sum.0.finalize());
             }
             let pos = if ty.is_gnu_sparse() {
                 u64::MAX
@@ -731,13 +1042,47 @@ fn compare_members_by_name_on_both_sides_without_extracting() -> Result<()> {
     assert_eq!(dir.rows.iter().map(Row::change).collect::<String>(), "MAD=");
     for (side, want) in [b"old", b"new"].iter().enumerate() {
         assert_eq!(
-            dir.member("../odd.txt", side, LIMIT, &|| false)?
-                .unwrap()
-                .all()?,
+            dir.member("../odd.txt", side, &|| false)?.unwrap().all()?,
             **want
         );
     }
-    assert!(dir.member("before.txt", 1, LIMIT, &|| false)?.is_none());
+    assert!(dir.member("before.txt", 1, &|| false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_large_entry_is_shown_while_it_is_unpacked() -> Result<()> {
+    use super::{Book, HEX_BYTES};
+    let data: Vec<u8> = (0..SMALL_FILE as u32).flat_map(u32::to_le_bytes).collect();
+    let options = zip::write::SimpleFileOptions::default();
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    zip.start_file("large", options)?;
+    zip.write_all(&data)?;
+    let mut zip = zip.finish()?.into_inner();
+    let book = |zip: &[u8]| -> Result<_> {
+        let sources = [None, Some(Source::bytes(zip.to_vec()))];
+        let info = FileInfo::default();
+        let dir = Directory::open(sources, info, &Passwords::default(), &|| false)?;
+        let source = dir.member("large", 1, &|| false)?.unwrap();
+        assert!(matches!(source.input, Input::Entry(_)));
+        assert_eq!(source.size, data.len() as u64);
+        let (mode, comparison) = (crate::document::Mode::Current, Default::default());
+        Book::new([None, Some(source)], mode, comparison, true, 0, info)
+    };
+    let whole = book(&zip)?;
+    let last = whole.available_page(usize::MAX, || false)?;
+    assert_eq!(last, data.len() / HEX_BYTES - 1);
+    let mut bytes = vec![];
+    whole.append_bytes(1, last, &mut bytes)?;
+    assert_eq!(bytes, data[last * HEX_BYTES..]);
+    assert_eq!(whole.error(), None);
+    // What is before the damage can still be read.
+    let middle = zip.len() / 2;
+    zip[middle..middle + 64].fill(0xff);
+    let damaged = book(&zip)?;
+    damaged.page(0, || false)?;
+    damaged.available_page(usize::MAX, || false)?;
+    assert!(damaged.error().is_some());
     Ok(())
 }
 
@@ -780,7 +1125,7 @@ mod encrypted {
     }
 
     fn read(dir: &Directory, name: &str, side: usize) -> Result<Source> {
-        Ok(dir.member(name, side, LIMIT, &|| false)?.unwrap())
+        Ok(dir.member(name, side, &|| false)?.unwrap())
     }
 
     fn locked(dir: &Directory, name: &str, side: usize) -> Locked {
@@ -845,13 +1190,10 @@ mod encrypted {
         let dir = open([None, Some(read(&outer, "inner.zip", 1)?)], &passwords)?;
         for name in ["large", "large.gz"] {
             let source = read(&dir, name, 1)?;
-            assert!(source.secret && matches!(source.input, Input::Empty));
+            assert!(source.secret && !matches!(source.input, Input::File(..)));
             let source = source.decompress(|| false)?;
             assert!(source.secret, "{name}");
         }
-        // While an ordinary one this large does.
-        let dir = open([None, Some(Source::bytes(inner))], &passwords)?;
-        assert!(matches!(read(&dir, "large", 1)?.input, Input::File(..)));
         Ok(())
     }
 

@@ -288,6 +288,12 @@ impl Place {
             };
             note(ui, &text);
         }
+        if let Some((files, all)) = dir.covered {
+            let (files, all) = (size_label(files), size_label(all));
+            let text =
+                format!("These files are only {files} of {all} · Hex shows all of the image");
+            note(ui, &text);
+        }
         if dir.duplicates {
             note(ui, "Duplicate paths · Showing the last entry for each path");
         }

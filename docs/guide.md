@@ -295,6 +295,10 @@ Gzip, Zstandard, xz and bzip2 files open read-only as their contents. **Compress
 
 ZIP and tar open as a list, as do JAR, DOCX and other formats based on them. Press Enter to go inside, also in nested archives. Repacking an archive or changing its timestamps doesn't count as a change. If only the version in a package's top folder is new, the files in it are still compared. Ctrl+Enter inside an entry returns to the list, and marking the list covers the whole archive.
 
+An entry of any size opens as text or Hex, and you can read its start while the rest is still unpacked. What doesn't fit in memory needs room on the disk with your cache folder. Tercet stops with a message before less than 1 GiB is left there.
+
+Disc images open the same way, with the files of ISO 9660, UDF and GameCube discs. If those are less than half of a large image, a line above the list says so. Hex shows everything.
+
 ### Encrypted files
 
 Open an entry of a ZIP or a **PDF** that is encrypted, and Tercet says with what and asks for the password. After that it is like any other file, also in comparisons and nested archives. Two versions can have different passwords. If you don't know both, open the other one on its own. A PDF that anybody may read opens without asking.

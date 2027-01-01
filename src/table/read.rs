@@ -1,6 +1,5 @@
 //! Bound memory by the data present, never by the coordinates of the last cell.
 use super::{Kind, Row, SheetData, Value};
-use crate::pages::EXPANDED_LIMIT;
 use anyhow::{Context, Result, ensure};
 use calamine::{Data, DataRef, Reader, SheetType, Xlsx};
 use std::io::{Cursor, Read};
@@ -49,7 +48,7 @@ fn verify(data: &[u8], cancel: &dyn Fn() -> bool, parts: &mut Parts, side: usize
         return Err(NotWorkbook.into());
     }
     ensure!(!zip.has_duplicate_names(), "Duplicate workbook parts");
-    let mut remaining = EXPANDED_LIMIT;
+    let mut remaining = 1 << 30;
     let mut buf = vec![0u8; 65536];
     for i in 0..zip.len() {
         let mut part = zip.by_index(i)?;

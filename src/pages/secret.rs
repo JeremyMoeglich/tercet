@@ -1,7 +1,7 @@
 //! What is encrypted, and the passwords that the reader has entered for it.
 //! Neither a password nor what it opens ever reaches the disk. An error names
 //! the encryption and never the password.
-use super::{FileExt, Input, Source};
+use super::Source;
 use anyhow::{Result, bail};
 use encoding_rs::WINDOWS_1252;
 use std::{
@@ -173,7 +173,7 @@ impl Source {
                 why,
             }))
         };
-        const ARCHIVE: &str = "Tercet can only look into ZIP and tar archives";
+        const ARCHIVE: &str = "Tercet can only look into ZIP and tar archives and disc images";
         if self.prefix.starts_with(b"7z\xbc\xaf\x27\x1c") {
             return closed("7z archive", ARCHIVE);
         }
@@ -196,15 +196,16 @@ impl Source {
         if !self.prefix.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
             return Ok(false);
         }
-        if !matches!(self.input, Input::File(..)) && self.size <= SIZE {
+        let store = self.input.store()?;
+        if store.is_none() && self.size <= SIZE {
             self.buffer_up_to(SIZE)?;
         }
         // A part that is missing only means that this is something else.
         let read = |at: u64, len: usize| {
             let mut buf = vec![0; len];
-            match &self.input {
-                Input::File(file, _) => file.read_exact_at(&mut buf, at).ok()?,
-                _ => buf.copy_from_slice(self.prefix.get(at as usize..)?.get(..len)?),
+            match &store {
+                Some(store) => store.read(&mut buf, at).ok()?,
+                None => buf.copy_from_slice(self.prefix.get(at as usize..)?.get(..len)?),
             }
             Some(buf)
         };

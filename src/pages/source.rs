@@ -1,9 +1,7 @@
 //! Where the bytes of one version come from, up to the point where they can be
 //! read as text.
 use super::{
-    Block, FileExt, SMALL_FILE, Side, Spool,
-    compressed::{Compression, Limited},
-    terminal,
+    Block, FileExt, SMALL_FILE, Side, Spool, compressed::Compression, spool::Store, terminal,
 };
 use crate::{
     document::Text,
@@ -20,9 +18,31 @@ use std::{
 
 pub enum Input {
     File(File, u64),
+    /// A part of a file or of something in memory: from where on and how long.
+    Part(Store, u64, u64),
     Git(git::BlobReader),
+    /// An entry of an archive, while it is unpacked. Its size is known.
+    Entry(Box<dyn Read + Send>),
+    /// Nobody knows how much comes out of it.
     Expanded(Box<dyn Read + Send>),
     Empty,
+}
+impl Input {
+    /// What can be read at any place without a copy.
+    pub fn store(&self) -> Result<Option<Store>> {
+        Ok(match self {
+            Self::File(file, _) => Some(file.try_clone()?.into()),
+            Self::Part(store, ..) => Some(store.clone()),
+            _ => None,
+        })
+    }
+
+    /// Read such a one from here on.
+    pub fn seek(&mut self, to: u64) {
+        if let Self::File(_, offset) | Self::Part(_, offset, _) = self {
+            *offset = to;
+        }
+    }
 }
 impl Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -34,12 +54,28 @@ impl Read for Input {
                 *offset += n as u64;
                 Ok(n)
             }
+            Self::Part(store, offset, size) => {
+                let n = (*size - *offset).min(buf.len() as u64) as usize;
+                store
+                    .read(&mut buf[..n], *offset)
+                    .map_err(|e| match e.kind() {
+                        io::ErrorKind::UnexpectedEof => {
+                            io::Error::new(e.kind(), "the end is missing")
+                        }
+                        _ => e,
+                    })?;
+                *offset += n as u64;
+                Ok(n)
+            }
             Self::Git(reader) => reader.read(buf),
-            Self::Expanded(reader) => reader.read(buf),
+            Self::Entry(reader) | Self::Expanded(reader) => reader.read(buf),
             Self::Empty => Ok(0),
         }
     }
 }
+
+// A disc image only tells in its seventeenth sector what it is.
+const HEAD: u64 = 17 * 2048;
 
 pub fn fits_in_memory(text: &str) -> bool {
     text.lines()
@@ -75,12 +111,18 @@ impl Source {
             file.rewind()?;
             return Ok(file);
         }
-        let (packed, out) = (self.packed, self.spool());
-        let file = spool(&mut Limited::new(self.reader()), out, cancel);
+        Ok(self.spooled(cancel)?.finish()?)
+    }
+
+    /// All of it.
+    pub(super) fn spooled(self, cancel: &dyn Fn() -> bool) -> Result<Spool> {
+        let (packed, mut out) = (self.packed, self.spool());
+        let read = self.write(&mut out, cancel);
         match packed {
-            Some((method, _)) => file.context(method),
-            None => file,
-        }
+            Some((method, _)) => read.context(method)?,
+            None => read?,
+        };
+        Ok(out)
     }
 
     /// Where to put it once it is decoded. What came from memory stays there.
@@ -94,12 +136,9 @@ impl Source {
         }
     }
 
-    fn reader(self) -> impl Read {
-        Cursor::new(self.prefix).chain(self.input)
-    }
-
-    pub fn write(self, out: &mut impl Write, cancel: impl Fn() -> bool) -> Result<()> {
-        transfer(&mut self.reader(), out, &cancel)
+    /// Returns how much it was.
+    pub fn write(self, out: &mut impl Write, cancel: impl Fn() -> bool) -> Result<u64> {
+        transfer(Cursor::new(self.prefix).chain(self.input), out, &cancel)
     }
 
     /// One side of a comparison.
@@ -181,6 +220,10 @@ impl Source {
         let size = file.metadata()?.len();
         Self::from_input(Input::File(file, 0), size)
     }
+    /// A part of something that is already there.
+    pub fn part(store: Store, size: u64) -> Result<Self> {
+        Self::from_input(Input::Part(store, 0, size), size)
+    }
     fn live(path: PathBuf) -> Result<Self> {
         let file = File::open(&path)?;
         let size = file.metadata()?.len();
@@ -198,7 +241,7 @@ impl Source {
     }
     pub(super) fn from_input(mut input: Input, size: u64) -> Result<Self> {
         let mut prefix = vec![];
-        input.by_ref().take(16384).read_to_end(&mut prefix)?;
+        input.by_ref().take(HEAD).read_to_end(&mut prefix)?;
         Ok(Self::new(input, prefix, size))
     }
     pub(super) fn new(input: Input, prefix: Vec<u8>, size: u64) -> Self {
@@ -338,26 +381,20 @@ impl Source {
     }
 }
 
-pub(super) fn spool(
-    reader: &mut impl Read,
-    mut out: Spool,
-    cancel: &dyn Fn() -> bool,
-) -> Result<File> {
-    transfer(reader, &mut out, cancel)?;
-    Ok(out.finish()?)
-}
 pub(super) fn transfer(
-    reader: &mut impl Read,
-    out: &mut impl Write,
+    mut reader: impl Read,
+    out: &mut (impl Write + ?Sized),
     cancel: &dyn Fn() -> bool,
-) -> Result<()> {
+) -> Result<u64> {
     let mut buffer = vec![0; 65536];
+    let mut size = 0;
     loop {
         ensure!(!cancel(), "Cancelled");
         let n = reader.read(&mut buffer)?;
         if n == 0 {
-            return Ok(());
+            return Ok(size);
         }
         out.write_all(&buffer[..n])?;
+        size += n as u64;
     }
 }

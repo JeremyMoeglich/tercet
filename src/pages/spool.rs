@@ -2,13 +2,20 @@
 //! unless it is too large for that. Only then does it go into a file, which has
 //! no name or loses it when closed. What was encrypted never does.
 use super::FileExt;
+use crate::theme::size_label;
 use std::{
     fs::{self, File},
     io::{self, Seek, Write},
+    path::PathBuf,
     sync::{Arc, RwLock},
 };
 
 const MEMORY: u64 = 256 << 20;
+// Files can claim to unpack to any size. Whatever else runs on the computer
+// needs this much of what they would fill.
+const SPARE: u64 = 1 << 30;
+// How much may be written until it is checked again.
+const STEP: u64 = 64 << 20;
 
 #[derive(Debug)]
 enum Content {
@@ -16,19 +23,40 @@ enum Content {
     File(File),
 }
 
-/// A file, or what a spool holds so far.
+/// A file, or what a spool holds so far, from some place on.
 #[derive(Clone, Debug)]
-pub struct Store(Arc<RwLock<Content>>);
+pub struct Store {
+    content: Arc<RwLock<Content>>,
+    start: u64,
+}
 
 impl From<File> for Store {
     fn from(file: File) -> Self {
-        Self(Arc::new(RwLock::new(Content::File(file))))
+        Content::File(file).into()
+    }
+}
+
+impl From<Content> for Store {
+    fn from(content: Content) -> Self {
+        Self {
+            content: Arc::new(RwLock::new(content)),
+            start: 0,
+        }
     }
 }
 
 impl Store {
+    /// The same without what is before this.
+    pub fn after(&self, start: u64) -> Self {
+        Self {
+            content: self.content.clone(),
+            start: self.start + start,
+        }
+    }
+
     pub fn read(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
-        match &*self.0.read().unwrap() {
+        let offset = self.start + offset;
+        match &*self.content.read().unwrap() {
             Content::File(file) => file.read_exact_at(buf, offset),
             Content::Memory(held) => {
                 let rest = held.get(offset as usize..).unwrap_or_default();
@@ -48,6 +76,8 @@ pub struct Spool {
     memory: u64,
     // Never on disk, not even for a program that needs a file there.
     secret: bool,
+    // The length from which on there may be too little room.
+    check: u64,
 }
 
 impl Default for Spool {
@@ -59,10 +89,11 @@ impl Default for Spool {
 impl Spool {
     pub fn holding(memory: u64) -> Self {
         Self {
-            store: Store(Arc::new(RwLock::new(Content::Memory(vec![])))),
+            store: Content::Memory(vec![]).into(),
             len: 0,
             memory,
             secret: false,
+            check: MEMORY,
         }
     }
 
@@ -74,13 +105,17 @@ impl Spool {
         }
     }
 
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
     pub fn reader(&self) -> Store {
         self.store.clone()
     }
 
     /// For a program or decoder that can only read a file.
     pub fn finish(self) -> io::Result<File> {
-        match &*self.store.0.read().unwrap() {
+        match &*self.store.content.read().unwrap() {
             Content::Memory(held) => unnamed(held, self.secret),
             Content::File(file) => {
                 let mut file = file.try_clone()?;
@@ -94,13 +129,25 @@ impl Spool {
 impl Write for Spool {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let end = self.len + data.len() as u64;
+        if end > self.check {
+            let (free, place) = match end > self.memory {
+                true => (free_disk()?, "on the disk with the cache folder"),
+                false => (free_memory()?, "in memory"),
+            };
+            if free < SPARE {
+                let (read, free) = (size_label(self.len), size_label(free));
+                let error = format!("Stopped after {read}, with only {free} free {place}");
+                return Err(io::Error::other(error));
+            }
+            self.check = end + STEP;
+        }
         if end <= self.memory {
-            if let Content::Memory(held) = &mut *self.store.0.write().unwrap() {
+            if let Content::Memory(held) = &mut *self.store.content.write().unwrap() {
                 held.extend_from_slice(data);
             }
         } else {
             // Readers go on with the memory until all of it is on disk.
-            let moved = match &*self.store.0.read().unwrap() {
+            let moved = match &*self.store.content.read().unwrap() {
                 Content::Memory(held) => {
                     let file = disk()?;
                     file.write_all_at(held, 0)?;
@@ -113,7 +160,7 @@ impl Write for Spool {
                 }
             };
             if let Some(file) = moved {
-                *self.store.0.write().unwrap() = Content::File(file);
+                *self.store.content.write().unwrap() = Content::File(file);
             }
         }
         self.len = end;
@@ -151,9 +198,62 @@ pub fn unnamed(data: &[u8], secret: bool) -> io::Result<File> {
 
 // The usual temporary folder may itself be in memory.
 fn disk() -> io::Result<File> {
+    tempfile::tempfile_in(folder()?)
+}
+
+fn folder() -> io::Result<PathBuf> {
     let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
     fs::create_dir_all(&dir)?;
-    tempfile::tempfile_in(dir)
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn free_disk() -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(folder()?)?;
+    Ok(stat.f_bavail * stat.f_frsize)
+}
+
+#[cfg(windows)]
+fn free_disk() -> io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<_> = folder()?.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    match unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(free),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn free_memory() -> io::Result<u64> {
+    let info = fs::read_to_string("/proc/meminfo")?;
+    let free = info.lines().find_map(|line| {
+        let size = line.strip_prefix("MemAvailable:")?.strip_suffix("kB")?;
+        Some(size.trim().parse::<u64>().ok()? << 10)
+    });
+    free.ok_or_else(|| io::Error::other("/proc/meminfo doesn't tell how much memory is free"))
+}
+
+#[cfg(windows)]
+fn free_memory() -> io::Result<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    match unsafe { GlobalMemoryStatusEx(&mut status) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(status.ullAvailPhys),
+    }
+}
+
+// It moves what doesn't fit to the disk with the system, for as long as there
+// is room.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn free_memory() -> io::Result<u64> {
+    let stat = rustix::fs::statvfs("/")?;
+    Ok(stat.f_bavail * stat.f_frsize)
 }
 
 #[test]
@@ -165,11 +265,14 @@ fn readers_keep_their_place_when_content_outgrows_memory() -> io::Result<()> {
     spool.write_all(b"secret")?;
     reader.read(&mut buf, 0)?;
     assert_eq!(&buf, b"secret");
-    assert!(matches!(*reader.0.read().unwrap(), Content::Memory(_)));
+    assert!(matches!(
+        *reader.content.read().unwrap(),
+        Content::Memory(_)
+    ));
     spool.write_all(b" and more")?;
     reader.read(&mut buf, 5)?;
     assert_eq!(&buf, b"t and ");
-    assert!(matches!(*reader.0.read().unwrap(), Content::File(_)));
+    assert!(matches!(*reader.content.read().unwrap(), Content::File(_)));
     assert_eq!(io::read_to_string(spool.finish()?)?, "secret and more");
     Ok(())
 }

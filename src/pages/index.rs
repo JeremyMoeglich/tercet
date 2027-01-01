@@ -5,7 +5,6 @@ use crate::work::caught;
 use anyhow::{Result, bail, ensure};
 use encoding_rs::{Encoding, UTF_8};
 use std::{
-    fs::File,
     io::{self, Cursor, Read, Write},
     sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -107,16 +106,17 @@ pub struct Side {
 
 impl Side {
     pub fn new(mut source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
-        if hex && let Input::File(f, _) = &source.input {
-            let side = Self::over(f.try_clone()?.into(), None);
+        let stored = source.input.store()?;
+        if hex && let Some(store) = stored {
+            let side = Self::over(store, None);
             side.index().end = Some(Ok(()));
             return Ok(Self {
                 direct: Some(source.size),
                 ..side
             });
         }
-        let (store, mut output) = match &source.input {
-            Input::File(f, _) if encoding == UTF_8 => (f.try_clone()?.into(), None),
+        let (store, mut output) = match stored {
+            Some(store) if encoding == UTF_8 => (store, None),
             _ => {
                 let output = source.spool();
                 (output.reader(), Some(output))
@@ -134,13 +134,15 @@ impl Side {
         }
         let index = side.output();
         std::thread::spawn(move || {
-            let result = caught(|| match (source.input, &mut output) {
-                (Input::File(live, _), None) => index_utf8(live, &index, start),
-                (input, Some(output)) => {
-                    let reader = Cursor::new(source.prefix).chain(input);
+            let result = caught(|| match &mut output {
+                None => {
+                    source.input.seek(start.offset);
+                    index_utf8(source.input, &index, start)
+                }
+                Some(output) => {
+                    let reader = Cursor::new(source.prefix).chain(source.input);
                     stream(reader, output, &index, hex, encoding)
                 }
-                (_, None) => unreachable!("only files are read in place"),
             });
             index.end(result.flatten().map_err(|e| format!("{e:#}")));
         });
@@ -274,10 +276,8 @@ impl Side {
     }
 }
 
-// A live UTF-8 worktree file is already seekable. Index offsets on the
-// original descriptor without writing a second copy, even for sparse files.
-fn index_utf8(file: File, output: &Output, mut block: Block) -> Result<()> {
-    let mut reader = Input::File(file, block.offset);
+// UTF-8 that can be read at any place needs no second copy, only the offsets.
+fn index_utf8(mut reader: Input, output: &Output, mut block: Block) -> Result<()> {
     let mut buffer = vec![0; 65536];
     let (mut line, mut column) = block.at;
     let publish = |block: &mut Block, at: (usize, usize)| {

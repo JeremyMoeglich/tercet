@@ -57,50 +57,33 @@ impl Compression {
     }
 }
 
-// Count actual output, regardless of the advertised size or number of
-// concatenated frames. Check for EOF rather than silently truncating.
-pub struct Limited<R> {
+// Every decoder has its own words for what can go wrong.
+pub(super) struct Decoder<R> {
     inner: R,
-    left: u64,
     // Whoever reads on after an error gets it again.
     failed: Option<(io::ErrorKind, String)>,
 }
 
-pub const LIMIT: u64 = 1 << 30;
 // How far back a stream may refer, and so what decoding it holds in memory.
 const WINDOW: u32 = 27;
 
-impl<R: Read> Limited<R> {
+impl<R: Read> Decoder<R> {
     pub fn new(inner: R) -> Self {
-        Self {
-            inner,
-            left: LIMIT,
-            failed: None,
-        }
-    }
-
-    fn next(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.inner.by_ref().take(self.left + 1).read(buf);
-        // Every decoder has its own words for these.
-        let n = read.map_err(|e| match e.kind() {
-            io::ErrorKind::UnexpectedEof => io::Error::new(e.kind(), "the end is missing"),
-            io::ErrorKind::OutOfMemory => io::Error::new(e.kind(), "it needs too much memory"),
-            _ => e,
-        })?;
-        self.left = self
-            .left
-            .checked_sub(n as u64)
-            .ok_or_else(|| io::Error::other("Expanded data exceeds 1 GiB"))?;
-        Ok(n)
+        let failed = None;
+        Self { inner, failed }
     }
 }
 
-impl<R: Read> Read for Limited<R> {
+impl<R: Read> Read for Decoder<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if let Some((kind, text)) = &self.failed {
             return Err(io::Error::new(*kind, text.as_str()));
         }
-        let read = self.next(buf);
+        let read = self.inner.read(buf).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => io::Error::new(e.kind(), "the end is missing"),
+            io::ErrorKind::OutOfMemory => io::Error::new(e.kind(), "it needs too much memory"),
+            _ => e,
+        });
         if let Err(e) = &read
             && e.kind() != io::ErrorKind::Interrupted
         {
@@ -111,11 +94,7 @@ impl<R: Read> Read for Limited<R> {
 }
 
 /// An error leaves what was read before it.
-pub(super) fn sample(
-    reader: &mut impl Read,
-    prefix: &mut Vec<u8>,
-    cancel: &dyn Fn() -> bool,
-) -> Result<()> {
+fn sample(reader: &mut impl Read, prefix: &mut Vec<u8>, cancel: &dyn Fn() -> bool) -> Result<()> {
     while prefix.len() as u64 <= SMALL_FILE {
         ensure!(!cancel(), "Cancelled");
         if reader.by_ref().take(65536).read_to_end(prefix)? < 65536 {
@@ -157,7 +136,7 @@ impl Source {
     // Once over the threshold, the pager continues directly from the stream.
     // It also shows what there is of an incomplete one, however short.
     fn decoded(reader: impl Read + Send + 'static, cancel: impl Fn() -> bool) -> Result<Self> {
-        let mut reader = Limited::new(reader);
+        let mut reader = Decoder::new(reader);
         let mut prefix = vec![];
         match sample(&mut reader, &mut prefix, &cancel) {
             Ok(()) if prefix.len() as u64 <= SMALL_FILE => return Ok(Self::bytes(prefix)),
@@ -197,7 +176,7 @@ impl Source {
 }
 
 #[test]
-fn concatenated_streams_are_read_only_and_limit_is_checked_at_eof() -> Result<()> {
+fn concatenated_streams_are_read_only() -> Result<()> {
     use std::io::Write;
     let gzip = |s: &[u8]| -> Result<Vec<u8>> {
         let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -244,16 +223,6 @@ fn concatenated_streams_are_read_only_and_limit_is_checked_at_eof() -> Result<()
         );
         assert!(!source.writable("abcdef"));
     }
-    let mut over = Limited {
-        left: 2,
-        ..Limited::new(&b"abc"[..])
-    };
-    assert!(over.read_to_end(&mut vec![]).is_err());
-    let mut exact = Limited {
-        left: 3,
-        ..Limited::new(&b"abc"[..])
-    };
-    assert_eq!(exact.read_to_end(&mut vec![])?, 3);
     Ok(())
 }
 

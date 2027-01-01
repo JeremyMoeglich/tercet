@@ -67,7 +67,7 @@ formats! {
     Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
         ["xlsx", "xlsm", "sqlite", "sqlite3", "db"],
         ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database"];
-    Archive: "Archive", "Archive", File, "ZIP, tar", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar"], [];
+    Archive: "Archive", "Archive", File, "ZIP, tar, ISO", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar", "iso", "gcm"], ["disc"];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];
     JsonFormatted: "Formatted JSON", "Formatted", ListTree, "", [],
@@ -223,6 +223,9 @@ impl FileInfo {
             if source.empty_tar()
                 && matches!(extension.as_str(), "tar" | "tgz" | "tzst" | "txz" | "tbz2")
             {
+                Format::Archive
+            } else if archive::Kind::detect(&source.prefix).is_some() {
+                // A disc image tells later than in the sample what it is.
                 Format::Archive
             } else if extension == "tga" && crate::document::media::raster::tga(source.sample()) {
                 Format::Image
