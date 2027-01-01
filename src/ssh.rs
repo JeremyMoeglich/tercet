@@ -16,7 +16,7 @@ pub use questions::*;
 use crate::{
     host,
     location::Location,
-    process,
+    process::{self, Running},
     stdio::{
         messages::{Ask, Call, Hello, PROTOCOL, Reply, Say},
         wire::{Receiver, START, Sender},
@@ -25,9 +25,9 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::{BufRead, BufReader, PipeWriter, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ExitStatus, Stdio},
+    process::Stdio,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -54,7 +54,7 @@ pub struct Connection {
     received: Arc<AtomicU64>,
     files: Arc<files::Cache>,
     // Ends with the connection.
-    process: Mutex<Option<Process>>,
+    process: Mutex<Option<Running>>,
 }
 
 /// How a computer is reached right now. Without one of these, nobody has asked
@@ -188,7 +188,6 @@ fn start(host: &str, terminal: bool, cancel: Cancel) -> Result<Arc<Connection>> 
     }
     // What is sent is already compressed. A computer that went to sleep is
     // noticed after half a minute.
-    let (said, theirs) = Said::listen()?;
     let options = [
         "Compression=no",
         "ClearAllForwardings=yes",
@@ -201,10 +200,8 @@ fn start(host: &str, terminal: bool, cancel: Cancel) -> Result<Arc<Connection>> 
         .args(options.iter().flat_map(|option| ["-o", option]))
         .args([&format!("{}{host}", host::SCHEME), COMMAND])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(theirs);
-    let child = process::spawn(&mut command)?;
-    let mut process = Process { child, said };
+        .stdout(Stdio::piped());
+    let mut process = Running::start(&mut command)?;
     let output = process.child.stdout.take().unwrap();
     let input = process.child.stdin.take().unwrap();
     let (send, greeting) = mpsc::channel();
@@ -257,89 +254,6 @@ fn refused(host: &str, code: Option<i32>, reason: &str) -> String {
     format!("Could not connect to {name} · {reason}")
 }
 
-/// SSH, which ends when this goes away.
-struct Process {
-    child: Child,
-    said: Said,
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Process {
-    /// Waits until it has ended and returns why.
-    fn end(mut self) -> (Option<i32>, String) {
-        let status = self.child.wait();
-        let code = status.as_ref().ok().and_then(ExitStatus::code);
-        let status = status.map_or_else(|e| e.to_string(), |status| status.to_string());
-        let said = self.said.all();
-        let lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
-        let said = lines.collect::<Vec<_>>().join("\n");
-        let said = if said.is_empty() {
-            "SSH gave no reason"
-        } else {
-            &said
-        };
-        (code, format!("{said} ({status})"))
-    }
-
-    fn stop(mut self) -> (Option<i32>, String) {
-        let _ = self.child.kill();
-        self.end()
-    }
-}
-
-/// What SSH and the other end print, for when that is the reason.
-struct Said {
-    text: Arc<Mutex<String>>,
-    // For a last byte of our own.
-    end: PipeWriter,
-    ended: mpsc::Receiver<()>,
-}
-
-// A connection can last for days.
-const SAID: usize = 4096;
-
-impl Said {
-    fn listen() -> Result<(Self, PipeWriter)> {
-        let (mut input, theirs) = std::io::pipe()?;
-        let end = theirs.try_clone()?;
-        let text = Arc::new(Mutex::new(String::new()));
-        let kept = text.clone();
-        let (send, ended) = mpsc::channel();
-        thread::spawn(move || {
-            let mut buffer = [0; 1024];
-            while let Ok(n @ 1..) = input.read(&mut buffer) {
-                let mut kept = kept.lock().unwrap();
-                kept.push_str(&String::from_utf8_lossy(&buffer[..n]));
-                if kept.len() > SAID {
-                    let extra = kept.ceil_char_boundary(kept.len() - SAID);
-                    kept.replace_range(..extra, "…");
-                }
-                if let Some(end) = kept.find('\0') {
-                    kept.truncate(end);
-                    let _ = send.send(());
-                    break;
-                }
-            }
-        });
-        Ok((Self { text, end, ended }, theirs))
-    }
-
-    /// All of it, once SSH is gone. Its own end of the pipe can stay open in
-    /// another process that it has left behind to share the connection.
-    fn all(&mut self) -> String {
-        if self.end.write_all(b"\0").is_ok() {
-            let _ = self.ended.recv();
-        }
-        std::mem::take(&mut self.text.lock().unwrap())
-    }
-}
-
 // None if it ended first.
 fn greet(input: &mut impl BufRead) -> Result<Option<Hello>> {
     // A login shell may greet as well, but not forever.
@@ -374,7 +288,7 @@ impl Connection {
         host: &str,
         input: impl Read + Send + 'static,
         out: Box<dyn Write + Send>,
-        process: Option<Process>,
+        process: Option<Running>,
     ) -> Result<Arc<Self>> {
         let received = Arc::new(AtomicU64::new(0));
         let mut input = Receiver::new(Counted(input, received.clone()))?;
@@ -442,10 +356,10 @@ impl Connection {
         let process = self.process.lock().unwrap().take();
         if let Some(e) = broken {
             why += &format!(" · {e:#}");
-            if let Some(process) = process {
+            if let Some(mut process) = process {
                 why += &format!("\n{}", process.stop().1);
             }
-        } else if let Some(process) = process {
+        } else if let Some(mut process) = process {
             self.out.lock().unwrap().take();
             why += &format!(" · {}", process.end().1);
         }

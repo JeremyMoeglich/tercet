@@ -47,7 +47,9 @@ impl Session {
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let end = Instant::now() + patience("textDocument/references");
         server.settle(end, &cancel)?;
-        ensure!(!server.failed, FAILED);
+        if let Some(reason) = &server.failed {
+            bail!("{reason}");
+        }
         let definitions = self.definitions(root, pos, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let mut direct = server.references(root, pos.line, pos.column, &cancel)?;

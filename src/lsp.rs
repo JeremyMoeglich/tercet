@@ -10,7 +10,7 @@ use crate::{
     git::Snapshot,
     host,
     language::Language,
-    process::{launcher, on_path},
+    process::{Running, launcher, on_path},
     scratch::Scratch,
     search::Hit,
     watch::Changes,
@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Stdio},
+    process::{ChildStdin, Stdio},
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -280,8 +280,8 @@ fn read_message(r: &mut impl BufRead) -> Result<Value> {
 
 enum Incoming {
     Response(Value),
-    // Whether the project is loaded, or failed to.
-    Settled { ready: bool, failed: bool },
+    // Whether the project is loaded, or why it failed to.
+    Settled { ready: bool, failed: Option<String> },
 }
 
 fn listen(
@@ -302,16 +302,21 @@ fn listen(
                 if !matches!(server, RA | NIX) && idle != progress.tasks.is_empty() {
                     tx.send(Incoming::Settled {
                         ready: !idle,
-                        failed: false,
+                        failed: None,
                     })?;
                 }
             }
             Some("experimental/serverStatus") => {
                 progress.starting = v["params"]["quiescent"] == false;
                 progress.publish();
+                let status = &v["params"];
+                let reason = || match status["message"].as_str() {
+                    Some(message) => format!("{FAILED} · {message}"),
+                    None => FAILED.into(),
+                };
                 tx.send(Incoming::Settled {
                     ready: !progress.starting,
-                    failed: v["params"]["health"] == "error",
+                    failed: (status["health"] == "error").then(reason),
                 })?;
             }
             Some(method) if !v["id"].is_null() => {
@@ -354,7 +359,7 @@ fn stamp(meta: &std::fs::Metadata) -> Stamp {
 
 struct Server {
     name: &'static str,
-    child: Child,
+    process: Running,
     stdin: Arc<Writer>,
     rx: mpsc::Receiver<Incoming>,
     id: u32,
@@ -363,7 +368,7 @@ struct Server {
     // A server answers early, before it has resolved everything.
     settled: bool,
     // It couldn't load the project, so it finds nothing outside this file.
-    failed: bool,
+    failed: Option<String>,
     incremental: bool,
     // The bit that marks a mutable method in semantic tokens.
     mutable: Option<usize>,
@@ -371,13 +376,6 @@ struct Server {
     used: Instant,
     // Whatever it leaves in its temporary folder goes when it does.
     _temp: Scratch,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 impl Server {
@@ -410,12 +408,11 @@ impl Server {
                 cmd.arg("--stdio");
             }
         }
-        let mut child = cmd
-            .current_dir(root)
+        cmd.current_dir(root)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stdout(Stdio::piped());
+        let mut process = Running::start(&mut cmd)?;
+        let child = &mut process.child;
         let stdin = Writer::new(child.stdin.take().unwrap());
         // A launcher can leave its server behind. That one ends with its input,
         // which must not stay open for as long as someone reads the output.
@@ -439,13 +436,13 @@ impl Server {
         });
         let mut s = Server {
             name,
-            child,
+            process,
             stdin,
             rx,
             id: 0,
             starting: Some(Instant::now()),
             settled: name != RA,
-            failed: false,
+            failed: None,
             incremental: false,
             mutable: None,
             file: None,
@@ -487,8 +484,18 @@ impl Server {
 
     fn alive(&mut self) -> bool {
         !self.stdin.failed.load(Ordering::Relaxed)
-            && matches!(self.child.try_wait(), Ok(None))
+            && matches!(self.process.child.try_wait(), Ok(None))
             && self.starting.is_none_or(|t| t.elapsed() < STARTUP)
+    }
+
+    fn stopped(&mut self) -> String {
+        let late = (self.starting).is_some_and(|start| start.elapsed() >= STARTUP);
+        let what = if late {
+            "did not start in time"
+        } else {
+            "stopped"
+        };
+        format!("{} {what} · {}", self.name, self.process.stop().1)
     }
 
     // The start belongs to the project. A question that gives up waiting
@@ -546,7 +553,7 @@ impl Server {
                     return Ok(Value::Null);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(_) => bail!("Language server stopped"),
+                Err(_) => bail!("{}", self.stopped()),
             }
         }
     }
@@ -785,7 +792,7 @@ enum Question {
 pub struct Session {
     root: PathBuf,
     servers: Vec<Server>,
-    failed_start: Option<(&'static str, Instant)>,
+    failed_start: Option<(&'static str, Instant, String)>,
     checked: Option<Checked>,
     report: Report,
 }
@@ -968,24 +975,24 @@ impl Session {
         self.servers.retain_mut(|s| {
             let alive = s.alive();
             if !alive && s.starting.is_some() {
-                *failed_start = Some((s.name, Instant::now()));
+                *failed_start = Some((s.name, Instant::now(), s.stopped()));
             }
             alive && (matches!(s.name, RA | TS) || s.name == name)
         });
         if !self.servers.iter().any(|s| s.name == name) {
             // Prepare, hover and F12 often arrive together. Do not spend
             // another startup timeout on the same failed executable.
-            if let Some((failed, when)) = self.failed_start
-                && name == failed
+            if let Some((failed, when, reason)) = &self.failed_start
+                && name == *failed
                 && when.elapsed() < Duration::from_secs(10)
             {
-                bail!("Language server failed to start");
+                bail!("{reason}");
             }
             let started = executable(name)
-                .context("No installed server")
+                .with_context(|| format!("{name} is not installed or not on PATH"))
                 .and_then(|program| Server::start(root, name, &program, self.report.clone()));
-            if started.is_err() {
-                self.failed_start = Some((name, Instant::now()));
+            if let Err(e) = &started {
+                self.failed_start = Some((name, Instant::now(), format!("{e:#}")));
             }
             self.servers.push(started?);
         }
@@ -1087,6 +1094,20 @@ mod tests {
         s.open(&program, "go", false)?;
         let found = s.query("textDocument/definition", 0, 0, &|| false)?;
         assert_eq!(found, json!(["found"]));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_ends_says_why() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("broken");
+        std::fs::write(&program, "#!/bin/sh\necho no toolchain >&2\nexit 3\n")?;
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700))?;
+        let mut server = Server::start(dir.path(), "gopls", &program, Arc::new(|_, _| {}))?;
+        let error = server.ready(&|| false).unwrap_err().to_string();
+        assert_eq!(error, "gopls stopped · no toolchain (exit status: 3)");
         Ok(())
     }
 

@@ -530,26 +530,3 @@ fn a_refusal_names_the_reason() {
         "Could not connect to pc · Warning: x\nme@pc: Permission denied. (exit status: 255)"
     );
 }
-
-#[cfg(unix)]
-#[test]
-fn a_process_that_ends_has_said_everything() -> Result<()> {
-    // Something that it leaves behind can go on holding its output.
-    let script =
-        "(while sleep .01; do echo more >&2; done) >/dev/null & echo one >&2; echo two >&2; exit 3";
-    for _ in 0..3 {
-        let (said, theirs) = Said::listen()?;
-        let mut command = process::command("sh");
-        command.args(["-c", script]).stderr(theirs);
-        let child = process::spawn(&mut command)?;
-        drop(command);
-        let (code, reason) = Process { child, said }.end();
-        assert_eq!(code, Some(3));
-        assert!(
-            reason.starts_with("one\n") && reason.contains("two"),
-            "{reason}"
-        );
-        assert!(reason.ends_with(" (exit status: 3)"), "{reason}");
-    }
-    Ok(())
-}

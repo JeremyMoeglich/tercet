@@ -124,7 +124,9 @@ impl Session {
         }
         // An empty answer is authoritative once the project has loaded. Only a
         // failure should fall back to looking for a similar name in its text.
-        ensure!(!found.is_empty() || !server.failed, FAILED);
+        if let Some(reason) = server.failed.as_ref().filter(|_| found.is_empty()) {
+            bail!("{reason}");
+        }
         Ok(found)
     }
 }

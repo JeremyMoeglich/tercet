@@ -1,10 +1,10 @@
 //! Process handling shared by Git, hosted requests and media previews.
 use anyhow::{Context, Result, anyhow, ensure};
 use std::{
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, PipeWriter, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -111,6 +111,102 @@ pub fn spawn(command: &mut Command) -> Result<Child> {
             _ => format!("Could not start {program} · {e}"),
         }))
     })
+}
+
+/// A program that runs along and ends when this goes away. What it prints for
+/// people is kept for when it ends too early.
+pub struct Running {
+    pub child: Child,
+    said: Said,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Running {
+    pub fn start(command: &mut Command) -> Result<Self> {
+        let (said, theirs) = Said::listen()?;
+        let child = spawn(command.stderr(theirs));
+        // Keep no end of the pipe with the command.
+        command.stderr(Stdio::null());
+        Ok(Self {
+            child: child?,
+            said,
+        })
+    }
+
+    /// Waits until it has ended and returns why.
+    pub fn end(&mut self) -> (Option<i32>, String) {
+        let status = self.child.wait();
+        let code = status.as_ref().ok().and_then(ExitStatus::code);
+        let status = status.map_or_else(|e| e.to_string(), |status| status.to_string());
+        let said = self.said.all();
+        let lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
+        let said = lines.collect::<Vec<_>>().join("\n");
+        let said = if said.is_empty() {
+            "It gave no reason"
+        } else {
+            &said
+        };
+        (code, format!("{said} ({status})"))
+    }
+
+    /// The same for one that may still run.
+    pub fn stop(&mut self) -> (Option<i32>, String) {
+        let _ = self.child.kill();
+        self.end()
+    }
+}
+
+/// The last of what a program prints, for when that is the reason.
+struct Said {
+    text: Arc<Mutex<String>>,
+    // For a last byte of our own.
+    end: PipeWriter,
+    ended: mpsc::Receiver<()>,
+}
+
+// It can run for days.
+const SAID: usize = 4096;
+
+impl Said {
+    fn listen() -> Result<(Self, PipeWriter)> {
+        let (mut input, theirs) = std::io::pipe()?;
+        let end = theirs.try_clone()?;
+        let text = Arc::new(Mutex::new(String::new()));
+        let kept = text.clone();
+        let (send, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while let Ok(n @ 1..) = input.read(&mut buffer) {
+                let mut kept = kept.lock().unwrap();
+                kept.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                if kept.len() > SAID {
+                    let extra = kept.ceil_char_boundary(kept.len() - SAID);
+                    kept.replace_range(..extra, "…");
+                }
+                if let Some(end) = kept.find('\0') {
+                    kept.truncate(end);
+                    let _ = send.send(());
+                    break;
+                }
+            }
+        });
+        Ok((Self { text, end, ended }, theirs))
+    }
+
+    /// All of it, once the program is gone. Its own end of the pipe can stay open in
+    /// another process that it has left behind.
+    fn all(&mut self) -> String {
+        if self.end.write_all(b"\0").is_ok() {
+            let _ = self.ended.recv();
+        }
+        std::mem::take(&mut self.text.lock().unwrap())
+    }
 }
 
 #[test]
@@ -256,4 +352,22 @@ fn a_command_without_an_answer_says_how_long_it_had() {
     let error = run(false).err().unwrap().to_string();
     assert_eq!(error, "No answer within 0 seconds");
     assert_eq!(run(true).err().unwrap().to_string(), "Cancelled");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_ends_has_said_everything() -> Result<()> {
+    // Something that it leaves behind can go on holding its output.
+    let script =
+        "(while sleep .01; do echo more >&2; done) >/dev/null & echo one >&2; echo two >&2; exit 3";
+    for _ in 0..3 {
+        let (code, reason) = Running::start(command("sh").args(["-c", script]))?.end();
+        assert_eq!(code, Some(3));
+        assert!(
+            reason.starts_with("one\n") && reason.contains("two"),
+            "{reason}"
+        );
+        assert!(reason.ends_with(" (exit status: 3)"), "{reason}");
+    }
+    Ok(())
 }
