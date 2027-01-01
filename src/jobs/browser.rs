@@ -93,19 +93,15 @@ impl There {
             let (query, folds) = (&f.filter.query, &f.expansion);
             ssh::tree(&f.files, query, folds, &|| id.stale())
         });
-        let (tree, watch, error) = match found.flatten() {
-            Ok((found, watch)) => (f.filter.arrange(found), watch, None),
-            Err(e) => {
-                let mut tree = Tree::default();
-                tree.warning = Some(format!("{e:#}"));
-                let error = tree.warning.clone();
-                (tree, None, error)
-            }
+        let (found, watch) = match found.flatten() {
+            Ok(found) => found,
+            Err(e) => return emit(Some(&id), Event::Unlisted(format!("{e:#}"))),
         };
+        let tree = f.filter.arrange(found);
         let rows = tree.rows(&f.expansion, f.filter.all);
         let names = rows.iter().map(|row| row.path.clone()).collect();
         emit(Some(&id), Event::Filtered(tree, rows));
-        emit(Some(&id), Event::DiskWatch(error));
+        emit(Some(&id), Event::DiskWatch(None));
         self.list = watch.map(|watch| (id, watch, names));
     }
 

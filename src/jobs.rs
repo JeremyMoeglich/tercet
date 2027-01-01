@@ -94,6 +94,8 @@ pub enum Event {
     Disk(Changes),
     DiskWatch(Option<String>),
     Filtered(Tree, Vec<crate::tree::Row>),
+    /// The files could not be listed. What was listed before still holds.
+    Unlisted(String),
     Ignored(Vec<(usize, Arc<str>)>),
     Marks(marks::Check),
     /// The review marks as another computer has them: those that hold, and

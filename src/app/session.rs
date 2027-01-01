@@ -418,7 +418,9 @@ impl Session {
 
     fn suspend(&mut self) {
         self.marks.release();
-        self.list.suspend(self.disk_list());
+        // Those on another computer may be out of reach by then.
+        let disk = self.disk_list() && self.location.host().is_none();
+        self.list.suspend(disk);
         self.archives.clear();
         self.table = None;
         self.view.find.close();

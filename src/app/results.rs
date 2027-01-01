@@ -785,7 +785,7 @@ impl App {
             if search.origin == Origin::References {
                 search.origin = origin;
             }
-            search.stale = partial;
+            search.stale = partial || hits.is_err();
         }
         if self.dialog.is_some() {
             // Definitions stay until the next ones as well, but Enter waits
@@ -805,7 +805,10 @@ impl App {
                     self.list_mut().new_query = waiting;
                 }
                 Err(e) => {
-                    self.answer(vec![]);
+                    // What the same query found before still says something.
+                    if self.list().new_query {
+                        self.answer(vec![]);
+                    }
                     self.picker.error = e;
                 }
             }

@@ -114,6 +114,7 @@ impl App {
                 }
                 self.files_listed(ctx, tree, rows);
             }
+            Event::Unlisted(reason) => self.not_listed(reason),
             Event::Snapshot {
                 snapshot: s,
                 changes,

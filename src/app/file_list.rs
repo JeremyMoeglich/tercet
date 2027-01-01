@@ -72,6 +72,8 @@ pub(super) struct FileList {
     pub cursor: Cursor,
     // Scroll to the open file once it is listed.
     reveal: bool,
+    // It changed from one list to the other, whose rows are on their way.
+    turned: bool,
     scroll_to: Option<usize>,
     reset_scroll: bool,
     // The first row in view, and how far a new listing moved it.
@@ -93,6 +95,7 @@ impl FileList {
             expansions: Default::default(),
             cursor: Default::default(),
             reveal: false,
+            turned: false,
             scroll_to: None,
             reset_scroll: true,
             top_row: 0,
@@ -191,6 +194,7 @@ impl FileList {
             return false;
         }
         self.rows.clear();
+        self.turned = true;
         let old = std::mem::take(&mut self.tree);
         let complete = s.is_some_and(|s| s.changes.len() == old.files.len());
         if !all && complete && !self.filtering && !self.filter.active() {
@@ -204,6 +208,7 @@ impl FileList {
         self.tree = tree;
         self.replace_rows(rows);
         self.filtering = false;
+        self.turned = false;
     }
 
     /// Git says so once the rows are there.
@@ -368,6 +373,21 @@ impl App {
         self.begin();
         let list = &mut self.session.list;
         list.scroll_to = list.cursor.row.or(list.scroll_to);
+    }
+
+    /// The rows stay as they are. Without any for all files yet, the changed
+    /// ones are still here.
+    pub(super) fn not_listed(&mut self, reason: String) {
+        let lost = self.session.offline().is_some();
+        let list = &mut self.session.list;
+        list.filtering = false;
+        if list.turned && list.all() && self.session.s.is_some() {
+            self.show_all(false);
+            self.warn(format!("All files could not be listed · {reason}"));
+        } else {
+            list.tree.warning = (!lost).then_some(reason);
+        }
+        self.begin();
     }
 
     /// The changes are the same, but not their order or groups.
