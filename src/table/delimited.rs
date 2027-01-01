@@ -248,6 +248,8 @@ impl Index {
 
 struct File {
     store: Store,
+    /// It was encrypted.
+    secret: bool,
     separator: u8,
     index: Mutex<Index>,
     /// The rows of the heading, by what the first records look like.
@@ -507,7 +509,7 @@ impl Records {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self> {
         let mut here = Place::default();
-        let output = source.spool();
+        let (output, secret) = (source.spool(), source.secret);
         let (input, store, output): (Box<dyn Read + Send>, _, _) = match source.input {
             Input::File(file, _) if encoding == UTF_8 => {
                 if source.prefix.starts_with(b"\xef\xbb\xbf") {
@@ -540,6 +542,7 @@ impl Records {
         let file = Arc::new(File {
             store,
             separator,
+            secret,
             index: Default::default(),
             heading: OnceLock::new(),
             survey: Default::default(),
@@ -865,7 +868,7 @@ impl Records {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self> {
         let descending = order.as_ref().map(|(order, _)| order.descending);
-        let mut chooser = Chooser::new(descending);
+        let mut chooser = Chooser::new(descending, self.file.secret);
         let mut key = Key::Empty;
         self.cells(None, cancel, &mut |field| {
             let below = field.place.record >= top;

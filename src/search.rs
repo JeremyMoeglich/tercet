@@ -298,7 +298,6 @@ pub enum Origin {
     Words,
 }
 
-// Shows what a slow search has found so far, less often the longer it takes.
 /// What a search couldn't look through, and why.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Missed {
@@ -335,6 +334,7 @@ pub enum News {
     Missed(Missed),
 }
 
+// Shows what a slow search has found so far, less often the longer it takes.
 struct Progress<F> {
     show: F,
     last: Instant,
@@ -443,13 +443,13 @@ const MAX_PATTERN: usize = 4096;
 const LONGEST: u64 = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
-// Keep the preview bounded even for a match in a minified file. Both
-// engines report byte offsets. The viewer navigates by UTF-16 columns.
 fn too_long(path: &str, line: usize) -> String {
     let limit = LONGEST >> 20;
     format!("{path}:{} · The line is longer than {limit} MiB", line + 1)
 }
 
+// Keep the preview bounded even for a match in a minified file. Both
+// engines report byte offsets. The viewer navigates by UTF-16 columns.
 fn excerpt(bytes: &[u8], span: std::ops::Range<usize>, hit: &mut Hit) {
     hit.column += crate::pages::utf16_units(&bytes[..span.start]);
     preview(hit, bytes, span);

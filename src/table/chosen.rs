@@ -1,7 +1,7 @@
 //! Some records of a file, or all of them in another order. Both can be too
 //! many for memory, so only where they start is kept, and that in a spool. An
-//! order is made up of sorted parts, which
-//! go there too if there is more than one.
+//! order is made up of sorted parts, which go there too if there is more than
+//! one.
 use super::order::{Key, compare_bytes};
 use crate::pages::{Spool, Store};
 use anyhow::{Result, ensure};
@@ -91,12 +91,14 @@ pub struct Chooser {
 }
 
 impl Chooser {
-    pub fn new(descending: Option<bool>) -> Self {
+    /// What was encrypted stays in memory, even if it takes more than that.
+    pub fn new(descending: Option<bool>, secret: bool) -> Self {
         Self {
-            out: BufWriter::new(Spool::default()),
+            out: BufWriter::new(spool(secret)),
             len: 0,
             sorter: descending.map(|descending| Sorter {
                 descending,
+                secret,
                 ..Default::default()
             }),
         }
@@ -129,9 +131,18 @@ struct Entry {
     offset: u64,
 }
 
+fn spool(secret: bool) -> Spool {
+    if secret {
+        Spool::secret()
+    } else {
+        Spool::default()
+    }
+}
+
 #[derive(Default)]
 struct Sorter {
     descending: bool,
+    secret: bool,
     keys: Vec<u8>,
     entries: Vec<Entry>,
     /// Sorted parts, one after the other.
@@ -162,7 +173,7 @@ impl Sorter {
 
     fn part(&mut self) -> Result<()> {
         self.sort();
-        let out = (self.spool).get_or_insert_with(|| BufWriter::new(Spool::default()));
+        let out = (self.spool).get_or_insert_with(|| BufWriter::new(spool(self.secret)));
         let start = self.written;
         for Entry { key, offset } in self.entries.drain(..) {
             out.write_all(&(key.len() as u64).to_le_bytes())?;
@@ -286,7 +297,7 @@ fn an_order_in_parts_is_the_same_as_one_in_memory() -> Result<()> {
         })
     };
     for descending in [false, true] {
-        let mut chooser = Chooser::new(Some(descending));
+        let mut chooser = Chooser::new(Some(descending), false);
         chooser.push(7, None)?;
         for (i, key) in keys().enumerate() {
             chooser.push(100 + i as u64, Some(&key))?;
