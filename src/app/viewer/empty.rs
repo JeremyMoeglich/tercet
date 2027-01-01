@@ -91,12 +91,19 @@ impl App {
             Some(missing) => missing.to_string(),
             None => of_version(title.to_owned()),
         };
-        ui.label(RichText::new(title).size(18.));
-        let mut reason = error.root_cause().to_string();
-        if let Some(packed) = error.downcast_ref::<crate::pages::Compression>() {
-            reason = format!("{packed}: {reason}");
+        // The title names the version already.
+        let known = [0, 1].map(|i| crate::document::Side(i).to_string());
+        let mut reasons: Vec<String> = vec![];
+        for cause in error.chain().map(ToString::to_string) {
+            // Some errors repeat the one below them or above.
+            reasons.pop_if(|last| cause.contains(&**last));
+            let said = reasons.last().is_some_and(|last| last.contains(&cause));
+            if !said && !known.contains(&cause) && !title.contains(&cause) {
+                reasons.push(cause);
+            }
         }
-        ui.label(label(reason, MINUS));
+        ui.label(RichText::new(title).size(18.));
+        ui.label(label(reasons.join(": "), MINUS));
         ui.add_space(6.);
         // Whoever keeps the file may answer the next time.
         let again = error.is::<crate::document::Unread>()

@@ -142,7 +142,7 @@ fn read(
     let Some(entry) = entry else {
         return outer(format);
     };
-    let values = match &request.values {
+    let mut values = match &request.values {
         Some(values) => values.read()?,
         None => {
             let name = request.members.last().map_or(&*request.path, AsRef::as_ref);
@@ -155,6 +155,11 @@ fn read(
             table.values(&entry.location, cancelled)?.read()?
         }
     };
+    // The table can come from an entry that was encrypted.
+    let secret = !request.members.is_empty() && request.passwords.any();
+    for value in values.iter_mut().flatten() {
+        value.secret = secret;
+    }
     read_entry(entry, values, request.mode, format, cancelled)
 }
 
@@ -390,7 +395,14 @@ pub fn open(
     let guess = entry.is_some() && request.options.format == Format::Auto;
     let json = guess && format == Format::JsonFormatted;
     // Formatting replaces each side in turn, but both or neither should be.
-    let plain = json.then(|| sources.each_ref().map(|s| Some(s.as_ref()?.prefix.clone())));
+    let plain = json.then(|| {
+        sources.each_ref().map(|s| {
+            let source = s.as_ref()?;
+            let mut plain = Source::bytes(source.prefix.clone());
+            plain.secret = source.secret;
+            Some(plain)
+        })
+    });
     let mapped = map_json(
         &mut sources,
         [old, path],
@@ -400,7 +412,7 @@ pub fn open(
         &cancelled,
     );
     if let (Err(_), Some(plain), false) = (&mapped, plain, cancelled()) {
-        sources = plain.map(|data| data.map(Source::bytes));
+        sources = plain;
         file_info.format = Format::Text;
         format = Format::Text;
     } else {
