@@ -47,6 +47,24 @@ rm -f "$apps/tercet.desktop"
     grep -v '^Exec=' tercet.desktop
     printf 'Exec="%s" %%f\n' "$bin/tercet"
 } >"$apps/tercet.desktop"
+# Dolphin only puts programs for a type of file into its menu, and below "Open
+# with". It trusts a file in the home folder if it can be executed.
+menu="$data/kio/servicemenus"
+mkdir -p "$menu"
+cat >"$menu/tercet.desktop" <<END
+[Desktop Entry]
+Type=Service
+MimeType=all/all;
+Actions=open
+X-KDE-Priority=TopLevel
+X-KDE-RequiredNumberOfUrls=1
+
+[Desktop Action open]
+Name=Open in Tercet
+Icon=tercet
+Exec="$bin/tercet" %f
+END
+chmod +x "$menu/tercet.desktop"
 if command -v update-desktop-database >/dev/null; then
     update-desktop-database -q "$apps" || true
 fi

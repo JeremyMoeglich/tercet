@@ -174,7 +174,7 @@ Drop a file or folder on a window, or choose it with **Ctrl+O**, and it opens th
 
 Press **Ctrl+End** to follow a log as it grows. The view stays at the end until you move away.
 
-Installing Tercet adds it to **Open with** and leaves your defaults alone. To change one, open such a file and choose **Make Tercet the default for .csv** from the view menu or **F1**. Windows asks you to confirm in Settings, which needs the installed version. macOS can't pass files to Tercet from Finder yet. Use the terminal or drop the file on a window.
+Installing Tercet adds it to **Open with** and leaves your defaults alone. In Dolphin and on Windows, **Open in Tercet** is also in the right-click menu of every file and folder, and of the empty space in a folder. Windows 11 has it under **Show more options**, and its installer lets you leave it out. To change one, open such a file and choose **Make Tercet the default for .csv** from the view menu or **F1**. Windows asks you to confirm in Settings, which needs the installed version. macOS can't pass files to Tercet from Finder yet. Use the terminal or drop the file on a window.
 
 ## Folders and worktrees
 

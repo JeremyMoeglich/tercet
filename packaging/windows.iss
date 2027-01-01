@@ -20,6 +20,7 @@ WizardStyle=modern
 
 [Tasks]
 Name: "addpath"; Description: "Add tercet to my PATH for command-line use"; Flags: unchecked
+Name: "menu"; Description: "Add ""Open in Tercet"" to the right-click menu of files and folders"
 
 [Files]
 Source: "..\target\package-tercet\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
@@ -96,6 +97,7 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Offer("ogg")
 #emit Offer("opus")
 #emit Offer("zip")
+#emit Offer("iso")
 #emit Offer("tar")
 #emit Offer("tgz")
 #emit Offer("gz")
@@ -104,6 +106,17 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Offer("txz")
 #emit Offer("bz2")
 #emit Offer("tbz2")
+
+; Windows 11 shows these under "Show more options". The dot keeps the backslash
+; of a drive such as C:\ away from the quotation mark.
+#define Menu(str Class, str Path) \
+  'Root: HKCU; Subkey: "Software\Classes\' + Class + '\shell\tercet"; ValueType: string; ValueData: "Open in Tercet"; Tasks: menu; Flags: uninsdeletekey' + NewLine + \
+  'Root: HKCU; Subkey: "Software\Classes\' + Class + '\shell\tercet"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\tercet.exe"""; Tasks: menu' + NewLine + \
+  'Root: HKCU; Subkey: "Software\Classes\' + Class + '\shell\tercet\command"; ValueType: string; ValueData: """{app}\tercet.exe"" ""' + Path + '"""; Tasks: menu' + NewLine
+#emit Menu("*", "%1")
+#emit Menu("Directory", "%1")
+#emit Menu("Directory\Background", "%V\.")
+#emit Menu("Drive", "%1\.")
 
 [Code]
 const
