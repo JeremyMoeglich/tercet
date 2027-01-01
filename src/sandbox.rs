@@ -125,8 +125,13 @@ pub fn serve(description: &str) -> ExitCode {
         watch(&mut running, &sandbox)
     };
     match run() {
-        // Only the lowest part of it reaches anyone on most systems.
-        Ok(code) => ExitCode::from(if code == 0 { 0 } else { (code as u8).max(1) }),
+        Ok(code) => {
+            // Windows has no other words for what it refused.
+            if code as u32 >= 0xc000_0000 {
+                eprintln!("Windows ended it with error {:#x}", code as u32);
+            }
+            std::process::exit(code)
+        }
         Err(error) => {
             eprintln!("{error:#}");
             ExitCode::FAILURE
@@ -242,6 +247,9 @@ pub fn sweep() {
 
 /// What this program was started for, if another Tercet did it.
 pub fn role(args: &[OsString]) -> Option<ExitCode> {
+    if let Some(code) = rust::stand_in(args) {
+        return Some(code);
+    }
     if let Some(address) = std::env::var_os(relay::ADDRESS) {
         return Some(relay::ask(Path::new(&address), args));
     }

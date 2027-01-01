@@ -219,6 +219,9 @@ impl Shared {
         let (request, input) = first.context("No such request")?;
         let mut output = connection.into_inner();
         if let Err(error) = self.run(&request, input, &mut output) {
+            if cfg!(test) {
+                eprintln!("{request:?}: {error:#}");
+            }
             write_part(&mut output, ERRORS, format!("{error:#}\n").as_bytes())?;
             write_part(&mut output, END, &[1])?;
         }
@@ -261,7 +264,14 @@ impl Shared {
         let output = Mutex::new(output);
         let send = |kind, data: &[u8]| write_part(&mut **output.lock().unwrap(), kind, data);
         let sent = thread::scope(|scope| {
-            let errors = scope.spawn(|| pump(stderr, |data| send(ERRORS, data)));
+            let errors = scope.spawn(|| {
+                pump(stderr, |data| {
+                    if cfg!(test) {
+                        eprint!("{}", String::from_utf8_lossy(data));
+                    }
+                    send(ERRORS, data)
+                })
+            });
             let sent = pump(stdout, |data| send(OUTPUT, data));
             if sent.is_err()
                 && let Some(child) = self.running.lock().unwrap().get_mut(&number)

@@ -6,6 +6,7 @@ use mxc_sdk::v1::{
     self, ContainerRequest, Containment, MxcProcess, SpawnExtendedOptions, SpawnStdio, WaitResult,
     policy::{
         FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy,
+        UiPolicy,
     },
 };
 use std::path::{Path, PathBuf};
@@ -74,7 +75,15 @@ fn request(sandbox: &Sandbox) -> Result<ContainerRequest> {
     let mut environment = sandbox.env.clone();
     let own = text(&sandbox.disk.join("own"))?;
     std::fs::create_dir_all(&own)?;
-    for name in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+    ] {
         environment.push((name.into(), own.clone()));
     }
     #[cfg(windows)]
@@ -111,6 +120,12 @@ fn request(sandbox: &Sandbox) -> Result<ContainerRequest> {
             }),
             runtime_config: None,
         }),
+        // Rust's programs for Windows don't start without the library for it. They
+        // still get no clipboard and no input of others.
+        ui: Some(UiPolicy {
+            disable: cfg!(not(windows)),
+            ..Default::default()
+        }),
         containment: Containment::Process,
         working_directory: Some(text(&sandbox.folder)?),
         environment: Some(environment),
@@ -132,18 +147,12 @@ pub fn start(sandbox: &Sandbox) -> Result<Running> {
 pub fn check() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let folder = dunce::canonicalize(folder.path())?;
-    let (program, args) = match cfg!(windows) {
-        true => (
-            std::env::var_os("ComSpec")
-                .unwrap_or("cmd.exe".into())
-                .into(),
-            vec!["/c".to_owned(), "exit".to_owned()],
-        ),
-        false => (PathBuf::from("/usr/bin/true"), vec![]),
+    let program = match std::env::var_os("SystemRoot") {
+        Some(system) if cfg!(windows) => Path::new(&system).join("System32/hostname.exe"),
+        _ => "/usr/bin/true".into(),
     };
     let sandbox = Sandbox {
         program,
-        args,
         folder: folder.clone(),
         disk: folder,
         ..Default::default()

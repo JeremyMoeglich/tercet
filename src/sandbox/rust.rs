@@ -249,7 +249,7 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
 
     let inner = {
         let (basis, home) = (basis.clone(), home.clone());
-        let (built, lock) = (built.clone(), lock.clone());
+        let (built, lock, cargo) = (built.clone(), lock.clone(), cargo.clone());
         let (project, itself, scratch) =
             (project.clone(), itself.clone(), scratch.path().to_owned());
         let macros = sysroot.join("libexec").join(format!(
@@ -339,17 +339,36 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
     outer.read.push(built);
     home.show(&mut outer, true);
     if !outer.folder.join("Cargo.lock").exists() {
-        // rust-analyzer only knows what to do about one that is there.
         outer
             .env
             .push((LOCK.into(), text(&lock.join("Cargo.lock"))?));
         outer.write.push(lock);
+        // rust-analyzer has Cargo fail then, as if there had to be one.
+        let folder = at("stand-in")?;
+        let stand_in = folder.join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&itself, &stand_in)?;
+        #[cfg(windows)]
+        fs::hard_link(&itself, &stand_in).or_else(|_| fs::copy(&itself, &stand_in).map(|_| ()))?;
+        outer.env.retain(|(name, _)| name != "CARGO");
+        outer.env.push(("CARGO".into(), text(&stand_in)?));
+        outer.env.push((CARGO.into(), text(&cargo)?));
+        outer.read.push(folder);
     }
     let here = text(&itself)?;
     outer
         .env
         .push((relay::ADDRESS.into(), text(relay.address())?));
     outer.write.push(meeting);
+    // Where a test should leave what rust-analyzer says.
+    if cfg!(test)
+        && let Some(log) = std::env::var_os("TERCET_TEST_LOG").map(PathBuf::from)
+    {
+        outer.write.extend(log.parent().map(Path::to_owned));
+        outer.args = vec!["--log-file".into(), text(&log)?];
+        let what = "project_model=debug,rust_analyzer=info,error";
+        outer.env.push(("RA_LOG".into(), what.into()));
+    }
     Ok(Setup {
         command: outer.command()?,
         options: options(
@@ -708,6 +727,28 @@ fn dependencies(value: &toml::Value, inside: bool, found: &mut Vec<String>) {
             inside || name.ends_with("dependencies") || name == "patch" || name == "replace";
         dependencies(value, inside, found);
     }
+}
+
+/// Says which Cargo this program stands in for.
+const CARGO: &str = "TERCET_CARGO";
+
+/// What Tercet does when rust-analyzer takes it for Cargo.
+pub fn stand_in(args: &[OsString]) -> Option<ExitCode> {
+    let called = std::env::args_os().next()?;
+    let cargo = std::env::var_os(CARGO)?;
+    if Path::new(&called).file_stem()? != "cargo" {
+        return None;
+    }
+    let mut command = process::command(&cargo);
+    command.env("CARGO", &cargo).stdin(Stdio::inherit());
+    command.args(args.iter().filter(|arg| *arg != "--locked"));
+    Some(match command.status() {
+        Ok(status) => ExitCode::from(status.code().map_or(1, |code| code as u8)),
+        Err(error) => {
+            eprintln!("Cannot start Cargo: {error}");
+            ExitCode::FAILURE
+        }
+    })
 }
 
 /// Runs Cargo and copies what rust-analyzer needs of the result to a folder of

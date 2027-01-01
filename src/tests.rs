@@ -1142,9 +1142,11 @@ fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
     };
     let start = std::time::Instant::now();
     let mut told = |word: &str| -> Result<String> {
+        let mut last = Ok(serde_json::Value::Null);
         for _ in 0..40 {
             // Nothing is an answer as long as it is still building.
-            if let Ok(hint) = client.describe(&files, &at(word), || false)
+            last = client.describe(&files, &at(word), || false);
+            if let Ok(hint) = &last
                 && !hint.is_null()
                 && hint.to_string().contains(word)
             {
@@ -1152,7 +1154,7 @@ fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
-        anyhow::bail!("Nothing about {word}")
+        anyhow::bail!("Nothing about {word}: {last:?}")
     };
     let made = told("generated")?;
     assert!(made.contains("macro::"), "{made}");
@@ -1165,6 +1167,8 @@ fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
         root.join("Cargo.toml"),
         format!("{manifest}hex = \"0.4\"\n"),
     )?;
+    let changed = [(root.join("Cargo.toml"), false)].into();
+    client.changed(root, crate::watch::Changes::Paths(changed))?;
     let found = (0..40).find_map(|_| {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let found = client.lookup(&files, &at("encode"), || false).ok()?;

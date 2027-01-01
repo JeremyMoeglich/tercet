@@ -957,8 +957,9 @@ impl Session {
     }
 
     pub fn changed(&mut self, root: &Path, changes: Changes) -> Result<()> {
-        // tsrs relies on the client for file events on some platforms. Reuse
-        // the worktree watcher so imported types stay live too.
+        // tsrs relies on the client for file events on some platforms, and a
+        // sandbox on Windows holds them back for half a minute. Reuse the
+        // worktree watcher so imported types stay live too.
         if self.root != root {
             return Ok(());
         }
@@ -990,10 +991,11 @@ impl Session {
         {
             server.close_file()?;
         }
-        let started = |s: &&Server| s.name == TS && s.starting.is_none();
-        let Some(server) = self.servers.iter().find(started) else {
+        let told = |s: &&Server| (s.name == TS || s.sandbox.is_some()) && s.starting.is_none();
+        let servers: Vec<_> = self.servers.iter().filter(told).collect();
+        if servers.is_empty() {
             return Ok(());
-        };
+        }
         let files = paths
             .into_iter()
             .filter_map(|(path, created)| {
@@ -1012,7 +1014,9 @@ impl Session {
             })
             .collect::<Vec<_>>();
         if !files.is_empty() {
-            server.notify("workspace/didChangeWatchedFiles", json!({"changes":files}))?;
+            for server in servers {
+                server.notify("workspace/didChangeWatchedFiles", json!({"changes":&files}))?;
+            }
         }
         Ok(())
     }
