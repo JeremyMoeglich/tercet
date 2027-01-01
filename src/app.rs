@@ -79,7 +79,16 @@ fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
 // Each opening starts at the top. Leave the last shortcut clear of the scrollbar.
 // Without a minimum, egui keeps a menu that got longer at its previous size.
 fn menu_at<T>(anchor: &Response, width: f32, contents: impl FnOnce(&mut Ui) -> T) -> Option<T> {
-    Popup::menu(anchor)
+    menu_in(Popup::menu(anchor), anchor, width, contents)
+}
+
+fn menu_in<T>(
+    popup: Popup,
+    anchor: &Response,
+    width: f32,
+    contents: impl FnOnce(&mut Ui) -> T,
+) -> Option<T> {
+    popup
         .show(|ui| {
             let height = (ui.ctx().content_rect().bottom() - anchor.rect.bottom() - 18.).max(60.);
             let width = picker_width(ui.ctx(), width);

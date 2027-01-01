@@ -169,6 +169,19 @@ from the same grammars, for the header, the list of symbols and Back. Supporting
 another language means adding its grammar and the node names it uses. Nothing is
 indexed ahead of time or saved.
 
+A project's code is someone else's, and [levels](../src/levels.rs) say for each
+folder how much of it may run. Every level takes the strictest view of what a
+project names, such as a compiler, unless the user chose Host for it. In a
+[sandbox](../src/sandbox.rs), rust-analyzer has network and reads the project,
+and none of its code runs there. Macros and build scripts run in a second one,
+which has no network. No system lets a sandbox start another, so Tercet stands
+in for both programs in the first and [passes them on](../src/sandbox/relay.rs)
+to the window. No login is in either. That is the whole promise, so that nothing
+depends on what Cargo does with one. What is in them comes from
+[one place](../src/sandbox/rust.rs). How they are built differs on
+[Linux](../src/sandbox/linux.rs) and
+[the others](../src/sandbox/container.rs).
+
 A text search runs again after a change. A list of uses is only
 [followed](../src/search/follow.rs), because asking again would lose what is
 left to do as soon as the definition has a new name.

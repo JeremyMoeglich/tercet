@@ -115,22 +115,32 @@ pub fn navigate(
             Err(e) => Event::Results(Err(format!("{e:#}")), origin),
         };
     }
-    match target {
-        Target::References => {
-            if let Ok(uses) = session.uses(&files, &pos, cancel)
-                && !(pos.prose && uses.items.is_empty())
-            {
-                return Event::Uses(uses);
-            }
-        }
-        Target::Definition => {
-            if let Ok(hits) = session.lookup(&files, &pos, cancel)
-                && !(pos.prose && hits.is_empty())
-            {
-                return Event::Results(Ok(hits), origin);
-            }
-        }
-    }
+    let nothing = |why: &str| {
+        let what = match target {
+            Target::Definition => "definition",
+            Target::References => "uses",
+        };
+        Event::Results(
+            Err(format!("No {what} found for {} · {why}", pos.word)),
+            origin,
+        )
+    };
+    let missing = match target {
+        Target::References => match session.uses(&files, &pos, cancel) {
+            Ok(uses) if pos.prose && uses.items.is_empty() => None,
+            Ok(uses) => return Event::Uses(uses),
+            Err(error) => Some(error),
+        },
+        Target::Definition => match session.lookup(&files, &pos, cancel) {
+            Ok(hits) if pos.prose && hits.is_empty() => None,
+            Ok(hits) if hits.is_empty() => match session.held_back(pos.language) {
+                Some(why) => return nothing(why),
+                None => return Event::Results(Ok(hits), origin),
+            },
+            Ok(hits) => return Event::Results(Ok(hits), origin),
+            Err(error) => Some(error),
+        },
+    };
     if pos.path.is_absolute() || cancel() {
         return Event::Results(Ok(vec![]), origin);
     }
@@ -142,6 +152,12 @@ pub fn navigate(
             search::content(&files, &pos.word, pos.base, &word, &disk, |_| {}, cancel)
         }
     };
+    // The text has nothing either, so say what would have known.
+    if let Some(error) = missing.filter(|_| lsp::supported(pos.language) && !pos.prose)
+        && hits.as_ref().is_ok_and(Vec::is_empty)
+    {
+        return nothing(&format!("{error:#}"));
+    }
     if let Ok(hits) = &mut hits
         && hits.len() > 1
     {

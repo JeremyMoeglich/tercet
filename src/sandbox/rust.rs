@@ -148,6 +148,7 @@ pub struct Setup {
 // Dropped in this order.
 pub struct Kept {
     _relay: Relay,
+    _talk: Scratch,
     _scratch: Scratch,
     places: Vec<(PathBuf, PathBuf)>,
 }
@@ -208,7 +209,9 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
     // The only one that both get to see, apart from what was downloaded.
     let built = at("built")?;
     let target = at("target")?;
-    let talk = at("relay")?;
+    // The path of a socket has to be short.
+    let talk = Scratch::new()?;
+    let meeting = dunce::canonicalize(talk.path())?;
     let lock = at("lock")?;
     let home = Home::new(&project, &scratch)?;
 
@@ -229,6 +232,11 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
     read.extend((given != project).then_some(given));
     read.extend(beyond(&project));
     read.extend(cargo.parent().map(Path::to_owned));
+    if cfg!(target_os = "macos") {
+        // Where Homebrew and others put what build scripts use.
+        read.extend(["/opt/homebrew".into(), "/usr/local".into()]);
+    }
+    read.retain(|path| path.exists());
     read.sort();
     read.dedup();
     let basis = Sandbox {
@@ -323,7 +331,7 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
             Ok(sandbox)
         }
     };
-    let relay = Relay::listen(&talk, inner)?;
+    let relay = Relay::listen(&meeting, inner)?;
 
     let mut outer = basis;
     outer.program = program;
@@ -341,7 +349,7 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
     outer
         .env
         .push((relay::ADDRESS.into(), text(relay.address())?));
-    outer.write.push(talk);
+    outer.write.push(meeting);
     Ok(Setup {
         command: outer.command()?,
         options: options(
@@ -352,6 +360,7 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
         ),
         kept: Kept {
             _relay: relay,
+            _talk: talk,
             _scratch: scratch,
             places: home.places,
         },
@@ -367,6 +376,7 @@ fn search_path(cargo: &Path) -> Result<String> {
     } else {
         folders.extend(
             [
+                "/opt/homebrew/bin",
                 "/usr/local/bin",
                 "/usr/bin",
                 "/bin",

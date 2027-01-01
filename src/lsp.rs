@@ -938,6 +938,13 @@ impl Session {
         levels::state(project).level
     }
 
+    /// Why an answer can be missing that is there on another level.
+    pub fn held_back(&self, language: Language) -> Option<&'static str> {
+        let rust = matches!(server(language), Some((RA, _)));
+        (rust && self.level == Level::Safe)
+            .then_some("On the level Safe, what macros and build scripts generate is missing")
+    }
+
     /// Lets go of servers that nobody asked lately. Returns how long the next
     /// one still has.
     pub fn retire(&mut self) -> Duration {

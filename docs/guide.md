@@ -248,7 +248,7 @@ Public projects on github.com, gitlab.com and codeberg.org need no login. GitHub
 
 Syntax highlighting works offline. **Ctrl+Shift+L** chooses another language or viewer. **Plain Text** turns highlighting off and **Hex** shows bytes. The view menu can also override the encoding.
 
-For definitions, uses and type hovers, install the server on PATH or where its installer puts it, such as `~/.cargo/bin`. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
+For definitions, uses and type hovers, install the server on PATH or where its installer puts it, such as `~/.cargo/bin`. Tercet doesn't install servers.
 
 | Language | Server |
 | --- | --- |
@@ -263,9 +263,27 @@ Opening a working file in Rust, JavaScript or TypeScript starts its server. Else
 
 A server reads the project on disk. In an older revision it answers for each file that is the same there. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Everything else uses labelled text matches, so check where they lead. In RPG, CL and DDS, F12 looks in the same procedure, then the program, then the files it opens.
 
-rust-analyzer runs offline and without build scripts, procedural macros or checks on save, so generated types can be missing. It uses your installed toolchain, even if the project names another compiler, wrapper or toolchain folder. nil skips flake downloads and input evaluation.
+nil skips flake downloads and input evaluation.
 
 To choose the executable yourself, set a variable named after it to an absolute path, for example `TERCET_LSP_RUST_ANALYZER`. Tercet also finds the rust-analyzer, vtsls and basedpyright that Zed installed.
+
+### What a project's code may do
+
+Macros and build scripts are code of a project, and a language server needs to run them to know what they generate. The **shield** in the toolbar shows how much a project may do here. Tercet never asks. Click the shield to choose, for the project or any folder around it, or right-click a folder in the list.
+
+- **Safe** runs nothing from the project. What its macros and build scripts generate is missing. Everything else works, and nothing is downloaded.
+- **Sandboxed** runs them without network, your files or your logins. rust-analyzer downloads packages that are missing, also without your logins. This is the default where there is a sandbox.
+- **Host** runs everything as in a terminal, with all that you can do. Git also runs filters that a repository names in its own configuration.
+
+A folder without a level has that of the folder around it. One with a level of its own keeps it, also if it is in a project that allows more. A server reads all of a project at once, so the project then does no more than the strictest folder in it.
+
+In a sandbox, a package that needs a login is missing until you have built the project once in a terminal. So is what a macro reads from a database on a server. What a terminal has compiled is used again. Nothing from a sandbox is used outside it. Its files are in `~/.cache/tercet`, `~/Library/Caches/tercet` on macOS or `%LOCALAPPDATA%\tercet` on Windows, and go when the server ends. It also ends when less than 5 GB is free on that disk.
+
+| System | Sandbox |
+| --- | --- |
+| Linux 6.12 or newer | [Bubblewrap](https://github.com/containers/bubblewrap), usually the package `bubblewrap`. Ubuntu 24.04 and later need an AppArmor profile for it |
+| macOS 15 or newer | Seatbelt, which comes with the system |
+| Windows 11 24H2 with the update of August 2026, or newer | Process isolation, which comes with the system |
 
 ## File viewers
 
@@ -381,12 +399,12 @@ An audio file shows the shape of its sound. Left and Right skip five seconds, or
 
 ## Storage and network access
 
-- **Kept on disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds how you like to read and nothing about what you read: Unified or Split and where the page is divided, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, the size of text in fonts, sidebar width, image background and sound volume. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the IDs that Git gave the versions compared and one of the size and time of the file on disk. What a file says is never stored, not even as a hash, which could be used to guess a password in it. Viewing a file records nothing. The 500 comparisons marked most recently are kept. If a file of marks is damaged, Tercet leaves it as it is and tells you that new marks won't be saved.
+- **Kept on disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds how you like to read and nothing about what you read: Unified or Split and where the page is divided, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, the size of text in fonts, sidebar width, image background and sound volume. `tercet/levels.json` has the folders with a [level](#what-a-projects-code-may-do) of their own. An empty `places.lock` coordinates saves of all three between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the IDs that Git gave the versions compared and one of the size and time of the file on disk. What a file says is never stored, not even as a hash, which could be used to guess a password in it. Viewing a file records nothing. The 500 comparisons marked most recently are kept. If a file of marks is damaged, Tercet leaves it as it is and tells you that new marks won't be saved.
 - **While Tercet runs** · `tercet-windows` in the runtime folder, or the cache folder where there is none, has an empty file for each place you open. Its name is a hash. To show something in a window that is already open, its path and comparison are written there until that window has read them. Files that are decompressed, converted from another encoding, read from Git or downloaded over SSH may be too large to handle in one piece, and so may the order of a CSV file that you sort or filter. They stay in memory up to 256 MiB each. Larger ones use a file in the user cache folder that disappears when it is closed, even in a crash. On Windows and macOS, so do videos, images and archives that have to be read as a file. Nothing that was encrypted is ever written there, whatever its size. Folders named `tercet-…` in the system's temporary folder hold copies of the Git index, the commits of a hosted preview and whatever language servers put there. They are removed after use. If Tercet was killed, the next window you open removes them. An edit, or a copy you save, is first written to a temporary file in the same folder. That file stays only if two programs changed the edited one at the same moment, and a message names it.
 - **Beyond Tercet** · The system may write memory, including passwords and what they opened, to swap, or to a core dump if Tercet crashes. Git LFS copies a changed file into `.git/lfs` whenever Git compares it, as it does for `git status`. Language servers such as gopls, graphics drivers and clipboard managers keep caches of their own.
 - **In memory** · Navigation, filters, undo steps and passwords are gone when you close the window.
 - **Over SSH** · What you open from another computer stays in memory here, as described above. That computer keeps the review marks and nothing else.
-- **Programs of a repository** · A repository can name programs in its own `.git/config`, such as filters, hooks and credential helpers. Tercet never runs those, also not in submodules. What you configured for all repositories still applies, and so do Git LFS and git-crypt. A file that needs another filter set up in the repository alone shows as changed.
+- **Programs of a repository** · A repository can name programs in its own `.git/config`, such as filters, hooks and credential helpers. Tercet only runs those on the level [Host](#what-a-projects-code-may-do), and hooks never. What you configured for all repositories still applies, and so do Git LFS and git-crypt. Otherwise, a file that needs such a filter shows as changed.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 
 ## Run on a server

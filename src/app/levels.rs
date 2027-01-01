@@ -91,7 +91,9 @@ impl App {
         if chosen && !self.levels_shown {
             Popup::open_id(ui.ctx(), id);
         }
-        let change = menu_at(&button, 430., |ui| self.levels.menu(ui)).flatten();
+        // Several folders can be changed at once.
+        let popup = Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let change = menu_in(popup, &button, 430., |ui| self.levels.menu(ui)).flatten();
         let shown = Popup::is_id_open(ui.ctx(), id);
         if shown && !self.levels_shown {
             // Another window can have changed it.
@@ -125,33 +127,56 @@ impl Levels {
         let mut change = None;
         ui.spacing_mut().item_spacing = vec2(0., 2.);
         ui.add_space(4.);
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 3. * COLUMN;
-            ui.allocate_ui_with_layout(
-                vec2(width, 22.),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_min_width(width);
-                    ui.add_space(8.);
-                    ui.label(label("What code in a folder may do", DIM));
-                },
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+        let font = FontId::proportional(13.);
+        let title = area.left_center() + vec2(8., 0.);
+        let text = "What code in a folder may do";
+        ui.painter()
+            .text(title, Align2::LEFT_CENTER, text, font.clone(), DIM);
+        for (level, cell) in Level::ALL.into_iter().zip(cells(area)) {
+            ui.painter().text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                level.name(),
+                font.clone(),
+                DIM,
             );
-            for level in Level::ALL {
-                let size = vec2(COLUMN, 22.);
-                ui.add_sized(size, Label::new(label(level.name(), DIM)))
-                    .on_hover_text(level.about());
-            }
-        });
+            ui.interact(cell, ui.scope_id().with(level.name()), Sense::hover())
+                .on_hover_text(level.about());
+        }
         let missing = state.unavailable.is_some();
         // What a folder without a level gets from around it.
         let mut around = state.default;
-        if let Some(level) = row(ui, "Everywhere else", Some(around), around, missing) {
+        let all = Row {
+            name: "Everything else".into(),
+            hint: "Folders without a level of their own, and what is in them".into(),
+            depth: 0,
+            own: Some(around),
+            applies: around,
+            strong: false,
+            folder: false,
+        };
+        if let Some(level) = all.show(ui, missing) {
             change = Some(Change::Default(level));
         }
-        for (folder, own) in &state.folders {
-            let name = short(folder, state.home.as_deref());
+        for (depth, (folder, own)) in state.folders.iter().enumerate() {
             around = own.unwrap_or(around);
-            if let Some(level) = row(ui, &name, *own, around, missing) {
+            let path = short(folder, state.home.as_deref());
+            let last = folder.file_name().unwrap_or_default().to_string_lossy();
+            let row = Row {
+                name: if depth == 0 {
+                    path.clone()
+                } else {
+                    last.into_owned()
+                },
+                hint: path,
+                depth,
+                own: *own,
+                applies: around,
+                strong: depth + 1 == state.folders.len(),
+                folder: true,
+            };
+            if let Some(level) = row.show(ui, missing) {
                 // Choosing it again leaves it to the folders around.
                 let level = (*own != Some(level)).then_some(level);
                 change = Some(Change::Folder(folder.clone(), level));
@@ -160,9 +185,12 @@ impl Levels {
         ui.add(Separator::default().spacing(11.));
         ui.spacing_mut().item_spacing.y = 5.;
         let mut note = |text: String, color| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(8.);
-                ui.label(label(text, color));
+            let inner = Frame::new().inner_margin(Margin::symmetric(8, 0));
+            inner.show(ui, |ui| {
+                // A menu stretches its lines otherwise.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.add(Label::new(label(text, color)).wrap());
+                });
             });
         };
         note(
@@ -190,63 +218,76 @@ impl Levels {
     }
 }
 
-fn row(
-    ui: &mut Ui,
-    name: &str,
+// Where the levels are in a row.
+fn cells(area: Rect) -> [Rect; 3] {
+    [3., 2., 1.].map(|n| {
+        let left = area.right() - n * COLUMN;
+        Rect::from_min_size(pos2(left, area.top()), vec2(COLUMN, area.height()))
+    })
+}
+
+struct Row {
+    name: String,
+    hint: String,
+    depth: usize,
     own: Option<Level>,
     applies: Level,
-    missing: bool,
-) -> Option<Level> {
-    let mut clicked = None;
-    ui.horizontal(|ui| {
-        let width = ui.available_width() - 3. * COLUMN;
-        ui.allocate_ui_with_layout(
-            vec2(width, 28.),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_width(width);
-                ui.add_space(8.);
-                ui.add(Label::new(fit(ui, name, width - 12.)))
-                    .on_hover_text(name);
-            },
-        );
-        for level in Level::ALL {
+    // The one that this is about.
+    strong: bool,
+    folder: bool,
+}
+
+impl Row {
+    fn show(&self, ui: &mut Ui, missing: bool) -> Option<Level> {
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+        let id = ui.scope_id().with(&self.hint);
+        let cells = cells(area);
+        let left = area.left() + 8. + 14. * self.depth.min(8) as f32;
+        let text = fit(ui, &self.name, cells[0].left() - left - 8.);
+        let color = if self.strong { ACCENT } else { FG };
+        let at = pos2(left, area.center().y);
+        let font = FontId::proportional(13.);
+        ui.painter()
+            .text(at, Align2::LEFT_CENTER, text, font, color);
+        let named = area.with_max_x(cells[0].left());
+        ui.interact(named, id, Sense::hover())
+            .on_hover_text(&self.hint);
+
+        let mut clicked = None;
+        for (level, cell) in Level::ALL.into_iter().zip(cells) {
             let enabled = level != Level::Sandboxed || !missing;
             let sense = if enabled {
                 Sense::click()
             } else {
                 Sense::hover()
             };
-            let (area, response) = ui.allocate_exact_size(vec2(COLUMN, 28.), sense);
+            let response = ui.interact(cell, id.with(level.name()), sense);
             let active = response.hovered() && enabled;
+            let painter = ui.painter();
             if active {
-                ui.painter()
-                    .rect_filled(area.shrink2(vec2(2., 1.)), 5., SELECTION);
+                painter.rect_filled(cell.shrink2(vec2(2., 1.)), 5., SELECTION);
             }
-            let center = area.center();
-            let ring = if enabled { DIM } else { BORDER };
-            if applies == level {
+            let center = cell.center();
+            if self.applies == level {
                 // One that only comes from around it is not filled.
-                let color = if own.is_some() { ACCENT } else { DIM };
-                ui.painter()
-                    .circle_stroke(center, 6., Stroke::new(1.5, color));
-                if own.is_some() {
-                    ui.painter().circle_filled(center, 3., color);
+                let color = if self.own.is_some() { ACCENT } else { DIM };
+                painter.circle_stroke(center, 6., Stroke::new(1.5, color));
+                if self.own.is_some() {
+                    painter.circle_filled(center, 3., color);
                 }
             } else {
-                ui.painter()
-                    .circle_filled(center, if active { 3. } else { 1.5 }, ring);
+                let color = if enabled { DIM } else { BORDER };
+                painter.circle_filled(center, if active { 3. } else { 1.5 }, color);
             }
-            let hint = match own == Some(level) {
-                true if name != "Everywhere else" => {
-                    "Click again to use what is around this folder"
-                }
-                _ => level.about(),
+            let again = self.own == Some(level) && self.folder;
+            let hint = match again {
+                true => "Click again to use the level of the folder around it",
+                false => level.about(),
             };
             if response.on_hover_text(hint).clicked() {
                 clicked = Some(level);
             }
         }
-    });
-    clicked
+        clicked
+    }
 }
