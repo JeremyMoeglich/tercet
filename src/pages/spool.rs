@@ -54,6 +54,11 @@ impl Store {
         }
     }
 
+    #[cfg(test)]
+    pub fn on_disk(&self) -> bool {
+        matches!(*self.content.read().unwrap(), Content::File(_))
+    }
+
     pub fn read(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         let offset = self.start + offset;
         match &*self.content.read().unwrap() {
@@ -78,6 +83,8 @@ pub struct Spool {
     secret: bool,
     // The length from which on there may be too little room.
     check: u64,
+    // How much is free and where, for whether that is on the disk.
+    free: fn(bool) -> io::Result<(u64, &'static str)>,
 }
 
 impl Default for Spool {
@@ -94,6 +101,17 @@ impl Spool {
             memory,
             secret: false,
             check: MEMORY,
+            free,
+        }
+    }
+
+    /// As if there were only room for this much.
+    #[cfg(test)]
+    pub fn full_after(len: u64) -> Self {
+        Self {
+            check: len,
+            free: |_| Ok((0, "in memory")),
+            ..Self::secret()
         }
     }
 
@@ -113,6 +131,18 @@ impl Spool {
         self.store.clone()
     }
 
+    /// Whether there is room for this much more.
+    pub fn fits(&self, more: u64) -> io::Result<bool> {
+        let end = self.len.saturating_add(more);
+        if end <= self.check {
+            return Ok(true);
+        }
+        let disk = end > self.memory;
+        let here = disk == matches!(*self.store.content.read().unwrap(), Content::File(_));
+        let needed = if here { more } else { end };
+        Ok((self.free)(disk)?.0 >= needed.saturating_add(SPARE))
+    }
+
     /// For a program or decoder that can only read a file.
     pub fn finish(self) -> io::Result<File> {
         match &*self.store.content.read().unwrap() {
@@ -130,10 +160,7 @@ impl Write for Spool {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let end = self.len + data.len() as u64;
         if end > self.check {
-            let (free, place) = match end > self.memory {
-                true => (free_disk()?, "on the disk with the cache folder"),
-                false => (free_memory()?, "in memory"),
-            };
+            let (free, place) = (self.free)(end > self.memory)?;
             if free < SPARE {
                 let (read, free) = (size_label(self.len), size_label(free));
                 let error = format!("Stopped after {read}, with only {free} free {place}");
@@ -196,6 +223,13 @@ pub fn unnamed(data: &[u8], secret: bool) -> io::Result<File> {
     Ok(file)
 }
 
+fn free(disk: bool) -> io::Result<(u64, &'static str)> {
+    Ok(match disk {
+        true => (free_disk()?, "on the disk with the cache folder"),
+        false => (free_memory()?, "in memory"),
+    })
+}
+
 // The usual temporary folder may itself be in memory.
 fn disk() -> io::Result<File> {
     tempfile::tempfile_in(folder()?)
@@ -226,7 +260,7 @@ fn free_disk() -> io::Result<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn free_memory() -> io::Result<u64> {
+pub(super) fn free_memory() -> io::Result<u64> {
     let info = fs::read_to_string("/proc/meminfo")?;
     let free = info.lines().find_map(|line| {
         let size = line.strip_prefix("MemAvailable:")?.strip_suffix("kB")?;
@@ -236,7 +270,7 @@ fn free_memory() -> io::Result<u64> {
 }
 
 #[cfg(windows)]
-fn free_memory() -> io::Result<u64> {
+pub(super) fn free_memory() -> io::Result<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
@@ -251,7 +285,7 @@ fn free_memory() -> io::Result<u64> {
 // It moves what doesn't fit to the disk with the system, for as long as there
 // is room.
 #[cfg(not(any(target_os = "linux", windows)))]
-fn free_memory() -> io::Result<u64> {
+pub(super) fn free_memory() -> io::Result<u64> {
     let stat = rustix::fs::statvfs("/")?;
     Ok(stat.f_bavail * stat.f_frsize)
 }

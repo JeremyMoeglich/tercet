@@ -173,10 +173,7 @@ impl Source {
                 why,
             }))
         };
-        const ARCHIVE: &str = "Tercet can only look into ZIP and tar archives and disc images";
-        if self.prefix.starts_with(b"7z\xbc\xaf\x27\x1c") {
-            return closed("7z archive", ARCHIVE);
-        }
+        const ARCHIVE: &str = "Tercet can only look into ZIP, 7z and tar archives and disc images";
         if self.prefix.starts_with(b"Rar!\x1a\x07") {
             return closed("RAR archive", ARCHIVE);
         }
@@ -317,8 +314,8 @@ mod tests {
         assert_eq!(name(&office("EncryptedPackage"))?, protected);
         assert_eq!(name(&office("WordDocument"))?, None);
         assert_eq!(name(&office("EncryptedPackage")[..1024])?, None);
-        assert_eq!(name(b"7z\xbc\xaf\x27\x1c\0\x04")?.unwrap(), "7z archive");
-        assert_eq!(name(b"7z is a program")?, None);
+        assert_eq!(name(b"Rar!\x1a\x07\x01\0")?.unwrap(), "RAR archive");
+        assert_eq!(name(b"Rar! is a cry")?, None);
         Ok(())
     }
 }

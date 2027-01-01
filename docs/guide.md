@@ -301,9 +301,11 @@ Hover over a field or select it for help from the file's `$schema`. `package.jso
 
 Gzip, Zstandard, xz and bzip2 files open read-only as their contents. **Compressed bytes** shows what is stored. An incomplete file shows what could be read, with a warning.
 
-ZIP and tar open as a list, as do JAR, DOCX and other formats based on them. Press Enter to go inside, also in nested archives. Repacking an archive or changing its timestamps doesn't count as a change. If only the version in a package's top folder is new, the files in it are still compared. Ctrl+Enter inside an entry returns to the list, and marking the list covers the whole archive.
+ZIP, 7z and tar open as a list, as do JAR, DOCX and other formats based on them. Press Enter to go inside, also in nested archives. Repacking an archive or changing its timestamps doesn't count as a change. If only the version in a package's top folder is new, the files in it are still compared. Ctrl+Enter inside an entry returns to the list, and marking the list covers the whole archive.
 
 An entry of any size opens as text or Hex, and you can read its start while the rest is still unpacked. What doesn't fit in memory needs room on the disk with your cache folder. Tercet stops with a message before less than 1 GiB is left there.
+
+A 7z file is often solid, which means that an entry can only be unpacked together with those before it. Opening one far inside can take a moment. What was passed on the way is kept while you read there, so going on is quick, also backwards. What comes after the open entry isn't unpacked before you get to it. If a damaged entry stops the ones after it, the message names it. Deflate64 and a few rare methods can't be read, and neither can an archive that would need more than a quarter of the free memory for its dictionary.
 
 Disc images open the same way, with the files of ISO 9660, UDF and GameCube discs. If those are less than half of a large image, a line above the list says so. Hex shows everything.
 
@@ -320,13 +322,13 @@ Any file can be shown as **Hex**, whatever its size. A comparison puts the same 
 
 ### Encrypted files
 
-Open an entry of a ZIP or a **PDF** that is encrypted, and Tercet says with what and asks for the password. After that it is like any other file, also in comparisons and nested archives. Two versions can have different passwords. If you don't know both, open the other one on its own. A PDF that anybody may read opens without asking.
+Open an entry of a ZIP or 7z, or a **PDF** that is encrypted, and Tercet says with what and asks for the password. After that it is like any other file, also in comparisons and nested archives. Two versions can have different passwords. If you don't know both, open the other one on its own. A PDF that anybody may read opens without asking. A 7z file can also hide the names of its entries. Then it asks before the list.
 
 Each password is tried on everything encrypted in the same folder or review, and forgotten once you go to another place or close the window. It stays on this computer, also [over SSH](#files-on-another-computer), where files are decrypted here.
 
-The list of a ZIP can tell which entries changed from their checksums. Newer encryption hides those. Then `?` marks the entries that need the password first.
+The list of a ZIP or 7z can tell which entries changed from their checksums. Newer encryption of a ZIP hides those. Then `?` marks the entries that need the password first.
 
-These can't be opened, and Tercet names them: PKWARE's strong encryption, PDFs for the owners of certificates, password-protected Office documents, and 7z and RAR archives. An encrypted video or sound, and an image that needs FFmpeg, only open on Linux. Elsewhere they would have to be written to disk, so use **Save a copy…** there.
+These can't be opened, and Tercet names them: PKWARE's strong encryption, PDFs for the owners of certificates, password-protected Office documents, and RAR archives. An encrypted video or sound, and an image that needs FFmpeg, only open on Linux. Elsewhere they would have to be written to disk, so use **Save a copy…** there.
 
 ### Tables
 

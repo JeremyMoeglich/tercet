@@ -103,6 +103,7 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Offer("ogg")
 #emit Offer("opus")
 #emit Offer("zip")
+#emit Offer("7z")
 #emit Offer("iso")
 #emit Offer("tar")
 #emit Offer("tgz")

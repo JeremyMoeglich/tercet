@@ -69,7 +69,7 @@ formats! {
     Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
         ["xlsx", "xlsm", "sqlite", "sqlite3", "db"],
         ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database"];
-    Archive: "Archive", "Archive", File, "ZIP, tar, ISO", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar", "iso", "gcm", "arc"], ["disc"];
+    Archive: "Archive", "Archive", File, "ZIP, 7z, tar, ISO", ["zip", "7z", "tar", "tgz", "tzst", "txz", "tbz2", "jar", "iso", "gcm", "arc"], ["disc"];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];
     /// Called by its language.

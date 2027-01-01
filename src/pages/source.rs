@@ -75,7 +75,7 @@ impl Read for Input {
 }
 
 // A disc image only tells in its seventeenth sector what it is.
-const HEAD: u64 = 17 * 2048;
+pub(super) const HEAD: u64 = 17 * 2048;
 
 pub fn fits_in_memory(text: &str) -> bool {
     text.lines()

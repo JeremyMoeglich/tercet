@@ -8,6 +8,7 @@ mod hex;
 mod index;
 mod nintendo;
 pub mod secret;
+mod seven;
 mod source;
 mod spool;
 pub mod terminal;

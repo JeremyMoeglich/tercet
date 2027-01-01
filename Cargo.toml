@@ -42,6 +42,7 @@ flate2 = "1"
 bzip2 = "0.6"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization", "xz"] }
 quick-xml = "0.42"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "brotli", "bzip2", "deflate", "lz4", "ppmd", "zstd"] }
 tar = { version = "0.4", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2", "zstd"] }
 zstd = { version = "0.14", default-features = false }
@@ -120,6 +121,7 @@ cpal = "0.18"
 
 [dev-dependencies]
 tercet-repo = { workspace = true, features = ["fixtures"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }
 
 [build-dependencies]
 winresource = "0.1"

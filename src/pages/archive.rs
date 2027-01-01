@@ -5,6 +5,7 @@ use super::{
     compressed::Decoder,
     disc, nintendo,
     secret::{Attempt, Closed, Locked, Passwords, spellings},
+    seven::Seven,
     source::transfer,
 };
 use crate::{document::Side, format::FileInfo, keys::ListKeys, work::Work};
@@ -18,12 +19,13 @@ use std::{
     time::Duration,
 };
 
-const MAX_FILES: usize = 1_000_000;
+pub(super) const MAX_FILES: usize = 1_000_000;
 pub const MAX_DEPTH: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Zip,
+    Seven,
     Tar,
     Disc,
     Rarc,
@@ -39,6 +41,9 @@ impl Kind {
                 | [b'P', b'K', 7, 8, ..]
         ) {
             return Some(Self::Zip);
+        }
+        if bytes.starts_with(b"7z\xbc\xaf\x27\x1c") {
+            return Some(Self::Seven);
         }
         if disc::detect(bytes) {
             return Some(Self::Disc);
@@ -64,6 +69,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Zip => "ZIP",
+            Self::Seven => "7z",
             Self::Tar => "tar",
             Self::Disc => "Disc image",
             Self::Rarc => "RARC",
@@ -80,7 +86,7 @@ impl std::fmt::Display for Kind {
     }
 }
 
-/// How an entry of a ZIP is encrypted.
+/// How an entry is encrypted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cipher {
     ZipCrypto,
@@ -155,7 +161,7 @@ pub struct Directory {
     pub rows: Vec<Row>,
     pub changes: Option<Vec<usize>>,
     pub duplicates: bool,
-    /// How many can't be compared without a password.
+    /// How many can't be compared, most often without a password.
     pub unknown: usize,
     /// How much of a large disc image its files are, if less than half.
     pub covered: Option<(u64, u64)>,
@@ -325,6 +331,9 @@ impl Directory {
                     exactly(zip.by_index(pos as usize)?, size, out, cancel)
                 })?
             }
+            Reader::Seven(seven) => {
+                seven.member(pos as usize, &row.name, &self.passwords, cancel)?
+            }
             // Only links and sparse files need a second header walk.
             Reader::Tar(input) if info.link => {
                 let (mut input, mut target) = (input.clone(), None);
@@ -400,21 +409,21 @@ impl Directory {
     }
 
     // Find out which entries are the same if only their contents can tell.
-    fn compare_locked(&mut self, cancel: &dyn Fn() -> bool) -> Result<()> {
+    fn compare_contents(&mut self, cancel: &dyn Fn() -> bool) -> Result<()> {
         for i in 0..self.rows.len() {
             if self.rows[i].change() != '?' {
                 continue;
             }
             for side in 0..2 {
                 let row = &self.rows[i];
-                if row.items[side].is_some_and(|item| item.checksum.is_none()) {
+                if let Some(item) = row.items[side].filter(|item| item.checksum.is_none()) {
                     ensure!(!cancel(), "Cancelled");
                     let name = self.path_on_side(&row.name, side);
-                    let Ok(Some(source)) = self.member(&name, side, cancel) else {
+                    let read = || checksum(self.member(&name, side, cancel).ok()??, cancel).ok();
+                    let Some(sum) = self.may_open(&item).then(read).flatten() else {
                         // Without one of them, the other is of no use.
                         break;
                     };
-                    let sum = checksum(source, cancel)?;
                     if let Some(item) = &mut self.rows[i].items[side] {
                         item.checksum = Some(sum);
                     }
@@ -462,7 +471,7 @@ impl Directory {
                 Ok(())
             };
             let reader = source
-                .list(kind, compare, &mut add, cancel)
+                .list(kind, compare, passwords, &mut add, cancel)
                 .context(Side(side))
                 .context(kind)?;
             duplicates |= matches!(&reader, Reader::Zip(zip) if zip.has_duplicate_names());
@@ -502,9 +511,7 @@ impl Directory {
             passwords: passwords.clone(),
         };
         if compare {
-            if passwords.any() {
-                dir.compare_locked(cancel)?;
-            }
+            dir.compare_contents(cancel)?;
             let rows = dir.rows.iter().enumerate();
             let changes = rows.filter_map(|(i, r)| (r.change() != '=').then_some(i));
             dir.changes = Some(changes.collect());
@@ -516,7 +523,7 @@ impl Directory {
 
 // Entries borrow their archive. A large one is unpacked on a thread of its own,
 // so that the start of it can be shown before the rest is there.
-fn unpack(
+pub(super) fn unpack(
     size: u64,
     cancel: &dyn Fn() -> bool,
     work: impl FnOnce(&mut dyn Write, &dyn Fn() -> bool) -> Result<()> + Send + 'static,
@@ -819,6 +826,7 @@ impl Write for Fill {
 
 enum Reader {
     Zip(zip::ZipArchive<InputFile>),
+    Seven(Seven),
     Tar(InputFile),
     /// Files that are stored as they are.
     Places(InputFile, Vec<disc::Content>),
@@ -848,7 +856,7 @@ impl Source {
             .is_some_and(|b| b.iter().all(|n| *n == 0))
     }
 
-    fn seekable(self, cancel: &dyn Fn() -> bool) -> Result<InputFile> {
+    pub(super) fn seekable(self, cancel: &dyn Fn() -> bool) -> Result<InputFile> {
         let (store, size) = match self.input.store()? {
             Some(store) => (store, self.size),
             None => {
@@ -896,6 +904,7 @@ impl Source {
         self,
         kind: Kind,
         compare: bool,
+        passwords: &Passwords,
         add: &mut dyn FnMut(&str, Item, u64) -> Result<()>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Reader> {
@@ -905,10 +914,15 @@ impl Source {
             .get(6..8)
             .filter(|_| self.prefix.starts_with(b"PK\x03\x04"));
         let masked = flags.is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) & MASKED != 0);
+        let secret = self.secret;
         let mut input = match self.input {
             Input::Entry(_) | Input::Git(_) if kind == Kind::Disc => self.growing(),
             _ => self.seekable(cancel)?,
         };
+        if kind == Kind::Seven {
+            let seven = Seven::list(input, secret, passwords, add, cancel)?;
+            return Ok(Reader::Seven(seven));
+        }
         if kind == Kind::Zip {
             if masked {
                 bail!(Closed {
