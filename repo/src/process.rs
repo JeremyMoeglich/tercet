@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // Prevent console windows from flashing for background commands.
@@ -137,6 +137,23 @@ pub fn collect(
     })
 }
 
+/// For a server that may never answer. Git waits for one without an end.
+pub fn within<T>(
+    limit: Duration,
+    cancel: &impl Fn() -> bool,
+    run: impl FnOnce(&dyn Fn() -> bool) -> Result<T>,
+) -> Result<T> {
+    let start = Instant::now();
+    let late = || start.elapsed() > limit;
+    let result = run(&|| cancel() || late());
+    match result {
+        Err(_) if late() && !cancel() => {
+            Err(anyhow!("No answer within {} seconds", limit.as_secs()))
+        }
+        result => result,
+    }
+}
+
 /// A reader for [`pipe`] that keeps everything.
 pub fn all(limit: u64) -> impl FnOnce(ChildStdout) -> Result<(Vec<u8>, bool)> {
     move |out| {
@@ -225,4 +242,18 @@ pub fn pipe<T: Send>(
         let (value, stopped) = result?;
         Ok((value, stopped, status, error.join().unwrap_or_default()))
     })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_without_an_answer_says_how_long_it_had() {
+    let run = |stop: bool| {
+        let limit = Duration::from_millis(if stop { 60_000 } else { 30 });
+        within(limit, &|| stop, |cancel| {
+            collect(command("sleep").arg("20"), None, 1, cancel)
+        })
+    };
+    let error = run(false).err().unwrap().to_string();
+    assert_eq!(error, "No answer within 0 seconds");
+    assert_eq!(run(true).err().unwrap().to_string(), "Cancelled");
 }

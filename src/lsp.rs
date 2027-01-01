@@ -536,7 +536,8 @@ impl Server {
     fn receive(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<Value> {
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            ensure!(!left.is_zero() && !cancel(), "Cancelled or timed out");
+            ensure!(!cancel(), "Cancelled");
+            ensure!(!left.is_zero(), "{} did not answer in time", self.name);
             match self.rx.recv_timeout(left.min(Duration::from_millis(32))) {
                 Ok(Incoming::Response(v)) => return Ok(v),
                 Ok(Incoming::Settled { ready, failed }) => {

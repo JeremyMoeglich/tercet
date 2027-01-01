@@ -9,7 +9,7 @@ use std::{
     io::Write,
     process::Command,
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Debug)]
@@ -139,11 +139,11 @@ impl Project {
         } else {
             cmd.args(["HEAD", "refs/heads/*"]);
         }
-        let start = Instant::now();
-        let cancel = || cancel() || start.elapsed() > Duration::from_secs(30);
-        let data = git::stream(&mut cmd, None, cancel, process::all(32 << 20))
-            .and_then(|bytes| Ok(String::from_utf8(bytes)?))
-            .map_err(|e| self.failure("Could not read branches", &e))?;
+        let data = process::within(Duration::from_secs(30), &cancel, |cancel| {
+            git::stream(&mut cmd, None, cancel, process::all(32 << 20))
+        })
+        .and_then(|bytes| Ok(String::from_utf8(bytes)?))
+        .map_err(|e| self.failure("Could not read branches", &e))?;
         let mut default = "";
         let mut refs = vec![];
         for line in data.lines() {
@@ -178,10 +178,7 @@ impl Project {
                 line.strip_prefix("fatal: ")
                     .or(line.strip_prefix("error: "))
             })
-            .unwrap_or(match text.trim() {
-                "Cancelled" => "No answer from the server",
-                text => text,
-            });
+            .unwrap_or(text.trim());
         let reason = reason.strip_prefix("remote error: ").unwrap_or(reason);
         let login = ["could not read", "Authentication failed", "error: 403"];
         let mut message = format!("{what} · {reason}");

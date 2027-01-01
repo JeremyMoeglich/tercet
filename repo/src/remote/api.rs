@@ -4,7 +4,7 @@ use crate::process::{self, NotStarted};
 use serde_json::Value;
 use std::{
     process::{Command, Output},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn answer(
@@ -18,10 +18,10 @@ fn answer(
 }
 
 fn complaint(out: &Output) -> String {
-    match String::from_utf8_lossy(&out.stderr).trim() {
-        "" => out.status.to_string(),
-        text => text.to_owned(),
-    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    format!("{} ({})", said.trim(), out.status)
+        .trim()
+        .to_owned()
 }
 
 fn request(
@@ -29,9 +29,8 @@ fn request(
     input: Option<Vec<u8>>,
     cancel: &impl Fn() -> bool,
 ) -> Result<Output> {
-    let start = Instant::now();
-    process::collect(command, input, (16 << 20) + 3, || {
-        cancel() || start.elapsed() > Duration::from_secs(25)
+    process::within(Duration::from_secs(25), cancel, |cancel| {
+        process::collect(command, input, (16 << 20) + 3, cancel)
     })
 }
 
