@@ -13,7 +13,7 @@ use crate::{
     process::{Running, launcher, on_path},
     scratch::Scratch,
     search::Hit,
-    watch::Changes,
+    watch::{Changes, TICK},
 };
 use anyhow::{Context, Result, bail, ensure};
 pub use navigation::Target;
@@ -748,7 +748,7 @@ impl Checked {
         Arc::ptr_eq(version, &self.version)
             && match self.unlike.get(name) {
                 Some(then) => *then == now,
-                None => now.is_some_and(|(_, time)| time.is_some_and(|t| t < self.at)),
+                None => now.is_some_and(|(_, time)| time.is_some_and(|t| t + TICK < self.at)),
             }
     }
 
@@ -1140,6 +1140,8 @@ mod tests {
         std::fs::write(root.join("edited.rs"), "two\n")?;
         std::fs::remove_file(root.join("gone.rs"))?;
         std::fs::write(root.join("new.rs"), "new\n")?;
+        // Long enough for these to be older than what is read next.
+        std::thread::sleep(2 * TICK);
         let files = Files::Comparison(snapshot);
         let rust = Language::detect("a.rs", "");
         let mut session = Session::new(Arc::new(|_, _| {}));
@@ -1180,6 +1182,12 @@ mod tests {
         };
         let names = ["same.rs", "edited.rs", "gone.rs"];
         assert_eq!(names.map(|name| holds(&session, name)), [true; 3]);
+        // The clock of the files can be behind.
+        let same = std::fs::File::options()
+            .write(true)
+            .open(root.join("same.rs"))?;
+        same.set_modified(session.checked.as_ref().unwrap().at - TICK / 2)?;
+        assert!(!holds(&session, "same.rs"));
         for name in names {
             std::fs::write(root.join(name), "one\n")?;
         }

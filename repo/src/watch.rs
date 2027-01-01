@@ -60,8 +60,8 @@ struct Batch {
     changes: Changes,
 }
 
-// A write gets the time of the last clock tick.
-const TICK: Duration = Duration::from_millis(20);
+/// A write gets the time of the last clock tick, so it can look this much older.
+pub const TICK: Duration = Duration::from_millis(20);
 
 fn changed_since(dir: &Path, since: SystemTime) -> bool {
     let recent = |info: io::Result<Metadata>| {
