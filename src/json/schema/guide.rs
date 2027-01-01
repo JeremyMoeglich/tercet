@@ -22,6 +22,9 @@ fn text<'a>(s: &'a Value, key: &str) -> Option<&'a str> {
     s[key].as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Values to name. The schema has the others.
+const CHOICES: usize = 32;
+
 // Do not take a field's description from a different tagged variant.
 // Unknown or absent tags are inconclusive. This is not a validator.
 fn applies(schema: &Value, data: &Index, id: usize, side: usize) -> bool {
@@ -157,11 +160,7 @@ impl Guide {
                 .into_iter()
                 .flatten()
                 .chain(schema.get("const"))
-                .take(16)
             {
-                if choices.len() >= 16 {
-                    break;
-                }
                 if item.is_string() && !schema["type"].is_string() && !parts.contains(&"string") {
                     parts.push("string");
                 }
@@ -201,10 +200,13 @@ impl Guide {
             .unwrap_or_default();
         let mut details = vec![];
         if !choices.is_empty() {
-            if choices.len() == 16 {
-                choices[15] = "…".into();
-            }
-            details.push(format!("Values   {}", choices.join(", ")));
+            let more = choices.len().saturating_sub(CHOICES);
+            choices.truncate(CHOICES);
+            let more = match more {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            details.push(format!("Values   {}{more}", choices.join(", ")));
         }
         if !implicit && let Some(v) = schemas.iter().find_map(|s| s.get("default")) {
             details.push(format!("Default   {}", short(&v.to_string(), 130)));

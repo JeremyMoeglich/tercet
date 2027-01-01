@@ -189,16 +189,7 @@ impl Progress {
             if let Some(n) = v["percentage"].as_u64() {
                 *detail = format!("  {n}%");
             } else if let Some(message) = v["message"].as_str() {
-                *detail = format!(
-                    "  ·  {}",
-                    message
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .chars()
-                        .take(80)
-                        .collect::<String>()
-                );
+                *detail = format!("  ·  {}", message.lines().next().unwrap_or(""));
             }
         }
         self.publish();

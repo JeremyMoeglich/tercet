@@ -101,7 +101,7 @@ pub fn failed(stderr: &[u8]) -> anyhow::Error {
     let detail = detail.strip_prefix("Decoding error: ").unwrap_or(detail);
     let detail = detail.strip_prefix("fd:: ").unwrap_or(detail);
     let detail = detail.trim_end_matches(", patches welcome");
-    anyhow::anyhow!("{}", detail.chars().take(240).collect::<String>())
+    anyhow::anyhow!("{detail}")
 }
 
 fn ratio(text: &str) -> Option<f64> {
@@ -277,7 +277,7 @@ fn describe(track: &serde_json::Value, file: &serde_json::Value, duration: f64) 
             .flatten()
             .find(|(key, _)| key.eq_ignore_ascii_case(name));
         if let Some(text) = tag.and_then(|(_, value)| value.as_str()) {
-            tags.push([name.into(), text.chars().take(200).collect()]);
+            tags.push([name.into(), text.into()]);
         }
     }
     Track {

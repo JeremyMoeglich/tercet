@@ -485,17 +485,19 @@ impl App {
             }
         });
         if !self.picker.note(ui, count, "") {
-            let more = if files >= search::paths::LIMIT {
-                "+"
-            } else {
-                ""
+            // Less is sent from another computer.
+            let limits = match self.session.location.host() {
+                Some(_) => [crate::ssh::NAMES; 2],
+                None => [search::paths::LIMIT, search::LIMIT],
             };
+            let most = files >= limits[0] || count - files >= limits[1];
+            let more = if most { "+" } else { "" };
             let (counter, help) = if as_text {
                 ("No matches", "Enter   Search")
             } else {
                 (&*format!("{} of {count}{more}", chosen + 1), "Enter   Open")
             };
-            list_footer(ui, counter, help, |ui| {
+            let counter = list_footer(ui, counter, help, |ui| {
                 if chosen >= files || files == count || count <= fit {
                     return;
                 }
@@ -510,6 +512,9 @@ impl App {
                     self.picker.focus = true;
                 }
             });
+            if most {
+                counter.on_hover_text("There are more. Type more of the name to get to them.");
+            }
         }
         self.picker.list.chosen = chosen;
         picked

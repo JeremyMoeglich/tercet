@@ -334,7 +334,8 @@ impl App {
         let (width, rows) = if passing.lasting {
             (corner.width(), 1)
         } else {
-            (ui.max_rect().width(), 6)
+            // All of an error has to fit.
+            (ui.max_rect().width(), 24)
         };
         let mut job = text::LayoutJob::default();
         for (text, color) in passing.text {

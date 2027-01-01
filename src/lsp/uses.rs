@@ -68,10 +68,13 @@ impl Session {
         let mut kind = Kind::Value;
         let mut members = vec![];
         let mut owner = None;
+        let mut limited = false;
         if let Some((path, language, d)) = declared {
             kind = d.kind;
             members = d.members;
-            members.truncate(MEMBERS.max(d.member.map_or(0, |m| m + 1)));
+            let most = MEMBERS.max(d.member.map_or(0, |m| m + 1));
+            limited = members.len() > most;
+            members.truncate(most);
             owner = d.member.map(|m| (d.name, m));
             // A field read through a union belongs to several types, so none
             // of them can stand for it.
@@ -127,7 +130,7 @@ impl Session {
             (&a.path, a.line, a.column, i).cmp(&(&b.path, b.line, b.column, j))
         });
         found.dedup();
-        let limited = found.len() > LIMIT;
+        limited |= found.len() > LIMIT;
         found.truncate(LIMIT);
 
         let variants: Vec<_> = members
@@ -256,7 +259,7 @@ impl Session {
         )?;
         let mut found = ask(&method.relative(), place(method), REFERENCES)?;
         let mut others = HashSet::new();
-        for version in versions.into_iter().take(MEMBERS) {
+        for version in versions {
             if !same(&version) {
                 let calls = ask(&version.relative(), place(&version), REFERENCES)?;
                 others.extend(calls.into_iter().map(|h| (place(&h), h.path)));

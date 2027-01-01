@@ -144,8 +144,10 @@ fn read(source: &Source) -> Vec<Symbol> {
     }
 }
 
-fn short(name: &str) -> String {
-    name.chars().take(256).collect()
+/// A list has no room for more of a name.
+pub fn short(name: &str) -> String {
+    let end = name.char_indices().nth(256).map(|(i, _)| i);
+    end.map_or(name.into(), |end| format!("{}…", &name[..end]))
 }
 
 type Found = Result<Arc<[Symbol]>, String>;

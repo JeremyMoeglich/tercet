@@ -196,7 +196,7 @@ fn collect(entries: &Value, uri: &str, parent: &str, out: &mut Vec<Symbol>) {
             ] {
                 if let Some(first) = label.lines().next() {
                     detail.push_str("  ·  ");
-                    detail.extend(first.chars().take(120));
+                    detail.push_str(&crate::symbols::short(first));
                 }
             }
             out.push(Symbol::new(
@@ -321,7 +321,7 @@ fn declarations<'a>(
         }
     }
     for item in &mut items {
-        item.name = item.name.trim().chars().take(256).collect();
+        item.name = crate::symbols::short(item.name.trim());
     }
     items.retain(|s| !s.name.is_empty());
     Ok(items)

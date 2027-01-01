@@ -919,6 +919,8 @@ impl App {
                     }
                     let limit = if log.text.pending() {
                         "  ·  looking in changes…".into()
+                    } else if log.changed().len() >= crate::history::INITIAL {
+                        format!("  ·  changes of the latest {}", log.changed().len())
                     } else if log.page.more && !self.picker.list.query.is_empty() {
                         format!("  ·  messages of the latest {}", log.page.rows.len())
                     } else if shallow {

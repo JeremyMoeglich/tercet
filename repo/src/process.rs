@@ -295,8 +295,11 @@ pub fn pipe<T: Send>(
         let draining = tx.clone();
         let error = scope.spawn(move || {
             let mut buf = vec![];
-            let _ = err.by_ref().take(4096).read_to_end(&mut buf);
-            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            let _ = err.by_ref().take(64 << 10).read_to_end(&mut buf);
+            let rest = std::io::copy(&mut err, &mut std::io::sink()).unwrap_or_default();
+            if rest > 0 {
+                buf.extend(format!("\n… and {rest} more bytes").bytes());
+            }
             drop(draining);
             buf
         });

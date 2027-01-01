@@ -458,7 +458,7 @@ fn fold_button(
         .filter_map(|&row| {
             let raw = &t.lines[1][rows[row].b?].raw;
             let name = raw.trim().trim_end_matches([' ', '{', '(', '=']);
-            Some(name.chars().take(200).collect::<String>())
+            Some(crate::symbols::short(name))
         })
         .collect();
     let count = format!("Show {} unchanged lines", fold.rows.len());

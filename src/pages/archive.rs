@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-const MAX_FILES: usize = 100_000;
+const MAX_FILES: usize = 1_000_000;
 pub const MAX_DEPTH: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -433,7 +433,7 @@ impl Directory {
             let mut add = |name: &str, item: Item, position: u64| -> Result<()> {
                 names += name.len();
                 ensure!(
-                    names <= 32 << 20 && name.len() <= 65536,
+                    names <= 256 << 20 && name.len() <= 65536,
                     "Archive paths too large"
                 );
                 let (items, positions) = files.entry(Arc::from(name)).or_default();
