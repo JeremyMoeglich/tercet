@@ -104,7 +104,8 @@ impl Sound {
         let mut file = self.file.lock().unwrap();
         ensure!(!cancel(), "Cancelled");
         let mut cmd = video::input(&self.program, &mut file)?;
-        cmd.args(["-nostdin", "-ss", &format!("{at:.6}"), "-i", "fd:"]);
+        cmd.arg("-nostdin");
+        video::seek(&mut cmd, &file, at)?;
         cmd.args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
         // A track can start after the picture. Keep that silence.
         cmd.args(["-af", "aresample=async=1:first_pts=0"]);

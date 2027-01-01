@@ -89,6 +89,22 @@ pub fn read(
     Ok(cmd)
 }
 
+/// Start reading at this time. FFmpeg can only jump to it in a format whose
+/// parts can be decoded without those before them, and not in all of Nintendo's.
+/// It reads these from the start, which is quick for what fits on a disc.
+pub fn seek(cmd: &mut Command, file: &File, at: f64) -> Result<()> {
+    let at = format!("{at:.9}");
+    let mut start = vec![];
+    Input::File(file.try_clone()?, 0)
+        .take(4)
+        .read_to_end(&mut start)?;
+    match &start[..] {
+        b"THP\0" | b"STRM" | b"RSTM" | b"CSTM" | b"FSTM" => cmd.args(["-i", "fd:", "-ss", &at]),
+        _ => cmd.args(["-ss", &at, "-i", "fd:"]),
+    };
+    Ok(())
+}
+
 pub fn failed(stderr: &[u8]) -> anyhow::Error {
     let msg = String::from_utf8_lossy(stderr);
     if msg.contains("Protocol not found") || msg.contains("Unrecognized option") {
@@ -309,10 +325,9 @@ impl Decode {
             // Give the fps filter the frame *before* a seek too. Dropping
             // it would show the next sample when the two rates differ.
             "-noaccurate_seek",
-            "-ss",
-            &format!("{at:.9}"),
-            "-i",
-            "fd:",
+        ]);
+        seek(&mut cmd, file, at)?;
+        cmd.args([
             "-map",
             "0:V:0",
             "-an",
