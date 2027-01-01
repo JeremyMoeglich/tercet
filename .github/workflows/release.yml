@@ -60,8 +60,16 @@ jobs:
           $env:INSTALL_DIR = $dir
           python -c "import os,subprocess; exe=os.path.join(os.environ['INSTALL_DIR'],'tercet.exe'); assert subprocess.check_output([exe,'--version'],text=True).strip() == 'tercet '+os.environ['TAG'][1:]"
           if ($LASTEXITCODE) { throw "Unexpected version" }
+          $menus = @{ '*' = '%1'; 'Directory' = '%1'; 'Directory\Background' = '%V\.'; 'Drive' = '%1\.' }
+          foreach ($class in $menus.Keys) {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\$class\shell\tercet\command")
+            $expected = "`"$dir\tercet.exe`" `"$($menus[$class])`""
+            if (!$key -or $key.GetValue('') -ne $expected) { throw "Wrong menu entry for $class" }
+            $key.Close()
+          }
           $remove = Start-Process "$dir/unins000.exe" -Wait -PassThru -ArgumentList $argsList
           if ($remove.ExitCode -or (Test-Path "$dir/tercet.exe")) { throw "Uninstall failed" }
+          if ([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\*\shell\tercet')) { throw "The menu entry is still there" }
       - name: Test Linux archive and user install
         if: runner.os == 'Linux'
         run: |
@@ -71,6 +79,7 @@ jobs:
           "$RUNNER_TEMP/unpack/install.sh"
           "$HOME/.local/bin/tercet" --version
           grep -Fx "Exec=\"$HOME/.local/bin/tercet\" %f" "$XDG_DATA_HOME/applications/tercet.desktop"
+          test -x "$XDG_DATA_HOME/kio/servicemenus/tercet.desktop"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.os }}
