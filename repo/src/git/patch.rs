@@ -4,8 +4,8 @@ use super::{Change, Snapshot, found, git, raw, stream, worktree_index};
 use crate::scratch::Scratch;
 use anyhow::{Context, Result, ensure};
 use std::{
+    ffi::OsString,
     io::{self, BufRead, BufReader, Read, Write},
-    path::Path,
 };
 
 pub fn write(
@@ -119,7 +119,10 @@ fn folders(
         }
         let folder = s.folder(base).context("Not a folder on disk")?;
         symlink(folder, dir.path().join(side)).context("Could not link to the folder")?;
-        cmd.arg(Path::new(side).join(crate::files::relative(name)));
+        // A patch has forward slashes on Windows too.
+        let mut file = OsString::from(format!("{side}/"));
+        file.push(crate::files::native(name));
+        cmd.arg(file);
     }
     Ok(dir)
 }

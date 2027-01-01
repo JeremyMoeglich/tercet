@@ -120,7 +120,7 @@ fn serve(input: impl Read, mut output: Box<dyn Write + Send>, here: Here) -> Res
 }
 
 /// The other end of a connection to this computer, for tests.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn answer(
     state: &std::path::Path,
     display: &str,

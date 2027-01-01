@@ -4,7 +4,9 @@
 use eframe::egui::Context;
 #[cfg(target_os = "linux")]
 use wgpu::rwh::RawDisplayHandle;
-use wgpu::rwh::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
+#[cfg(any(target_os = "linux", windows))]
+use wgpu::rwh::RawWindowHandle;
+use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
 pub struct Raise {
     ctx: Context,

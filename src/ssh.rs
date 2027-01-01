@@ -6,7 +6,8 @@ mod files;
 mod follow;
 mod questions;
 
-#[cfg(test)]
+// This computer is the other one as well, which Windows can't be yet.
+#[cfg(all(test, unix))]
 mod tests;
 
 pub use files::{Gone, Withheld, ahead, converts_endings, downloading, link, source, sources};

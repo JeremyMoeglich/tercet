@@ -2,6 +2,7 @@
 //! alike, so each one only says how much of the last it shares and what
 //! follows.
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn shared(last: &str, path: &str) -> usize {
     let same = last.bytes().zip(path.bytes()).take_while(|(a, b)| a == b);
@@ -21,16 +22,28 @@ impl Restored {
     }
 }
 
+/// What can hold a list. A bound on references to it sends the compiler for
+/// macOS in circles.
+pub trait Paths {
+    fn each(&self) -> impl Iterator<Item = &String>;
+}
+impl Paths for Vec<String> {
+    fn each(&self) -> impl Iterator<Item = &String> {
+        self.iter()
+    }
+}
+impl Paths for BTreeSet<String> {
+    fn each(&self) -> impl Iterator<Item = &String> {
+        self.iter()
+    }
+}
+
 pub mod list {
     use super::*;
 
-    pub fn serialize<'a, C, S>(paths: &'a C, to: S) -> Result<S::Ok, S::Error>
-    where
-        &'a C: IntoIterator<Item = &'a String>,
-        S: Serializer,
-    {
+    pub fn serialize<C: Paths, S: Serializer>(paths: &C, to: S) -> Result<S::Ok, S::Error> {
         let mut last = "";
-        to.collect_seq(paths.into_iter().map(|path| {
+        to.collect_seq(paths.each().map(|path| {
             let n = shared(std::mem::replace(&mut last, path), path);
             (n, &path[n..])
         }))
@@ -51,7 +64,6 @@ pub mod list {
 /// The same with something about each path.
 pub mod map {
     use super::*;
-    use std::collections::BTreeMap;
 
     pub fn serialize<V, S>(paths: &BTreeMap<String, V>, to: S) -> Result<S::Ok, S::Error>
     where
