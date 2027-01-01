@@ -850,8 +850,8 @@ impl App {
         } else if r.view.options.terminal(t.file_info) {
             let key = ctx.format_shortcut(&keys::SWITCH_VIEW);
             return format!("Preview is read-only · {key} shows the source");
-        } else if r.view.options.format == Format::JsonFormatted {
-            "Formatted preview is read-only · Switch to JSON source to edit"
+        } else if r.view.options.format == Format::Formatted {
+            "The formatted view is read-only · Switch to the source to edit"
         } else if r.view.mode == Mode::Previous {
             "Only the newer version can be edited"
         } else if t.encoding != "UTF-8" {

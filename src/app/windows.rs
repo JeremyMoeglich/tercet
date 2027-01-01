@@ -419,7 +419,7 @@ impl App {
             // the place in hex if the folder shows the file that way too.
             Some(Document::Text(t))
                 if match self.session.view.options.format {
-                    Format::JsonFormatted | Format::Compressed => false,
+                    Format::Formatted | Format::Compressed => false,
                     _ => !t.file_info.lines || t.book.as_ref().is_none_or(|b| !b.hex),
                 } =>
             {

@@ -14,6 +14,7 @@ use super::*;
 use crate::{
     document::Navigation,
     format::FileInfo,
+    formatted,
     language::Language,
     overlap::{Overlap, Overlaps},
 };
@@ -68,7 +69,7 @@ impl Session {
         matches!(self.doc, Some(Document::Json(_)))
             && (self.archive.entry.is_some()
                 || self.history.files.back().is_some_and(|visit| {
-                    visit.options.format == Format::JsonFormatted
+                    visit.options.format == Format::Formatted
                         && visit.archive.same(&self.archive)
                         && self
                             .current
@@ -97,7 +98,7 @@ impl Session {
             Some(Document::Text(t)) if t.is_hex() => (t.file_info, Format::Hex, ""),
             Some(Document::Text(t)) => {
                 let format = match options.format {
-                    Format::JsonFormatted => Format::JsonFormatted,
+                    Format::Formatted => Format::Formatted,
                     _ if options.terminal(t.file_info) => Format::Terminal,
                     _ => Format::Text,
                 };
@@ -202,12 +203,18 @@ fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option
         }
         (Format::Image, _) if file.lines => Some(("Read the source", Format::Text, None)),
         (Format::Text, Format::Image) => Some(("Preview the image", Format::Image, None)),
-        (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => {
+        // Nobody reads a file that is a single line.
+        (Format::Text, _)
+            if formatted::offered(source) && (source == Language::XML || minified(session)) =>
+        {
+            Some((formatted::title(source), Format::Formatted, Some(source)))
+        }
+        (Format::Text | Format::Formatted, _) if source == Language::JSON => {
             Some(("Inspect JSON field in explorer", Format::JsonExplorer, None))
         }
         (Format::JsonExplorer, _) if session.formatted_return() => Some((
             "Show field in formatted JSON",
-            Format::JsonFormatted,
+            Format::Formatted,
             Some(Language::JSON),
         )),
         (Format::JsonExplorer, _) => Some((
@@ -215,6 +222,9 @@ fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option
             Format::Text,
             Some(Language::JSON),
         )),
+        (Format::Formatted, _) => {
+            Some(("Show this place in the source", Format::Text, Some(source)))
+        }
         (Format::Markdown, _) => Some((
             "Show this place in the source",
             Format::Text,
@@ -236,6 +246,14 @@ fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option
     }
 }
 
+fn minified(session: &Session) -> bool {
+    const LONG: usize = 1000;
+    let Some(Document::Text(t)) = &session.doc else {
+        return false;
+    };
+    (t.lines.iter().flatten()).any(|line| line.raw.len() > LONG)
+}
+
 // What a file that failed to open can still be read as.
 fn recovery(
     file: Option<FileInfo>,
@@ -255,10 +273,11 @@ fn recovery(
             Some(("Browse archive", Format::Archive, None))
         }
         _ if file.lines && failed != Format::Hex => {
-            // Keep the choice of JSON for a file without a language.
-            let json = matches!(failed, Format::JsonExplorer | Format::JsonFormatted)
+            // Keep the choice of a language for a file without one.
+            let chosen = matches!(failed, Format::JsonExplorer | Format::Formatted)
                 && file.language == Language::PLAIN;
-            Some(("Show source", Format::Text, json.then_some(Language::JSON)))
+            let language = chosen.then(|| options.language.unwrap_or(Language::JSON));
+            Some(("Show source", Format::Text, language))
         }
         _ => Some(("Show Hex", Format::Hex, None)),
     }
@@ -272,7 +291,7 @@ impl App {
             Some(Document::Json(_) | Document::Error { .. })
         ) {
             options.format = if self.session.formatted_return() {
-                Format::JsonFormatted
+                Format::Formatted
             } else {
                 Format::Text
             };
@@ -282,6 +301,26 @@ impl App {
             options.language = None;
         }
         self.interpret(options);
+    }
+
+    pub(super) fn can_format(&self) -> bool {
+        let r = &self.session;
+        self.loading.is_none() && matches!(&r.doc, Some(Document::Text(t)) if r.view.formattable(t))
+    }
+
+    pub(super) fn switch_formatted(&mut self) {
+        let Some(Document::Text(t)) = &self.session.doc else {
+            return;
+        };
+        let options = self.session.view.options;
+        self.interpret(Options {
+            format: match options.format {
+                Format::Formatted => Format::Text,
+                _ => Format::Formatted,
+            },
+            language: Some(options.language_of(t.file_info)),
+            ..options
+        });
     }
 
     pub(super) fn can_switch_view(&self) -> bool {
@@ -300,8 +339,8 @@ impl App {
     fn navigate_format(&mut self, options: Options) -> Option<()> {
         let r = &self.session;
         let view = &r.view;
-        let translate = (view.options.format == Format::JsonFormatted)
-            != (options.format == Format::JsonFormatted);
+        let translate =
+            (view.options.format == Format::Formatted) != (options.format == Format::Formatted);
         let doc = r.doc.as_ref()?;
         let target = options.resolve(r.display_info(&r.current.as_ref()?.path).file);
         let text = target.is_text();
@@ -342,8 +381,8 @@ impl App {
             Document::Table(_) if target == Format::Archive => None,
             Document::Archive(_) if target == Format::Table => None,
             Document::Text(t)
-                if view.json_text(t)
-                    && (options.format == Format::JsonExplorer || text && translate) =>
+                if view.json_text(t) && options.format == Format::JsonExplorer
+                    || view.formattable(t) && text && translate =>
             {
                 if view.find.open && view.focus.is_some() && view.selection.is_none() {
                     view.source_position(t)
@@ -373,7 +412,7 @@ impl App {
             visit.hit.base = side == 0;
             visit.bookmark = None;
             if translate {
-                Jump::JsonField { side, line, column }
+                Jump::Formatted { side, line, column }
             } else {
                 Jump::Line { side, line, column }
             }
@@ -402,7 +441,7 @@ impl App {
             && self.loading.is_none()
             && let Some(Document::Text(t)) = &self.session.doc
             && !t.is_hex()
-            && previous.format != Format::JsonFormatted
+            && previous.format != Format::Formatted
             && options.resolve(t.file_info) == Format::Text
         {
             self.session.view.overview = Default::default();

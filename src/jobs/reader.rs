@@ -177,7 +177,7 @@ impl Cache {
                 .and_then(|page| self.page(book, page, ticket))
                 .map(Document::Text),
             None if let Some(key) = &key
-                && !matches!(request.jump, Some(Jump::JsonField { .. }))
+                && !matches!(request.jump, Some(Jump::Formatted { .. }))
                 && let Some(i) = self.texts.iter().position(|(k, _)| k == key) =>
             {
                 Ok(Document::Text(self.texts.remove(i).unwrap().1))

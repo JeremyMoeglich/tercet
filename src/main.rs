@@ -9,6 +9,7 @@ mod document;
 mod drops;
 mod find;
 mod format;
+mod formatted;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod glibc;
 mod gutter;
@@ -76,6 +77,18 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     process::complete_path();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // For another Tercet, which waits for the answer.
+    if let [flag, language] = &args[..]
+        && flag == formatted::oxc::FLAG
+    {
+        return match formatted::oxc::serve(&language.to_string_lossy()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let window = !cli::prints(&args);
     if !window {
         connect_terminal();

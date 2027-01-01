@@ -122,7 +122,7 @@ impl View {
     pub fn comparison_jump(&self, text: &Arc<Text>) -> Option<Jump> {
         if text.book.is_some()
             || !text.file_info.source_lines()
-            || self.options.format == crate::format::Format::JsonFormatted
+            || self.options.format == crate::format::Format::Formatted
         {
             return None;
         }

@@ -382,9 +382,9 @@ pub fn open(
         return Ok(Document::Archive(dir.listing()));
     }
     let guess = entry.is_some() && request.options.format == Format::Auto;
-    let json = guess && format == Format::JsonFormatted;
+    let guessed = guess && format == Format::Formatted;
     // Formatting replaces each side in turn, but both or neither should be.
-    let plain = json.then(|| {
+    let plain = guessed.then(|| {
         sources.each_ref().map(|s| {
             let source = s.as_ref()?;
             let mut plain = Source::bytes(source.prefix.clone());
@@ -392,12 +392,13 @@ pub fn open(
             Some(plain)
         })
     });
-    let mapped = map_json(
+    let mapped = reformat(
         &mut sources,
+        options.language_of(file_info),
         [old, path],
         &mut request.jump,
         options.encoding,
-        format == Format::JsonFormatted,
+        format == Format::Formatted,
         &cancelled,
     );
     if let (Err(_), Some(plain), false) = (&mapped, plain, cancelled()) {
@@ -487,7 +488,7 @@ fn read_entry(
     Ok(values)
 }
 
-// The name of a column says little. JSON in a table is hardly ever formatted,
+// The name of a column says little. Data in a table is hardly ever laid out,
 // and what would need another file to open is shown as it is stored.
 fn describe_entry(info: &mut FileInfo, name: &str, sources: &Sources, encoding: usize) {
     let contents = FileInfo::detect("", sources, encoding);
@@ -498,7 +499,7 @@ fn describe_entry(info: &mut FileInfo, name: &str, sources: &Sources, encoding: 
     }
     let small = sources.iter().flatten().all(|s| s.size <= 64 << 20);
     info.format = match info.format {
-        Format::Text if info.language == Language::JSON && small => Format::JsonFormatted,
+        Format::Text if crate::formatted::data(info.language) && small => Format::Formatted,
         Format::Archive | Format::Video | Format::Audio => Format::Hex,
         format => format,
     };
@@ -615,25 +616,27 @@ fn read_sources(
     }
 }
 
-fn map_json(
+fn reformat(
     sources: &mut Sources,
+    language: Language,
     [old, path]: [&str; 2],
     jump: &mut Option<Jump>,
     encoding: usize,
     render: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    if render || matches!(*jump, Some(Jump::JsonField { .. })) {
+    if render || matches!(*jump, Some(Jump::Formatted { .. })) {
         for (i, (src, path)) in sources.iter_mut().zip([old, path]).enumerate() {
             let Some(source) = src else { continue };
             let point = match *jump {
-                Some(Jump::JsonField { side, line, column }) if i == side => Some((line, column)),
+                Some(Jump::Formatted { side, line, column }) if i == side => Some((line, column)),
                 _ if render => None,
                 _ => continue,
             };
             ensure!(!cancelled(), "Cancelled");
-            let target = crate::json::format::source(
+            let target = crate::formatted::source(
                 source,
+                language,
                 encoding,
                 source.inner(path),
                 render,

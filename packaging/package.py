@@ -36,6 +36,9 @@ def notices(target, destination):
         name = f"{package['name']} {package['version']}"
         packages.append(f"{name} • {package['license'] or 'see license text'}")
         root = Path(package["manifest_path"]).parent
+        # A repository of many packages has its license at the top.
+        if (package["source"] or "").startswith("git+") and not any(root.glob("LICENSE*")):
+            root = next((top for top in root.parents if any(top.glob("LICENSE*"))), root)
         for path in sorted(root.iterdir()):
             if path.is_file() and path.name.lower().startswith(("license", "licence", "notice", "copying")):
                 text = path.read_text(encoding="utf-8-sig", errors="replace").strip()

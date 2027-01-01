@@ -108,7 +108,7 @@ impl View {
         };
         let source = !hex
             && t.file_info.source_lines()
-            && self.options.format != crate::format::Format::JsonFormatted;
+            && self.options.format != crate::format::Format::Formatted;
         let git = source && hit.in_comparison(snapshot);
         let hosted =
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));

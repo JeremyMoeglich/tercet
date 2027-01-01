@@ -280,7 +280,7 @@ impl App {
             ui.horizontal(|ui| {
                 let title = if hex.is_some() {
                     "Go to byte"
-                } else if r.view.options.format == Format::JsonFormatted {
+                } else if r.view.options.format == Format::Formatted {
                     "Go to formatted line"
                 } else {
                     "Go to line"

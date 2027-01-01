@@ -82,9 +82,12 @@ impl App {
         let video = error.is::<crate::document::media::video::Problem>();
         let missing = error.downcast_ref::<crate::document::media::raster::Unreadable>();
         let read_as = r.display_info(&hit.path).format;
+        let info = r.display_info(&hit.path);
+        let language = r.view.options.language_of(info.file);
+        let unformatted = format!("Cannot format {}", language.0);
         let title = match format {
             Format::JsonExplorer => "Cannot open JSON explorer",
-            Format::JsonFormatted => "Cannot format JSON",
+            Format::Formatted => &unformatted,
             _ if video => "Cannot play this file",
             _ if read_as == Format::Image => "Cannot show this file as an image",
             _ if read_as == Format::Pdf => "Cannot show this file as a PDF",

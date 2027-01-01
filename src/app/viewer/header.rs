@@ -498,7 +498,7 @@ impl App {
         let mode = r.view.mode;
         let [before, after] = r.file_labels();
         let (first, second, paired) = match info.format {
-            Format::Text | Format::JsonFormatted | Format::Terminal | Format::Hex => {
+            Format::Text | Format::Formatted | Format::Terminal | Format::Hex => {
                 ("Unified", "Split", self.preferences.split)
             }
             Format::Image | Format::Pdf | Format::Video => {
@@ -573,7 +573,7 @@ impl App {
             )
             .on_hover_ui(|ui| {
                 ui.label(format!("{title} · View options"));
-                if info.format == Format::JsonFormatted {
+                if info.format == Format::Formatted {
                     ui.weak("Choose JSON source for original line numbers");
                 }
                 if r.current.as_ref().is_some_and(|hit| hit.external) {
@@ -654,21 +654,33 @@ impl App {
                     });
             });
         }
-        if (format.is_text() && language == Language::JSON) || format == Format::JsonExplorer {
+        let json = language == Language::JSON || format == Format::JsonExplorer;
+        let kinds: &[Format] = match format {
+            Format::Text | Format::Formatted | Format::JsonExplorer if json => {
+                &[Format::Text, Format::Formatted, Format::JsonExplorer]
+            }
+            Format::Text | Format::Formatted if formatted::offered(language) => {
+                &[Format::Text, Format::Formatted]
+            }
+            _ => &[],
+        };
+        if !kinds.is_empty() {
+            let language = if json { Language::JSON } else { language };
             ui.separator();
-            for kind in [Format::Text, Format::JsonFormatted, Format::JsonExplorer] {
+            for &kind in kinds {
                 let name = match kind {
-                    Format::Text => "JSON source",
-                    _ => kind.about().title,
+                    Format::Text => format!("{} source", language.0),
+                    _ => kind.title(language).to_owned(),
                 };
                 if ui.selectable_label(format == kind, name).clicked() {
                     options.format = kind;
-                    options.language = Some(Language::JSON);
+                    options.language = Some(language);
                     ui.close();
                 }
             }
-        } else if let Some((title, kind, language)) =
-            super::alternative(&self.session, info, *options)
+        }
+        if let Some((title, kind, language)) = super::alternative(&self.session, info, *options)
+            && !kinds.contains(&kind)
             && ui
                 .add(Button::new(title).shortcut_text(ui.ctx().format_shortcut(&keys::SWITCH_VIEW)))
                 .clicked()

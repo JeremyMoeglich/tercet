@@ -15,7 +15,7 @@ resolver = "3"
 [workspace.package]
 license = "MIT OR Apache-2.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.99"
 
 [workspace.dependencies]
 tercet-repo = { path = "repo" }
@@ -74,6 +74,14 @@ two-face = { version = "0.5.3", default-features = false, features = ["syntect-o
 rfd = "0.18"
 encoding_rs = "0.8.44"
 pulldown-cmark = { version = "0.13", default-features = false }
+# Oxfmt 0.85.0. Its formatters are only published in this repository. Their
+# parsers on crates.io take the allocator from there as well.
+oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
+oxc_diagnostics = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
+oxc_formatter = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
+oxc_formatter_core = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
+oxc_formatter_css = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
+oxc_formatter_htmlish = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
 tree-sitter = "0.27.3"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
@@ -83,7 +91,7 @@ dunce.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "stdio"] }
+rustix = { workspace = true, features = ["fs", "process", "stdio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -107,6 +115,9 @@ tercet-repo = { workspace = true, features = ["fixtures"] }
 
 [build-dependencies]
 winresource = "0.1"
+
+[patch.crates-io]
+oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "986827e17eb0e6e16d42c7a26da177e85f7f8f6c" }
 
 [profile.dev]
 debug = 0

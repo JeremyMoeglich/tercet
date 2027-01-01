@@ -117,7 +117,7 @@ impl View {
         snapshot: Option<&crate::git::Snapshot>,
     ) -> Option<Position> {
         if t.is_hex()
-            || self.options.format == crate::format::Format::JsonFormatted
+            || self.options.format == crate::format::Format::Formatted
             || self
                 .selection
                 .is_some_and(|s| s.kind == SelectionKind::Dragging)
@@ -708,7 +708,7 @@ impl View {
         self.paging.target = None;
         self.paging.motions.clear();
         match jump {
-            Jump::Start | Jump::Related { .. } | Jump::JsonField { .. } => {
+            Jump::Start | Jump::Related { .. } | Jump::Formatted { .. } => {
                 self.jump(t, None, false, 0)
             }
             Jump::Lines { side, first, .. } => self.jump(t, Some(first), side == 0, 0),

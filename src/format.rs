@@ -70,8 +70,9 @@ formats! {
     Archive: "Archive", "Archive", File, "ZIP, tar, ISO", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar", "iso", "gcm", "arc"], ["disc"];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];
-    JsonFormatted: "Formatted JSON", "Formatted", ListTree, "", [],
-        ["pretty", "pretty print", "format", "json format"];
+    /// Called by its language.
+    Formatted: "", "Formatted", ListTree, "", [],
+        ["pretty", "pretty print", "format", "json format", "minified"];
     Markdown: "Markdown preview", "Preview", FileText, "", [], ["md", "rendered", "readme"];
     /// Text in the colors that a program printed.
     Terminal: "Terminal output", "Preview", FileText, "", ["ansi"], ["escape codes", "colors"];
@@ -79,7 +80,7 @@ formats! {
 
 impl Format {
     pub fn is_text(self) -> bool {
-        matches!(self, Self::Text | Self::JsonFormatted | Self::Terminal)
+        matches!(self, Self::Text | Self::Formatted | Self::Terminal)
     }
     pub fn has_encoding(self) -> bool {
         self.is_text() || matches!(self, Self::JsonExplorer | Self::Markdown)
@@ -88,6 +89,7 @@ impl Format {
     pub fn title(self, language: Language) -> &'static str {
         match self {
             Self::Text => language.0,
+            Self::Formatted => crate::formatted::title(language),
             _ => self.about().title,
         }
     }
@@ -333,7 +335,7 @@ impl Options {
             // Terminal output has the same ones.
             Format::Lines if detected.lines && detected.format != Format::Terminal => Format::Text,
             Format::Lines => Format::Auto,
-            Format::Auto if detected.format == Format::JsonFormatted => detected.format,
+            Format::Auto if detected.format == Format::Formatted => detected.format,
             format => format,
         };
         self

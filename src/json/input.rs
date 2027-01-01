@@ -8,13 +8,18 @@ use std::{borrow::Cow, ops::Range};
 // A nested object or a JSON Lines record can start partway through
 // the document. Report its physical line so Show source lands there.
 #[derive(Debug)]
-pub(super) struct Problem(usize, String);
+pub struct Problem(usize, String);
 impl Problem {
     pub fn after(prefix: &str, message: impl Into<String>) -> Self {
         Self(
             prefix.bytes().filter(|&b| b == b'\n').count() + 1,
             message.into(),
         )
+    }
+
+    /// Lines count from one.
+    pub fn on(line: usize, message: impl Into<String>) -> Self {
+        Self(line, message.into())
     }
 }
 
@@ -55,12 +60,12 @@ pub fn begins(head: &str) -> bool {
             .all(|value| value.map_or_else(|e| e.is_eof(), |_| true))
 }
 
-pub(super) fn range(source: &str, part: &str) -> Range<usize> {
+pub fn range(source: &str, part: &str) -> Range<usize> {
     let start = part.as_ptr() as usize - source.as_ptr() as usize;
     start..start + part.len()
 }
 
-pub(super) fn offset(source: &str, line: usize, column: usize) -> usize {
+pub fn offset(source: &str, line: usize, column: usize) -> usize {
     let mut at = source
         .split_inclusive('\n')
         .take(line)
@@ -77,7 +82,7 @@ pub(super) fn offset(source: &str, line: usize, column: usize) -> usize {
     at
 }
 
-pub(super) fn position(before: &str) -> (usize, usize) {
+pub fn position(before: &str) -> (usize, usize) {
     let line = before.bytes().filter(|&b| b == b'\n').count();
     let column = before.rsplit('\n').next().unwrap().encode_utf16().count();
     (line, column)
@@ -86,11 +91,7 @@ pub(super) fn position(before: &str) -> (usize, usize) {
 // Locate one field across pretty printing. Comments, whitespace and
 // optional separators can move or disappear. The values keep their
 // original spelling. Never keep a second source map for a large file.
-pub(super) fn translate(
-    from: &str,
-    to: &str,
-    (line, col): (usize, usize),
-) -> Option<(usize, usize)> {
+pub fn translate(from: &str, to: &str, (line, col): (usize, usize)) -> Option<(usize, usize)> {
     fn significant(s: &str) -> impl Iterator<Item = &str> {
         tokens(s).filter(|token| !token.starts_with('/') && *token != ",")
     }

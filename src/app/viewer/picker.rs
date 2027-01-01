@@ -38,7 +38,10 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     {
         add(Format::Text, Some(Language::JSON));
         add(Format::JsonExplorer, None);
-        add(Format::JsonFormatted, Some(Language::JSON));
+    }
+    let language = options.language.unwrap_or(file.language);
+    if formatted::offered(language) {
+        add(Format::Formatted, Some(language));
     }
     if options.format != Format::Auto && options.format != Format::Text
         || options.language.is_some()
@@ -72,7 +75,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
         }
         list.push(Options {
             format,
-            language: (format == Format::JsonFormatted).then_some(Language::JSON),
+            language: (format == Format::Formatted).then_some(Language::JSON),
             encoding: options.encoding,
         });
     }
@@ -250,7 +253,7 @@ mod tests {
         let json = list("a.json", "");
         assert_eq!(json[1].language, Some(Language::JSON));
         assert_eq!(json[2].format, Format::JsonExplorer);
-        assert_eq!(json[3].format, Format::JsonFormatted);
+        assert_eq!(json[3].format, Format::Formatted);
         assert_eq!(list("data.json", "pretty")[0], json[3]);
         assert_eq!(list("data.json", "json")[0].format, Format::Text);
         assert_eq!(list("foo", "pdf")[0].format, Format::Pdf);

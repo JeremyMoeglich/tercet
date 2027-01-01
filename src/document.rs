@@ -150,7 +150,7 @@ pub enum Jump {
     },
     // Resolve this position between JSON source and its formatted
     // presentation on the loader, before finding the destination page.
-    JsonField {
+    Formatted {
         side: usize,
         line: usize,
         column: usize,

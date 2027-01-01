@@ -281,9 +281,15 @@ A comparison of two pages marks the words that differ, and Alt+Down steps throug
 
 A log written for a terminal shows its colors instead of the escape codes, and a progress bar appears once, as it ended. A comparison starts with the source, because the preview hides a change of color alone. Patches color added and removed lines.
 
+### Formatted code and data
+
+Minified files are readable as **Formatted**. That's in the view menu and **F1** for JSON, XML, CSS, SCSS, LESS, JavaScript, TypeScript, HTML, Vue and Svelte, and beside the view menu for XML and wherever a file has very long lines. You stay at the place you were reading, and comparisons work too, also of two files that are a single line each. The file itself never changes.
+
+In JSON and XML, only the space between the parts changes. The others are laid out by [Oxc](https://oxc.rs), which also unifies quotes, semicolons and the spelling of numbers, so check such a detail in the source.
+
 ### JSON and schemas
 
-**F12** goes from a place in the text to the same field in the **Explorer**, and back. **Formatted JSON** makes minified data readable. In the explorer, Ctrl+F also takes a pointer like `/users/1/name`, and Ctrl+Shift+C copies one. Records are named by what tells them apart, so an agent transcript reads as `user`, `assistant tool_use Bash` and so on. **Related values** lists the selected field in every record that has it, and Ctrl+Up and Ctrl+Down step through them.
+**F12** goes from a place in the text to the same field in the **Explorer**, and back. In the explorer, Ctrl+F also takes a pointer like `/users/1/name`, and Ctrl+Shift+C copies one. Records are named by what tells them apart, so an agent transcript reads as `user`, `assistant tool_use Bash` and so on. **Related values** lists the selected field in every record that has it, and Ctrl+Up and Ctrl+Down step through them.
 
 In a comparison, **Changes only** hides everything else. Object order, whitespace and comments don't count as changes. Records are paired by a unique `id`, or else by how alike they are.
 

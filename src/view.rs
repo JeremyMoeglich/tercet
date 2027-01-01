@@ -269,6 +269,10 @@ impl View {
         let columns = s.range(t, s.head.0, side)?;
         crate::find::seed(t, side, row.line(side)?, columns)
     }
+    /// Whether this has a formatted view or is one.
+    pub fn formattable(&self, t: &Text) -> bool {
+        !t.is_hex() && crate::formatted::offered(self.options.language_of(t.file_info))
+    }
     pub fn json_text(&self, t: &Text) -> bool {
         !t.is_hex() && self.options.language_of(t.file_info) == crate::language::Language::JSON
     }

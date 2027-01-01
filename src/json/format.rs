@@ -3,7 +3,6 @@ use super::input;
 pub(super) use crate::theme::{FUNCTION as BOOLEAN, MODIFIER as NULL};
 use crate::{
     document::{Line, Spans},
-    pages::Source,
     theme::{
         CODE, COMMENT, CONSTANT as NUMBER, KEYWORD as ESCAPE, MEMBER as KEY, PUNCTUATION, STRING,
     },
@@ -94,7 +93,7 @@ fn push_comment(out: &mut String, comment: &str, depth: usize) {
     }
 }
 
-pub(super) fn pretty(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> Result<String> {
+pub fn pretty(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> Result<String> {
     let clean = input::clean(raw, &cancel)?;
     // Blank lines group a file kept by hand, which often has comments.
     let blank_lines = matches!(clean, Cow::Owned(_));
@@ -134,47 +133,6 @@ pub(super) fn pretty(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> Resul
         output.push('\n');
     }
     Ok(output)
-}
-
-// Preserve the source encoding label in the UI. Downstream diffing and
-// paging always read the formatter's output as UTF-8.
-pub fn source(
-    src: &mut Source,
-    encoding: usize,
-    path: &str,
-    render: bool,
-    point: Option<(usize, usize)>,
-    cancel: impl Fn() -> bool,
-) -> Result<Option<(usize, usize)>> {
-    let enc = src.encoding(encoding);
-    // Keep the original file and bytes when leaving a preview. Returning
-    // to source must also work if the file became invalid in the meantime.
-    src.buffer()?;
-    let text = enc.decode_with_bom_removal(&src.prefix).0;
-    let formatted = if text.trim().is_empty() {
-        String::new()
-    } else {
-        match pretty(&text, input::lines_path(path), &cancel) {
-            Ok(value) => value,
-            Err(error) if render => return Err(error.context("Cannot format JSON")),
-            Err(_) => return Ok(None),
-        }
-    };
-    ensure!(!cancel(), "Cancelled");
-    let mapped = point.and_then(|p| {
-        if render {
-            input::translate(&text, &formatted, p)
-        } else {
-            input::translate(&formatted, &text, p)
-        }
-    });
-    if render {
-        let secret = src.secret;
-        *src = Source::bytes(formatted.into_bytes());
-        src.original_encoding = Some(enc.name());
-        src.secret = secret;
-    }
-    Ok(mapped)
 }
 
 // A linear scanner for JSON and JSONC. The spans use UTF-8 byte offsets,
@@ -351,6 +309,7 @@ impl Lexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::Source;
     #[test]
     fn expands_every_level_and_keeps_literals_and_comments() -> Result<()> {
         let text = r#"// header
@@ -419,37 +378,6 @@ mod tests {
         ] {
             assert!(pretty(invalid, false, || false).is_err(), "{invalid}");
         }
-        Ok(())
-    }
-
-    #[test]
-    fn format_both_encodings_before_diffing() -> Result<()> {
-        let text = r#"{"key":"λ","on":false}"#;
-        let old = text.as_bytes().to_vec();
-        let new = format!("\u{feff}{}", text.replace("false", "true"))
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
-        let mut sides = [String::new(), String::new()];
-        for (i, bytes) in [old, new].into_iter().enumerate() {
-            let mut input = Source::bytes(bytes.clone());
-            let start = Some((0, 16));
-            let point = source(&mut input, 0, "data.json", true, start, || false)?;
-            assert_eq!(point, Some((2, 8)));
-            let mut raw = Source::bytes(bytes.clone());
-            assert_eq!(
-                source(&mut raw, 0, "data.json", false, point, || false)?,
-                start
-            );
-            assert_eq!(raw.all()?, bytes);
-            assert_eq!(input.original_encoding, Some(["UTF-8", "UTF-16LE"][i]));
-            assert_eq!(input.encoding(2), encoding_rs::UTF_8);
-            sides[i] = String::from_utf8(input.all()?)?;
-        }
-        let diff = crate::document::Text::new(&sides[0], &sides[1], "json");
-        assert_eq!(diff.unified.iter().filter(|r| r.changed).count(), 2);
-        assert_eq!(diff.lines[0][1].raw, "  \"key\": \"λ\",");
-        assert_eq!(diff.lines[1][2].raw, "  \"on\": true");
         Ok(())
     }
 

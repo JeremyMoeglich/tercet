@@ -122,6 +122,9 @@ detection next to it. Decoding belongs in document loading and presentation in
 leads to. Keep the detected type distinct from the chosen display, since an XLSX
 workbook can also be read as a ZIP.
 
+- **Text laid out again** belongs to [formatted](../src/formatted.rs), with a
+  parser made for the language. One that can crash on a nested file runs in a
+  process of its own, as Oxc does.
 - **Something between the bytes and their text**, such as compression or
   terminal codes, belongs to the [source](../src/pages/source.rs). Paging, Find,
   selection and comparison then work on the result without knowing.

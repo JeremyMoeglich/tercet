@@ -65,14 +65,15 @@ impl Gutter {
                 return;
             };
             let path = source.inner(&path);
-            if options.format == Format::JsonFormatted
-                && crate::json::format::source(
+            if options.format == Format::Formatted
+                && crate::formatted::source(
                     &mut source,
+                    options.language_of(text.file_info),
                     options.encoding,
                     path,
                     true,
                     None,
-                    || weak.strong_count() == 0,
+                    &|| weak.strong_count() == 0,
                 )
                 .is_err()
             {

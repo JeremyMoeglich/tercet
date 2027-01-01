@@ -260,7 +260,7 @@ impl View {
             .max();
         let digits = last.unwrap_or(1).max(1).ilog10() + 1;
         let column = 11. + 7. * digits.max(3) as f32;
-        let numbers = !t.is_hex() && self.options.format != Format::JsonFormatted;
+        let numbers = !t.is_hex() && self.options.format != Format::Formatted;
         let second = if comparison && middle.is_none() {
             column
         } else {

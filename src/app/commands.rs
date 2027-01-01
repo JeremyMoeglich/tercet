@@ -45,6 +45,7 @@ pub(super) enum Action {
     StepChange(bool),
     ExploreJson,
     SwitchView,
+    Formatted,
     JsonPointer,
     JsonValue,
     StepResult(bool),
@@ -99,6 +100,7 @@ const COMMANDS: &[Command] = &[
         Some(keys::SWITCH_VIEW),
         SwitchView,
     ),
+    ("Show formatted", None, Formatted),
     (
         "Go to definition or open link",
         Some(keys::DEFINITION),
@@ -436,7 +438,7 @@ impl App {
                 r.change().is_some_and(|c| c.has_patch(true)) && self.available(CopyLocation)
             }
             LineOrigin if !r.in_comparison() || !r.in_git() => false,
-            CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
+            CopyLocation | LineOrigin if r.view.options.format == Format::Formatted => false,
             LineOrigin | CopyLocation => {
                 matches!(&r.doc, Some(Document::Text(t)) if t.file_info.source_lines() && !t.is_hex() && r.view.location(t).is_some())
             }
@@ -503,15 +505,19 @@ impl App {
                 self.loading.is_none()
                     && match &r.doc {
                         Some(Document::Json(_)) => true,
-                        Some(Document::Error { .. }) => matches!(
-                            r.view.options.format,
-                            Format::JsonExplorer | Format::JsonFormatted
-                        ),
+                        Some(Document::Error { .. }) => match r.view.options.format {
+                            Format::JsonExplorer => true,
+                            Format::Formatted => {
+                                r.view.options.language == Some(crate::language::Language::JSON)
+                            }
+                            _ => false,
+                        },
                         Some(Document::Text(t)) => r.view.json_text(t),
                         _ => false,
                     }
             }
             SwitchView => self.can_switch_view(),
+            Formatted => self.can_format(),
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             Find => r.can_find() || matches!(&r.doc, Some(Document::Archive(_))),
             StepMatch(_) => r.can_find(),
@@ -675,6 +681,7 @@ impl App {
             ExploreJson if r.formatted_return() => "Show field in formatted JSON",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
             ExploreJson if matches!(&r.doc, Some(Document::Error { .. })) => "Show JSON source",
+            Formatted if r.view.options.format == Format::Formatted => "Show source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => {
                 return format!("{} only", r.side_labels()[0]).into();
@@ -1044,6 +1051,7 @@ impl App {
             }
             ExploreJson => self.explore_json(),
             SwitchView => self.switch_view(),
+            Formatted => self.switch_formatted(),
             StepMatch(back) => self.session.step_match(back),
             JsonPointer => {
                 if let Some(Document::Json(e)) = &self.session.doc {
