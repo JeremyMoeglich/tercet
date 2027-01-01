@@ -100,6 +100,9 @@ call, so that nothing is searched, compared or saved in a second way.
 - **Nothing large is sent before the reader asks.** The server refuses it as
   well, whatever the window wants. Something new that reads files, or reads them
   ahead, goes through the [same limit](../src/ssh/files.rs).
+- **Only the reader connects.** `ssh::connect` makes one attempt and belongs to
+  opening a place, Connect and Ctrl+R. Everything else waits for that one or
+  fails with the reason, and what is on screen stays.
 - **Never wait for it while drawing.** An answer takes a round trip, or doesn't
   come. That is why typing doesn't work there yet, since every key is saved.
 - **Everything goes through one compressed stream**, which remembers the last

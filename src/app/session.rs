@@ -214,6 +214,11 @@ impl Session {
         self.location.scanned() && !self.snapshot_only()
     }
 
+    /// Why the computer with these files can't be reached.
+    pub fn offline(&self) -> Option<String> {
+        crate::ssh::problem(self.location.host()?)
+    }
+
     pub fn disk_list(&self) -> bool {
         self.list.all() && !self.snapshot()
     }

@@ -1,6 +1,6 @@
 //! Everything that is asked once, from a search to the history of a file.
 use super::{
-    Asked, Cancel, Connection, connect,
+    Asked, Cancel, Connection, HOSTS, connect, connection,
     files::{At, Gone},
     reach, ready, there, unexpected,
 };
@@ -54,10 +54,11 @@ pub struct Named {
     pub project: Option<remote::Link>,
 }
 
-/// Open something on this computer the way its own command line would. This
+/// Open something on that computer the way its own command line would. This
 /// connects if there is no connection.
 pub fn open(host: &str, args: Vec<String>, terminal: bool, cancel: Cancel) -> Result<Named> {
-    let connection = connect(host, terminal, cancel)?;
+    connect(host, terminal);
+    let connection = connection(host, cancel)?;
     match connection.get(Ask::Open { args }, cancel)?.0 {
         Say::Place(place) => Ok(Named {
             location: here(&connection, &place.location),
@@ -87,10 +88,14 @@ pub fn around(file: &Path, line: Option<usize>, column: usize) -> Result<Opened>
 }
 
 /// What could come next in a path. Typing one may be the first thing that
-/// happens over there.
+/// happens over there, but another letter is no reason to try again.
 pub fn list(folder: &Path, cancel: Cancel) -> Result<Vec<Item>> {
     let (host, folder) = host::split(folder).context("This is not on another computer")?;
-    let connection = connect(host, false, cancel)?;
+    let asked = HOSTS.lock().unwrap().contains_key(host);
+    if !asked {
+        connect(host, false);
+    }
+    let connection = connection(host, cancel)?;
     let ask = Ask::List {
         folder: folder.into(),
         limit: ROWS,

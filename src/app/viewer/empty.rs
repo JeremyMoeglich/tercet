@@ -159,17 +159,19 @@ impl App {
             if problem.title == problem.detail {
                 // The title says it all.
             } else if matches!(problem.action, commands::Action::Refresh) {
-                ui.add(Label::new(label(problem.detail, DIM)).wrap());
+                ui.add(Label::new(label(problem.detail.as_ref(), DIM)).wrap());
             } else {
-                title.on_hover_text(problem.detail);
+                title.on_hover_text(problem.detail.as_ref());
             }
             ui.add_space(6.);
             let gone = matches!(r.issue, Some((crate::jobs::Issue::Removed(_), _)));
+            let offline = r.offline().is_some();
             let open = matches!(problem.action, commands::Action::Open(Dialog::Places));
             if let Some(action) = problem.control(ui, self.busy) {
                 self.run(ui.ctx(), action);
             }
             if !gone
+                && !offline
                 && self.session.location.comparison().is_some()
                 && button(ui, "Browse files on disk", false).clicked()
             {

@@ -196,7 +196,7 @@ impl Jobs {
         let wake = ctx.clone();
         let (events, send) = Inbox::new(move || wake.request_repaint());
         let (language, language_rx) = mpsc::channel();
-        let scan = scan::Scanner::new(send.clone());
+        let scan = scan::Scanner::logged(send.clone());
         let filters = Generation::default();
         let filter = browser::start(filters.clone(), send.clone());
         let active_file = Generation::default();
@@ -344,27 +344,6 @@ impl Jobs {
     ) {
         self.scan.submit(location, previous, preview);
     }
-    /// Connects again for files that are only watched. A comparison does this
-    /// while it follows. Anything may have changed by then.
-    pub fn reconnect(&self, host: String) {
-        self.background(self.scan.generation.start(), move |stale| {
-            let mut pause = Duration::from_secs(1);
-            loop {
-                let next = Instant::now() + pause;
-                while Instant::now() < next {
-                    if stale() {
-                        return None;
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                if ssh::connect(&host, false, stale).is_ok() {
-                    return Some(Event::Disk(Changes::All));
-                }
-                pause = (2 * pause).min(ssh::RARELY);
-            }
-        });
-    }
-
     /// For this computer. Another one checks its own.
     pub fn check_marks(&self, s: Arc<Snapshot>, check: marks::Check) {
         self.background(self.scan.generation.current(), move |cancel| {

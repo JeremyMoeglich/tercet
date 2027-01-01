@@ -10,7 +10,7 @@ pub(super) enum Notice {
 
 pub(super) struct Warning<'a> {
     pub title: Cow<'a, str>,
-    pub detail: &'a str,
+    pub detail: Cow<'a, str>,
     pub action: Action,
     button: Cow<'static, str>,
 }
@@ -43,22 +43,31 @@ impl App {
 
     pub(super) fn unavailable(&self) -> bool {
         let r = &self.session;
-        !r.disk_list() && r.s.is_none() && r.current.is_none() && r.issue.is_some()
+        let nothing = match r.disk_list() {
+            true => r.offline().is_some() && r.list.rows().is_empty(),
+            false => r.s.is_none() && r.issue.is_some(),
+        };
+        nothing && r.current.is_none()
     }
 
     pub(super) fn warning(&self) -> Option<Warning<'_>> {
         let r = &self.session;
-        let (issue, detail) = match &r.issue {
-            Some((cause, detail)) => (cause, detail),
-            None => {
-                let (cause, detail) = match &r.list.tree().warning {
-                    Some(detail) => (&Issue::Folder, detail),
-                    None => (&Issue::Watch, r.disk_warning.as_ref()?),
-                };
-                let host = r.location.host();
-                let lost = host.is_some_and(|host| crate::ssh::ready(host).is_none());
-                (if lost { &Issue::Connection } else { cause }, detail)
+        if let Some(host) = r.location.host() {
+            let shown = r.issue.is_some() || r.current.is_some() || !r.list.rows().is_empty();
+            let connecting = shown && crate::ssh::connecting(host);
+            if let Some(reason) = r.offline().or(connecting.then(|| "Connecting".into())) {
+                return Some(Warning {
+                    title: format!("Not connected to {}", crate::host::name(host)).into(),
+                    detail: reason.into(),
+                    action: Action::Refresh,
+                    button: "Connect".into(),
+                });
             }
+        }
+        let (issue, detail) = match (&r.issue, &r.list.tree().warning) {
+            (Some((cause, detail)), _) => (cause, detail),
+            (None, Some(detail)) => (&Issue::Folder, detail),
+            (None, None) => (&Issue::Watch, r.disk_warning.as_ref()?),
         };
         let title = if r.s.is_some() {
             "Comparison out of date"
@@ -98,14 +107,6 @@ impl App {
                 main.as_ref()
                     .map_or(Action::Open(Dialog::Places), |_| Action::MainWorktree),
             ),
-            Issue::Connection => {
-                let host = crate::host::name(r.location.host().unwrap_or_default());
-                (
-                    format!("Not connected to {host}").into(),
-                    "Connect",
-                    Action::Refresh,
-                )
-            }
             Issue::Folder => (
                 "Some files could not be listed".into(),
                 "Refresh",
@@ -126,11 +127,12 @@ impl App {
                     Action::Refresh,
                 )
             }
-            Issue::Scan => (title.into(), "Retry", Action::Refresh),
+            // It is connected again and the comparison is on its way.
+            Issue::Scan | Issue::Connection => (title.into(), "Retry", Action::Refresh),
         };
         Some(Warning {
             title,
-            detail,
+            detail: detail.into(),
             action,
             button: button.into(),
         })
@@ -150,7 +152,7 @@ impl App {
             return Some(Warning {
                 title: "Server unavailable · viewing saved revision".into(),
                 button: "Retry".into(),
-                detail,
+                detail: detail.into(),
                 action: Action::Refresh,
             });
         } else {
@@ -167,7 +169,7 @@ impl App {
         Some(Warning {
             title: title.into(),
             button,
-            detail: &comparison.target,
+            detail: comparison.target.as_str().into(),
             action: Action::Open(Dialog::Checkout),
         })
     }
@@ -194,7 +196,10 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     let width = (ui.available_width() + 12.) / count as f32 - 12.;
                     let tracking = &self.session.tracking;
-                    let busy = self.busy || (tracking.error.is_some() && tracking.next.is_none());
+                    let host = self.session.location.host();
+                    let busy = self.busy
+                        || host.is_some_and(crate::ssh::connecting)
+                        || (tracking.error.is_some() && tracking.next.is_none());
                     for (i, warning) in warnings.into_iter().flatten().enumerate() {
                         if i > 0 {
                             ui.separator();
@@ -213,7 +218,7 @@ impl App {
                                     .truncate()
                                     .show_tooltip_when_elided(false),
                             )
-                            .on_hover_text(warning.detail);
+                            .on_hover_text(warning.detail.as_ref());
                         });
                     }
                 })

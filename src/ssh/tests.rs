@@ -470,7 +470,7 @@ fn a_lost_connection_ends_what_waits_and_keeps_what_was_read() -> Result<()> {
         },
         vec![],
     ));
-    first.end();
+    first.end(None);
     let said = reports.try_iter().filter(|(server, _)| *server == name);
     let said: Vec<_> = said.map(|(_, status)| status).collect();
     assert_eq!(said, [Some("Indexing".into()), None]);
@@ -481,13 +481,23 @@ fn a_lost_connection_ends_what_waits_and_keeps_what_was_read() -> Result<()> {
     // What was read is still here.
     let read = contents(Source::version(&s, false, "file", || false)?)?;
     assert_eq!(read.len(), text.len() + 5);
-    // One attempt to connect again, and then nothing waits for another.
-    for _ in 0..2 {
-        assert!(Source::follow(&root, "file").is_err());
-        assert!(matches!(HOSTS.lock().unwrap()[&host], State::Failed(_)));
+    // Whatever needs the connection says that it is lost and makes no other.
+    let files = Files::Folder(root.clone());
+    let errors = [
+        Source::follow(&root, "file").err(),
+        tree(&files, "", &Default::default(), NEVER).err(),
+        list(&root, NEVER).err(),
+        mark(&s, vec!["file".into()], true, None, NEVER).err(),
+    ];
+    for error in errors {
+        assert_eq!(Some(error.unwrap().to_string()), problem(&host));
     }
-    retry(&host);
-    assert!(!HOSTS.lock().unwrap().contains_key(&host));
+    assert!(matches!(HOSTS.lock().unwrap()[&host], State::Ready(_)));
+    // The reader asks for one attempt, which can't work in a test.
+    connect(&host, false);
+    let refused = Source::follow(&root, "file").err().unwrap().to_string();
+    assert!(refused.contains("No SSH in tests"), "{refused}");
+    assert_eq!(problem(&host), Some(refused));
 
     let second = plug_in(&host, state.path())?;
     let following = Following::new(root, Local::All.comparison());
@@ -504,12 +514,42 @@ fn a_lost_connection_ends_what_waits_and_keeps_what_was_read() -> Result<()> {
 fn a_refusal_names_the_reason() {
     let because = |code, said| refused("me@pc:22", Some(code), said);
     assert_eq!(
-        because(127, "sh: line 1: exec: tercet: not found\n"),
-        "Tercet isn’t installed on pc. It has to be there as well"
+        because(
+            127,
+            "sh: line 1: exec: tercet: not found (exit status: 127)"
+        ),
+        "Tercet isn’t installed on pc. It has to be there as well\n\
+         sh: line 1: exec: tercet: not found (exit status: 127)"
     );
-    assert!(because(1, "Unknown option --stdio\n").contains("too old"));
+    assert!(because(1, "Unknown option --stdio").contains("too old"));
     assert_eq!(
-        because(255, "Warning: x\nme@pc: Permission denied (publickey).\n\n"),
-        "Could not connect to pc · me@pc: Permission denied (publickey)."
+        because(
+            255,
+            "Warning: x\nme@pc: Permission denied. (exit status: 255)"
+        ),
+        "Could not connect to pc · Warning: x\nme@pc: Permission denied. (exit status: 255)"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_ends_has_said_everything() -> Result<()> {
+    // Something that it leaves behind can go on holding its output.
+    let script =
+        "(while sleep .01; do echo more >&2; done) >/dev/null & echo one >&2; echo two >&2; exit 3";
+    for _ in 0..3 {
+        let (said, theirs) = Said::listen()?;
+        let mut command = process::command("sh");
+        command.args(["-c", script]).stderr(theirs);
+        let child = process::spawn(&mut command)?;
+        drop(command);
+        let (code, reason) = Process { child, said }.end();
+        assert_eq!(code, Some(3));
+        assert!(
+            reason.starts_with("one\n") && reason.contains("two"),
+            "{reason}"
+        );
+        assert!(reason.ends_with(" (exit status: 3)"), "{reason}");
+    }
+    Ok(())
 }

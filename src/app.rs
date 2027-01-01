@@ -314,6 +314,7 @@ impl App {
                 a.open_link(&cc.egui_ctx, link);
             }
         } else {
+            a.connect();
             a.scan(None);
             match file {
                 Some(file) => a.open_position(file),
@@ -349,8 +350,10 @@ impl App {
     fn refresh(&mut self) {
         self.notice = None;
         if let Some(host) = self.session.location.host() {
-            crate::ssh::retry(host);
+            // The reader may be tired of waiting for this one.
+            crate::ssh::give_up(host);
         }
+        self.connect();
         if self.session.disk() {
             self.sources_changed(crate::watch::Changes::All);
         }
@@ -358,6 +361,13 @@ impl App {
             self.session.tracking.refresh();
         }
         self.scan(None);
+    }
+    /// Only for the reader who opens a place or asks for it. Nothing logs in
+    /// to another computer by itself.
+    fn connect(&self) {
+        if let Some(host) = self.session.location.host() {
+            crate::ssh::connect(host, false);
+        }
     }
     // Resuming only finishes the analysis of commits that were fetched.
     fn scan(&mut self, resume: Option<Arc<Snapshot>>) {
@@ -507,6 +517,9 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.leave_marks();
         self.owner.shutdown();
+        if let Some(host) = self.session.location.host() {
+            crate::ssh::give_up(host);
+        }
         self.drops = Default::default();
         self.jobs.shutdown();
     }

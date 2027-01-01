@@ -50,7 +50,7 @@ impl There {
         self.list.is_some() || self.file.is_some()
     }
 
-    // The window lists and reads again once there is a connection.
+    // The window lists and reads again once the reader has connected.
     fn poll(&mut self, emit: &Emit) {
         if let Some((id, watch, rows)) = &mut self.list {
             match watch.next() {

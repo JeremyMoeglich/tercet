@@ -1,5 +1,5 @@
 use super::*;
-use crate::{host, ssh};
+use crate::ssh;
 use crate::{location::Location, pair, process, remote};
 use std::{sync::Mutex, time::SystemTime};
 
@@ -45,12 +45,22 @@ struct Analysis {
 #[derive(Clone)]
 struct Worker {
     emit: Emit,
+    log: bool,
     analyze: Sender<Analysis>,
     session: Arc<remote::Session>,
 }
 
 impl Scanner {
     pub fn new(emit: Emit) -> Self {
+        Self::start(emit, false)
+    }
+
+    /// For a window, which can have a terminal to tell how long each scan took.
+    pub fn logged(emit: Emit) -> Self {
+        Self::start(emit, true)
+    }
+
+    fn start(emit: Emit, log: bool) -> Self {
         let (queue, rx) = mpsc::channel::<(Scan, Receiver<()>)>();
         let rx = Arc::new(Mutex::new(rx));
         let (analyze, work) = mpsc::channel::<Analysis>();
@@ -74,6 +84,7 @@ impl Scanner {
 
         let worker = Worker {
             emit,
+            log,
             analyze,
             session: Default::default(),
         };
@@ -166,54 +177,25 @@ impl Worker {
         self.session.load(remote, previous, &tip, source, stale)
     }
 
-    // The other computer scans and watches. A connection that is lost is made
-    // again, less often the longer that doesn't work.
-    fn follow(&self, scan: Scan, cancel: Receiver<()>) {
+    // The other computer scans and watches.
+    fn follow(&self, scan: Scan) {
         let id = scan.id;
-        let mut known = scan.previous;
         let stale = || id.stale();
-        let name = host::name(scan.location.host().unwrap_or_default()).to_owned();
-        let mut pause = Duration::from_secs(1);
-        while !stale() {
-            let connecting = scan
-                .location
-                .host()
-                .is_none_or(|host| ssh::ready(host).is_none());
-            if connecting {
-                (self.emit)(
-                    Some(&id),
-                    Event::Progress(name.clone(), Some("Connecting".into())),
-                );
-            }
-            let last = known.clone();
-            let mut hear = |event| {
-                if let Event::Snapshot { snapshot, .. } = &event {
-                    known = Some(snapshot.clone());
-                    pause = Duration::from_secs(1);
-                }
-                (self.emit)(None, Event::Progress(name.clone(), None));
-                (self.emit)(Some(&id), event);
+        let mut hear = |event| (self.emit)(Some(&id), event);
+        let follow = || ssh::follow(&scan.location, scan.previous, &mut hear, &stale);
+        if let Err(e) = caught(follow).flatten() {
+            let host = scan.location.host().unwrap_or_default();
+            let issue = match ssh::ready(host) {
+                Some(_) => Issue::Scan,
+                None => Issue::Connection,
             };
-            let result = caught(|| ssh::follow(&scan.location, last, &mut hear, &stale)).flatten();
-            (self.emit)(None, Event::Progress(name.clone(), None));
-            if stale() {
-                return;
-            }
-            let reason = result.err().map(|e| format!("{e:#}")).unwrap_or_default();
-            (self.emit)(Some(&id), Event::Done(Some((Issue::Connection, reason))));
-            if !matches!(
-                cancel.recv_timeout(pause),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ) {
-                return;
-            }
-            pause = (2 * pause).min(ssh::RARELY);
+            (self.emit)(Some(&id), Event::Done(Some((issue, format!("{e:#}")))));
         }
     }
 
     fn run(&self, scan: Scan, cancel: Receiver<()>) {
         if scan.location.host().is_some() {
-            return self.follow(scan, cancel);
+            return self.follow(scan);
         }
         let Scan {
             id,
@@ -273,12 +255,14 @@ impl Worker {
                     let tree_changed = previous
                         .as_ref()
                         .is_none_or(|old| old.files != s.files || old.changes != s.changes);
-                    eprintln!(
-                        "{} changes · {} files · Scan in {:.2?}",
-                        s.changes.len(),
-                        s.files.len(),
-                        start.elapsed()
-                    );
+                    if self.log {
+                        eprintln!(
+                            "{} changes · {} files · Scan in {:.2?}",
+                            s.changes.len(),
+                            s.files.len(),
+                            start.elapsed()
+                        );
+                    }
                     let (send, found) = mpsc::channel();
                     let _ = self.analyze.send(Analysis {
                         snapshot: s.clone(),

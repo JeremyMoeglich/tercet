@@ -459,7 +459,16 @@ impl App {
             self.progress.clear();
         }
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
+        let elsewhere = location.place() != self.session.place();
+        if let Some(host) = self.session.location.host()
+            && location.host() != Some(host)
+        {
+            crate::ssh::give_up(host);
+        }
         self.recent.switch(&mut self.session, location, &how);
+        if leaving && elsewhere {
+            self.connect();
+        }
         if let Some(history) = displaced {
             self.session.history = history;
             self.session.forward = Default::default();

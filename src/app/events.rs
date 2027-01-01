@@ -24,6 +24,25 @@ impl App {
         }
     }
 
+    // What was asked for meanwhile failed, and only what has changed since is
+    // read by itself. Files on disk were read when the reader connected.
+    fn connected_again(&mut self) {
+        let r = &self.session;
+        if r.list.all() && !r.disk_list() {
+            self.list_files();
+        }
+        if !self.session.disk() && matches!(self.session.doc, Some(Document::Error { .. })) {
+            self.load(None);
+        }
+        if matches!(
+            self.dialog,
+            Some(Dialog::Paths | Dialog::Content | Dialog::Uses)
+        ) && !self.picker.error.is_empty()
+        {
+            self.refresh_picker(Duration::ZERO);
+        }
+    }
+
     fn apply(&mut self, ctx: &Context, event: Event) {
         match event {
             Event::Folder(result) => {
@@ -62,15 +81,9 @@ impl App {
                 self.session.default_branch = branch;
             }
             Event::DiskWatch(error) => {
-                self.session.disk_warning = error;
-                let location = &self.session.location;
-                if self.session.disk_warning.is_some()
-                    && !location.scanned()
-                    && let Some(host) = location.host()
-                    && crate::ssh::ready(host).is_none()
-                {
-                    self.jobs.reconnect(host.into());
-                }
+                // A lost connection speaks for itself.
+                let lost = self.session.offline().is_some();
+                self.session.disk_warning = error.filter(|_| !lost);
             }
             Event::Disk(changes) => {
                 let r = &self.session;
@@ -114,6 +127,10 @@ impl App {
                     self.session.counted = false;
                 }
                 self.apply_snapshot(ctx, s, changes, tree_changed, findings);
+                let lost = |(issue, _): &mut _| matches!(issue, crate::jobs::Issue::Connection);
+                if self.session.issue.take_if(lost).is_some() {
+                    self.connected_again();
+                }
             }
             Event::Compared(findings) => {
                 if self.compared(findings) {
@@ -152,19 +169,14 @@ impl App {
                 {
                     self.show_all(true);
                 }
-                let lost = |issue: &_| matches!(issue, Some((crate::jobs::Issue::Connection, _)));
-                let back = lost(&self.session.issue) && !lost(&issue);
                 self.session.issue = issue;
                 self.busy = false;
-                if back {
-                    if self.session.list.all() {
-                        self.list_files();
-                    }
-                    if self.session.disk() {
+                if self.session.location.host().is_some() {
+                    // No scan will open it now, but it can still be in memory.
+                    let waits = self.session.doc.is_none() && self.loading.is_none();
+                    if waits && self.session.offline().is_some() {
                         self.load(None);
                     }
-                }
-                if self.session.location.host().is_some() {
                     self.session.marks.stop_waiting();
                     self.begin();
                 }

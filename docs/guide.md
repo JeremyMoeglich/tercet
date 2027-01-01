@@ -216,7 +216,7 @@ Git, searches, language servers and review marks run over there, and only what y
 
 **Long lists arrive in parts.** The first changes can be read while the others are still coming, and the list says how many there are. All files, also those of a revision, are listed folder by folder as you open them, up to 50,000 at once. A filter there lists its first 1,000 matches.
 
-If the connection is lost, you can go on reading what has already arrived. Tercet connects again by itself and then gets only what changed.
+If the connection is lost, you can go on reading what has already arrived. **Connect** or **Ctrl+R** logs in once more and then gets only what changed. Tercet never does that by itself.
 
 Files there are read-only for now, and checking out a branch isn't possible. SSH asks for a password in the terminal you started Tercet from. Without one, it needs a key, an agent or a program for `SSH_ASKPASS`. To use another program than `ssh`, put its path into `TERCET_SSH`. Windows can't be the other computer yet.
 

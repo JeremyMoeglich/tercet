@@ -1,5 +1,5 @@
 //! Hears what changes over there and tells it like a scan or a watch here.
-use super::{Asked, Cancel, Connection, connect, files::At, location_there, reach, unexpected};
+use super::{Asked, Cancel, Connection, connection, files::At, location_there, reach, unexpected};
 use crate::{
     files::Files,
     git::{Change, Left, Snapshot},
@@ -24,8 +24,7 @@ use std::{
 // order, which follows the first scan.
 const PATIENCE: Duration = Duration::from_millis(400);
 
-/// Connects and follows a comparison until that fails or nobody wants it any
-/// more. The snapshot is the last one that is known here.
+/// Follows a comparison until that fails or nobody wants it any more. The snapshot is the last one that is known here.
 pub fn follow(
     location: &Location,
     mut known: Option<Arc<Snapshot>>,
@@ -33,7 +32,7 @@ pub fn follow(
     cancel: Cancel,
 ) -> Result<()> {
     let host = location.host().context("This is not on another computer")?;
-    let connection = connect(host, false, cancel)?;
+    let connection = connection(host, cancel)?;
     let mut answers = Answers {
         asked: connection.ask(Ask::Follow {
             location: location_there(location),
@@ -321,9 +320,7 @@ pub fn tree(
     folds: &Expansion,
     cancel: Cancel,
 ) -> Result<(Found, Option<Watch>)> {
-    // The reader is looking at this folder, so it is worth connecting for.
-    let (host, _) = host::split(files.root()).context("This is not on another computer")?;
-    let connection = connect(host, false, cancel)?;
+    let (connection, _) = reach(files.root(), cancel)?;
     let mut asked = connection.ask(Ask::Tree {
         scope: At::from(files).scope()?,
         query: query.into(),
