@@ -93,7 +93,8 @@ pub enum Event {
     Compared(anyhow::Result<Findings>),
     Disk(Changes),
     DiskWatch(Option<String>),
-    Filtered(Tree, Vec<crate::tree::Row>),
+    /// Whether more of it can follow.
+    Filtered(Tree, Vec<crate::tree::Row>, bool),
     /// The files could not be listed. What was listed before still holds.
     Unlisted(String),
     Ignored(Vec<(usize, Arc<str>)>),

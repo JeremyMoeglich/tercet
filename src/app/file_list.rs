@@ -66,6 +66,8 @@ pub(super) struct FileList {
     rows: Vec<tree::Row>,
     // The rows for the last choice are on their way.
     filtering: bool,
+    // Some of them are here, and the search goes on since then.
+    searching: Option<Instant>,
     // The order of a review while the sidebar shows disk or a snapshot.
     changes: Work<Box<Tree>>,
     expansions: [tree::Expansion; 3],
@@ -91,6 +93,7 @@ impl FileList {
             tree: Default::default(),
             rows: vec![],
             filtering: false,
+            searching: None,
             changes: Default::default(),
             expansions: Default::default(),
             cursor: Default::default(),
@@ -122,6 +125,11 @@ impl FileList {
 
     pub fn filtering(&self) -> bool {
         self.filtering
+    }
+
+    /// Since when it has been looking for more rows than there are.
+    pub fn searching(&self) -> Option<Instant> {
+        self.searching
     }
 
     /// The same, but only for what the reader calls a filter.
@@ -348,6 +356,7 @@ impl App {
                 r.expand_path();
             }
             r.list.filtering = true;
+            r.list.searching = None;
             self.jobs.filter(crate::jobs::Listing {
                 files,
                 filter: r.list.filter.clone(),
@@ -363,12 +372,21 @@ impl App {
             });
         } else {
             r.list.filtering = false;
+            r.list.searching = None;
             self.jobs.clear_filter();
         }
     }
 
-    pub(super) fn files_listed(&mut self, ctx: &Context, tree: Tree, rows: Vec<tree::Row>) {
+    pub(super) fn files_listed(
+        &mut self,
+        ctx: &Context,
+        tree: Tree,
+        rows: Vec<tree::Row>,
+        more: bool,
+    ) {
         self.session.list.receive(ctx, tree, rows);
+        self.session.list.searching =
+            more.then(|| self.session.list.searching.unwrap_or_else(Instant::now));
         self.session.reveal_listed();
         self.begin();
         let list = &mut self.session.list;
@@ -381,6 +399,7 @@ impl App {
         let lost = self.session.offline().is_some();
         let list = &mut self.session.list;
         list.filtering = false;
+        list.searching = None;
         if list.turned && list.all() && self.session.s.is_some() {
             self.show_all(false);
             self.warn(format!("All files could not be listed · {reason}"));

@@ -431,7 +431,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
             ..Default::default()
         };
         let tree = if all {
-            filter.folder(root, &Default::default(), || false, |_| {})
+            filter.folder(root, &Default::default(), || false, |_| {}, |_| {})
         } else {
             filter.build(
                 &s,
@@ -443,9 +443,12 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         };
         let rows = tree.rows(&Default::default(), all);
         assert_eq!(tree.files.len(), count);
-        assert_eq!(rows.iter().filter(|r| !r.folder).count(), count);
+        // The folder itself was found.
+        let folded = (all, q) == (true, "SRC");
+        let listed = if folded { 0 } else { count };
+        assert_eq!(rows.iter().filter(|r| !r.folder).count(), listed);
         if count > 0 {
-            assert!(rows[0].open);
+            assert_eq!(rows[0].open, !folded);
         }
     }
     let fuzzy = grep(
@@ -2100,7 +2103,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     };
     let mut folds = crate::tree::Expansion::default();
     let visible = |folds: &crate::tree::Expansion| {
-        let tree = all.folder(root, folds, || false, |_| {});
+        let tree = all.folder(root, folds, || false, |_| {}, |_| {});
         assert!(tree.warning.is_none());
         tree.rows(folds, true)
             .into_iter()
@@ -2134,9 +2137,64 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
         ..all.clone()
     };
     let mut visited = vec![];
-    let tree = confined.folder(root, &folds, || false, |p| visited.push(p.to_owned()));
+    let tree = confined.folder(
+        root,
+        &folds,
+        || false,
+        |p| visited.push(p.to_owned()),
+        |_| {},
+    );
     assert_eq!(tree.files.len(), 1);
     assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
+
+    // What is near the top is there before anything further down.
+    fs::create_dir_all(root.join("ahead/of/it"))?;
+    fs::write(root.join("ahead/of/it/needle"), "")?;
+    fs::write(root.join("the needle"), "")?;
+    let wide = Filter {
+        query: "needle".into(),
+        ..all.clone()
+    };
+    let mut steps: Vec<Vec<String>> = vec![];
+    let found = wide.read(
+        root,
+        &folds,
+        10,
+        || false,
+        |_| {},
+        |items| {
+            let names: Vec<_> = items.iter().map(|item| item.path.clone()).collect();
+            if steps.last() != Some(&names) {
+                steps.push(names);
+            }
+        },
+    );
+    let [near, far] = ["the needle", "ahead/of/it/needle"].map(ToOwned::to_owned);
+    assert_eq!(steps, [vec![], vec![near.clone()], vec![near, far]]);
+    assert_eq!(found.items.len(), 2);
+    // And so it is listed, so that later matches don't move it.
+    let tree = wide.arrange(found);
+    let rows = tree.rows(&folds, true);
+    let rows: Vec<_> = rows.iter().map(|row| &*row.path).collect();
+    let deep = ["ahead", "ahead/of", "ahead/of/it", "ahead/of/it/needle"];
+    assert_eq!(rows[0], "the needle");
+    assert_eq!(rows[1..], deep);
+    for (i, path) in tree.files.iter().enumerate() {
+        assert_eq!(tree.position(path), Some(i));
+    }
+    // A folder found by its name stays folded, unless the filter is for what is
+    // in it.
+    for (query, count) in [("ahead", 1), ("./ahead/", 4)] {
+        let filter = Filter {
+            query: query.into(),
+            ..all.clone()
+        };
+        let tree = filter.folder(root, &folds, || false, |_| {}, |_| {});
+        assert_eq!(tree.rows(&folds, true).len(), count, "{query}");
+    }
+    fs::remove_dir_all(root.join("ahead"))?;
+    fs::remove_file(root.join("the needle"))?;
+
     let paths = search::paths::disk_files(
         root,
         "ignored/.sample:2",
@@ -2216,7 +2274,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     for &(name, data) in &names {
         fs::write(dir.join(name), data)?;
     }
-    let tree = Filter::default().folder(root, &folds, || false, |_| {});
+    let tree = Filter::default().folder(root, &folds, || false, |_| {}, |_| {});
     assert!(tree.warning.is_none());
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
@@ -2760,7 +2818,7 @@ fn a_link_stands_for_its_file_unless_the_link_itself_changed() -> Result<()> {
     };
     let folds = Default::default();
     let rows = all
-        .folder(root, &folds, || false, |_| {})
+        .folder(root, &folds, || false, |_| {}, |_| {})
         .rows(&folds, true);
     let links: Vec<_> = rows
         .iter()

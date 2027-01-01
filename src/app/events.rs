@@ -107,12 +107,12 @@ impl App {
                 }
             }
             Event::Ignored(paths) => self.session.list.ignored(paths),
-            Event::Filtered(tree, rows) => {
+            Event::Filtered(tree, rows, more) => {
                 if !self.session.location.scanned() && (tree.warning.is_none() || !rows.is_empty())
                 {
                     self.activate_place();
                 }
-                self.files_listed(ctx, tree, rows);
+                self.files_listed(ctx, tree, rows, more);
             }
             Event::Unlisted(reason) => self.not_listed(reason),
             Event::Snapshot {

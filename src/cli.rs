@@ -360,7 +360,7 @@ fn inspect(location: &Location) -> Result<()> {
     }
     let repo = location.root().unwrap();
     let start = Instant::now();
-    let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {});
+    let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {}, |_| {});
     let rows = all.rows(&Default::default(), true).len();
     let Some(cmp) = location.comparison() else {
         println!("{rows} disk rows in {:.2?}", start.elapsed());

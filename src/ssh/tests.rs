@@ -240,7 +240,7 @@ fn a_long_list_shows_its_start_and_a_large_version_its_folders() -> Result<()> {
     let files = Files::Comparison(s);
     let mut folds = crate::tree::Expansion::default();
     let look = |query: &str, folds: &_| -> Result<Vec<String>> {
-        let (found, watch) = tree(&files, query, folds, NEVER)?;
+        let (found, watch) = tree(&files, query, folds, NEVER, &mut |_| {})?;
         assert!(watch.is_none() && found.warning.is_none());
         Ok(found.items.into_iter().map(|item| item.path).collect())
     };
@@ -252,7 +252,7 @@ fn a_long_list_shows_its_start_and_a_large_version_its_folders() -> Result<()> {
     assert_eq!((open.len(), &*open[1]), (504, "part-1/000.txt"));
     assert_eq!(look("042", &folds)?.len(), 5);
     // The first letters of a filter match too much to be worth it.
-    let (found, _) = tree(&files, "t", &folds, NEVER)?;
+    let (found, _) = tree(&files, "t", &folds, NEVER, &mut |_| {})?;
     assert!(found.items.len() == 1000 && found.warning.is_some());
     assert!(following.end().is_err());
     Ok(())
@@ -396,7 +396,7 @@ fn questions_are_answered_with_paths_over_there() -> Result<()> {
 
     // A list of what is on that disk, which says when it changes.
     let folds = crate::tree::Expansion::default();
-    let (found, watch) = tree(&files, "", &folds, NEVER)?;
+    let (found, watch) = tree(&files, "", &folds, NEVER, &mut |_| {})?;
     let mut watch = watch.unwrap();
     assert!(
         found
@@ -501,7 +501,7 @@ fn a_lost_connection_ends_what_waits_and_keeps_what_was_read() -> Result<()> {
     let files = Files::Folder(root.clone());
     let errors = [
         Source::follow(&root, "file").err(),
-        tree(&files, "", &Default::default(), NEVER).err(),
+        tree(&files, "", &Default::default(), NEVER, &mut |_| {}).err(),
         list(&root, NEVER).err(),
         mark(&s, vec!["file".into()], true, None, NEVER).err(),
     ];

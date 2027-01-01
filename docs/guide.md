@@ -144,6 +144,8 @@ This works in Rust, TypeScript and JavaScript. Other languages with a [server](#
 
 Type a name such as `addItem` or `Cart::add` to go to its definition. It needs no language server and lists every definition with that name. If there is none, Enter searches the text.
 
+**Filtering all files** goes down the folders level by level. What is near the top shows at once, and the rest joins below it while a line at the bottom says that the search goes on. A folder that matches by its name stays folded.
+
 **Search in files** covers what the sidebar lists, so its filter `src/ !test` leaves the tests out here too. It appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets it for you. In a comparison, you can search either version, only changed files, or only added or removed lines. More than 300 matching lines are grouped by file. Then F4 goes from file to file and F3 through one. Back returns to where you were before the first result.
 
 **Find** starts with the text you selected or else your last query. F3 goes on after Esc has closed the bar.
@@ -214,7 +216,7 @@ Git, searches, language servers and review marks run over there, and only what y
 
 **Files over 1 MiB don't load by themselves.** You see how large they are and can download them, also in both versions. A download that you stop goes on where it was. Images in a document stop loading after 2 MiB.
 
-**Long lists arrive in parts.** The first changes can be read while the others are still coming, and the list says how many there are. All files, also those of a revision, are listed folder by folder as you open them, up to 50,000 at once. A filter there lists its first 1,000 matches.
+**Long lists arrive in parts.** The first changes can be read while the others are still coming, and the list says how many there are. All files, also those of a revision, are listed folder by folder as you open them, up to 50,000 at once. A filter there lists the 1,000 matches nearest to the top.
 
 If the connection is lost, you can go on reading what has already arrived. **Connect** or **Ctrl+R** logs in once more and then gets only what changed. Tercet never does that by itself.
 

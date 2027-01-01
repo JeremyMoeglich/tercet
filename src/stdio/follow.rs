@@ -15,7 +15,7 @@ use crate::{
     marks::Marks,
     overlap::Findings,
     repeats::Repeats,
-    tree::{Expansion, Filter, Found},
+    tree::{Expansion, Filter, Found, Item, Pace},
     watch::{Changes, MAX_DIRS, Observer},
 };
 use anyhow::{Context, Result, ensure};
@@ -526,17 +526,22 @@ fn listed(found: Found) -> impl Iterator<Item = Say> {
     iter::from_fn(move || {
         let part = items.next()?;
         let more = items.peek().is_some();
-        let links = part.iter().enumerate();
-        let links = links.filter_map(|(i, item)| Some((i, item.link.clone()?)));
-        Some(Say::Tree(Listed {
-            links: links.collect(),
-            paths: (part.iter())
-                .map(|item| item.path.clone() + if item.folder { "/" } else { "" })
-                .collect(),
-            warning: warning.take_if(|_| !more),
-            more,
-        }))
+        let warning = warning.take_if(|_| !more);
+        Some(Say::Tree(list(&part, warning, more)))
     })
+}
+
+fn list(items: &[Item], warning: Option<String>, more: bool) -> Listed {
+    let links = items.iter().enumerate();
+    let links = links.filter_map(|(i, item)| Some((i, item.link.clone()?)));
+    Listed {
+        links: links.collect(),
+        paths: (items.iter())
+            .map(|item| item.path.clone() + if item.folder { "/" } else { "" })
+            .collect(),
+        warning,
+        more,
+    }
 }
 
 pub fn tree(call: &Caller, files: Files, query: String, folds: Expansion) -> Result<Answer> {
@@ -559,12 +564,20 @@ pub fn tree(call: &Caller, files: Files, query: String, folds: Expansion) -> Res
             return Ok(Say::Done.into());
         }
     };
-    let found = filter.read(&root, &folds, limit, stopped, |folder| {
+    let mut visit = |folder: &Path| {
         if folders.len() < MAX_DIRS {
             folders.insert(folder.to_owned());
         }
-    });
+    };
+    let mut pace = Pace::new();
+    let mut partly = |items: &[Item]| {
+        pace.show(items.len(), |sent| {
+            call.say(Say::Tree(list(&items[sent..], None, true)));
+        });
+    };
+    let mut found = filter.read(&root, &folds, limit, stopped, &mut visit, &mut partly);
     let paths: Vec<_> = found.items.iter().map(|item| item.path.clone()).collect();
+    found.items.drain(..pace.shown());
     call.stream(listed(found));
     // A repository inside this one has rules of its own. Those files are only
     // not set apart here.

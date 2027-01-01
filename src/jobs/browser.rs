@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     host, ssh,
+    tree::{Found, Item, Pace},
     watch::{MAX_DIRS, Observer},
 };
 use std::{collections::HashSet, path::Path, time::SystemTime};
@@ -89,9 +90,11 @@ impl There {
 
     fn list(&mut self, id: Ticket, f: &Listing, emit: &Emit) {
         self.list = None;
+        let mut pace = Pace::new();
+        let mut partly = |items: &[Item]| partly(&mut pace, f, items, &id, emit);
         let found = caught(|| {
             let (query, folds) = (&f.filter.query, &f.expansion);
-            ssh::tree(&f.files, query, folds, &|| id.stale())
+            ssh::tree(&f.files, query, folds, &|| id.stale(), &mut partly)
         });
         let (found, watch) = match found.flatten() {
             Ok(found) => found,
@@ -100,7 +103,7 @@ impl There {
         let tree = f.filter.arrange(found);
         let rows = tree.rows(&f.expansion, f.filter.all);
         let names = rows.iter().map(|row| row.path.clone()).collect();
-        emit(Some(&id), Event::Filtered(tree, rows));
+        emit(Some(&id), Event::Filtered(tree, rows, false));
         emit(Some(&id), Event::DiskWatch(None));
         self.list = watch.map(|watch| (id, watch, names));
     }
@@ -213,7 +216,9 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                             full = true;
                         }
                     };
-                    let list = caught(|| list(&f, cancel, visit));
+                    let mut pace = Pace::new();
+                    let found = |items: &[Item]| partly(&mut pace, &f, items, &id, &emit);
+                    let list = caught(|| list(&f, cancel, visit, found));
                     let (tree, rows, groups) = list.unwrap_or_else(|e| {
                         let mut tree = Tree::default();
                         tree.warning = Some(format!("{e:#}"));
@@ -229,7 +234,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
             }
             if let Some((id, tree, rows, groups)) = listed {
                 // Files and live updates should work even if Git stalls.
-                emit(Some(&id), Event::Filtered(tree, rows));
+                emit(Some(&id), Event::Filtered(tree, rows, false));
                 if !groups.is_empty() {
                     let emit = emit.clone();
                     thread::spawn(move || {
@@ -256,16 +261,29 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
     send
 }
 
+// What a filter has found before it is through.
+fn partly(pace: &mut Pace, f: &Listing, items: &[Item], id: &Ticket, emit: &Emit) {
+    pace.show(items.len(), |_| {
+        let tree = f.filter.arrange(Found {
+            items: items.to_vec(),
+            warning: None,
+        });
+        let rows = tree.rows(&f.expansion, f.filter.all);
+        emit(Some(id), Event::Filtered(tree, rows, true));
+    });
+}
+
 fn list(
     f: &Listing,
     cancel: impl Fn() -> bool,
     visit: impl FnMut(&Path),
+    found: impl FnMut(&[Item]),
 ) -> (Tree, Vec<crate::tree::Row>, Vec<Repository>) {
     let tree = match &f.files {
         Files::Comparison(s) => f
             .filter
             .build(s, &f.reviewed, &f.remaining, &f.repeats, f.order),
-        Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, visit),
+        Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, visit, found),
     };
     let rows = tree.rows(&f.expansion, f.filter.all);
     let groups = match &f.files {

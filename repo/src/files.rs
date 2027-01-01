@@ -5,6 +5,7 @@ use crate::git::Snapshot;
 use anyhow::ensure;
 use std::{
     borrow::Cow,
+    collections::VecDeque,
     ffi::OsStr,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -312,8 +313,65 @@ pub fn walk(
     walk_first(root, |_, _| true, cancelled, visit)
 }
 
+// Keep an unreadable directory visible and continue with its siblings. This has
+// the first problem and how many others there were.
+#[derive(Default)]
+struct Problems(Option<(String, usize)>);
+
+impl Problems {
+    fn add(&mut self, text: String) {
+        match &mut self.0 {
+            Some((_, more)) => *more += 1,
+            None => self.0 = Some((text, 0)),
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        self.0.map(|(text, more)| match more {
+            0 => text,
+            more => format!("{text} · and {more} more like it"),
+        })
+    }
+
+    fn name<'a>(&mut self, root: &Path, file: &'a Path) -> Option<Cow<'a, str>> {
+        let path = file.strip_prefix(root).ok().and_then(display);
+        if path.is_none() {
+            self.add(format!(
+                "Cannot display a non-UTF-8 path in {}",
+                file.parent().unwrap_or(root).display()
+            ));
+        }
+        path
+    }
+
+    // Siblings share the same prefix. Compare native strings without parsing
+    // each path again on every comparison.
+    fn children(
+        &mut self,
+        dir: &Path,
+        cancelled: &impl Fn() -> bool,
+    ) -> Vec<(PathBuf, fs::FileType)> {
+        let mut children = vec![];
+        match fs::read_dir(dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    if cancelled() {
+                        break;
+                    }
+                    match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
+                        Ok(pair) => children.push(pair),
+                        Err(e) => self.add(format!("{} · {e}", dir.display())),
+                    }
+                }
+            }
+            Err(e) => self.add(format!("{} · {e}", dir.display())),
+        }
+        children.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
+        children
+    }
+}
+
 // Visit whatever isn't wanted first once everything else is done.
-// Keep an unreadable directory visible and continue with its siblings.
 // Symlinks are entries in their own right. Never descend through one.
 pub fn walk_first(
     root: &Path,
@@ -321,35 +379,9 @@ pub fn walk_first(
     cancelled: impl Fn() -> bool,
     mut visit: impl FnMut(&str, fs::FileType, &Path) -> Walk,
 ) -> Option<String> {
-    // The first problem and how many others there were.
-    let mut warning = None::<(String, usize)>;
-    let mut warn = |text: String| match &mut warning {
-        Some((_, more)) => *more += 1,
-        None => warning = Some((text, 0)),
-    };
-    let mut pending = vec![];
-    let children = |dir: &Path,
-                    pending: &mut Vec<(PathBuf, fs::FileType)>,
-                    warn: &mut dyn FnMut(String)|
-     -> std::io::Result<()> {
-        let start = pending.len();
-        for entry in fs::read_dir(dir)? {
-            if cancelled() {
-                break;
-            }
-            match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
-                Ok(pair) => pending.push(pair),
-                Err(e) => warn(format!("{} · {e}", dir.display())),
-            }
-        }
-        // Siblings share the same prefix. Compare native strings without
-        // parsing each path again on every comparison.
-        pending[start..].sort_unstable_by(|a, b| b.0.as_os_str().cmp(a.0.as_os_str()));
-        Ok(())
-    };
-    if let Err(e) = children(root, &mut pending, &mut warn) {
-        return Some(format!("{} · {e}", root.display()));
-    }
+    let mut problems = Problems::default();
+    let mut pending = problems.children(root, &cancelled);
+    pending.reverse();
     let mut later = Some(vec![]);
     loop {
         let Some((file, ty)) = pending.pop() else {
@@ -361,11 +393,7 @@ pub fn walk_first(
         if cancelled() {
             break;
         }
-        let Some(path) = file.strip_prefix(root).ok().and_then(display) else {
-            warn(format!(
-                "Cannot display a non-UTF-8 path in {}",
-                file.parent().unwrap_or(root).display()
-            ));
+        let Some(path) = problems.name(root, &file) else {
             continue;
         };
         if let Some(later) = &mut later
@@ -377,15 +405,37 @@ pub fn walk_first(
         match visit(&path, ty, &file) {
             Walk::Stop => break,
             Walk::Descend if ty.is_dir() => {
-                if let Err(e) = children(&file, &mut pending, &mut warn) {
-                    warn(format!("{} · {e}", file.display()));
-                }
+                pending.extend(problems.children(&file, &cancelled).into_iter().rev());
             }
             _ => {}
         }
     }
-    warning.map(|(text, more)| match more {
-        0 => text,
-        more => format!("{text} · and {more} more like it"),
-    })
+    problems.text()
+}
+
+/// Level by level, so that whatever is near the top comes first however much
+/// there is further down.
+pub fn walk_levels(
+    root: &Path,
+    cancelled: impl Fn() -> bool,
+    mut visit: impl FnMut(&str, fs::FileType, &Path) -> Walk,
+) -> Option<String> {
+    let mut problems = Problems::default();
+    let mut folders = VecDeque::from([root.to_owned()]);
+    while let Some(folder) = folders.pop_front() {
+        for (file, ty) in problems.children(&folder, &cancelled) {
+            if cancelled() {
+                return problems.text();
+            }
+            let Some(path) = problems.name(root, &file) else {
+                continue;
+            };
+            match visit(&path, ty, &file) {
+                Walk::Stop => return problems.text(),
+                Walk::Descend if ty.is_dir() => folders.push_back(file),
+                _ => {}
+            }
+        }
+    }
+    problems.text()
 }

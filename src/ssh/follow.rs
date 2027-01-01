@@ -320,6 +320,7 @@ pub fn tree(
     query: &str,
     folds: &Expansion,
     cancel: Cancel,
+    partly: &mut dyn FnMut(&[Item]),
 ) -> Result<(Found, Option<Watch>)> {
     let (connection, _) = reach(files.root(), cancel)?;
     let mut asked = connection.ask(Ask::Tree {
@@ -346,6 +347,9 @@ pub fn tree(
         if !part.more {
             let watched = matches!(files, Files::Folder(_));
             return Ok((found, watched.then_some(Watch(asked))));
+        }
+        if !query.trim().is_empty() {
+            partly(&found.items);
         }
     }
 }

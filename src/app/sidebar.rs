@@ -436,8 +436,12 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.spacing_mut().button_padding.x = 6.;
             ui.add_space(7.);
-            if (self.busy && !self.session.disk_list()) || self.session.list.filtering() {
-                let task = if self.session.list.applying_filter() {
+            let searching = self.session.list.searching().is_some();
+            if (self.busy && !self.session.disk_list())
+                || self.session.list.filtering()
+                || searching
+            {
+                let task = if self.session.list.applying_filter() || searching {
                     "Filtering files"
                 } else {
                     "Reading changes"
@@ -533,6 +537,24 @@ impl App {
             })
             .inner
         }
+        // Most searches are through before anybody could read this.
+        const SLOW: Duration = Duration::from_millis(300);
+        if let Some(since) = self.session.list.searching() {
+            if let Some(wait) = SLOW.checked_sub(since.elapsed()) {
+                ui.ctx().request_repaint_after(wait);
+            } else {
+                let row = Panel::bottom("searching")
+                    .exact_size(34.)
+                    .frame(Frame::new());
+                row.show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(14.);
+                        spinner(ui, 15.);
+                        ui.label(label("Searching the folders further down…", DIM));
+                    });
+                });
+            }
+        }
         if !self.session.list.all()
             && let Some(s) = &self.session.s
             && !s.indexed()
@@ -606,7 +628,9 @@ impl App {
         ui.add_space(5.);
         ui.spacing_mut().item_spacing.y = 0.;
         if self.session.list.rows().is_empty()
-            && ((self.busy && self.session.s.is_none()) || self.session.list.filtering())
+            && ((self.busy && self.session.s.is_none())
+                || self.session.list.filtering()
+                || self.session.list.searching().is_some())
         {
             ui.add_space(12.);
             ui.horizontal(|ui| {

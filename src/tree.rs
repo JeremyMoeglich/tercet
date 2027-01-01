@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,10 +153,13 @@ impl Filter {
                 }
             }
         }
-        let mut tree = root.finish(
-            !self.query.trim().is_empty(),
-            self.all || order == Order::Folders,
-        );
+        let filtered = !self.query.trim().is_empty();
+        let mut tree = root.finish(Listed {
+            unfold: filtered,
+            fold_found: self.all && filter.prefix.is_none(),
+            sort: self.all || order == Order::Folders,
+            near: self.all && filtered,
+        });
         tree.hidden = hidden;
         if self.all {
             return tree;
@@ -182,11 +186,14 @@ impl Filter {
         folds: &Expansion,
         cancel: impl Fn() -> bool,
         visit: impl FnMut(&std::path::Path),
+        found: impl FnMut(&[Item]),
     ) -> Tree {
-        self.arrange(self.read(root, folds, usize::MAX, cancel, visit))
+        self.arrange(self.read(root, folds, usize::MAX, cancel, visit, found))
     }
 
-    /// What is in the unfolded folders, or in all of them for a filter.
+    /// What is in the unfolded folders, or in all of them for a filter. That
+    /// can take long, so it hands over what it has on the way, beginning at the
+    /// top.
     pub fn read(
         &self,
         root: &std::path::Path,
@@ -194,6 +201,7 @@ impl Filter {
         limit: usize,
         cancel: impl Fn() -> bool,
         mut visit: impl FnMut(&std::path::Path),
+        mut found: impl FnMut(&[Item]),
     ) -> Found {
         use crate::files::{self, Walk};
         let filter = PathFilter::new(&self.query);
@@ -201,7 +209,10 @@ impl Filter {
         let mut items: Vec<Item> = vec![];
         let mut full = false;
         visit(root);
-        let warning = files::walk(root, cancel, |path, ty, file| {
+        let mut look = |path: &str, ty: std::fs::FileType, file: &std::path::Path| {
+            if filtered {
+                found(&items);
+            }
             full = items.len() >= limit;
             if full {
                 return Walk::Stop;
@@ -226,7 +237,12 @@ impl Filter {
             }
             visit(file);
             Walk::Descend
-        });
+        };
+        let warning = if filtered {
+            files::walk_levels(root, cancel, &mut look)
+        } else {
+            files::walk(root, cancel, &mut look)
+        };
         let full = full.then(|| cut_short(limit));
         Found {
             items,
@@ -269,7 +285,9 @@ impl Filter {
         }
     }
 
-    pub fn arrange(&self, found: Found) -> Tree {
+    pub fn arrange(&self, mut found: Found) -> Tree {
+        // What belongs to a folder can have been found at any time.
+        (found.items).sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
         let mut listing = Folder::default();
         let mut links = HashMap::new();
         for Item { path, folder, link } in found.items {
@@ -278,7 +296,13 @@ impl Filter {
         }
         // The order of Git and of native names can differ from the displayed
         // one, which the binary searches in reveal() rely on.
-        let mut tree = listing.finish(!self.query.trim().is_empty(), true);
+        let filtered = !self.query.trim().is_empty();
+        let mut tree = listing.finish(Listed {
+            unfold: filtered,
+            fold_found: PathFilter::new(&self.query).prefix.is_none(),
+            sort: true,
+            near: filtered,
+        });
         tree.warning = found.warning;
         tree.links = links;
         tree
@@ -296,12 +320,48 @@ pub struct Found {
     pub warning: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Item {
     pub path: String,
     /// Also for a link to one.
     pub folder: bool,
     /// Where a symbolic link leads.
     pub link: Option<Arc<str>>,
+}
+
+/// When to show what was found so far. Each time takes longer with more of it,
+/// and the search has to go on.
+pub struct Pace {
+    shown: usize,
+    next: Instant,
+}
+
+impl Pace {
+    pub fn new() -> Self {
+        // The top folder is read by then.
+        Self {
+            shown: 0,
+            next: Instant::now() + Duration::from_millis(30),
+        }
+    }
+
+    pub fn show(&mut self, found: usize, show: impl FnOnce(usize)) {
+        if found == self.shown {
+            return;
+        }
+        let start = Instant::now();
+        if start < self.next {
+            return;
+        }
+        show(self.shown);
+        self.shown = found;
+        let pause = (start.elapsed() * 10).max(Duration::from_millis(100));
+        self.next = Instant::now() + pause;
+    }
+
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -366,9 +426,16 @@ pub struct Tree {
 struct Folder<T = Vec<Arc<str>>> {
     folders: Vec<(String, Folder<T>)>,
     files: T,
+    // Once it is finished, how many folders come before these files, and where
+    // the files of all of it start.
+    before: usize,
+    first: usize,
+    // How many levels down the nearest match is. In one that matches itself,
+    // everything does.
+    near: usize,
     total: usize,
     deferred: usize,
-    filtered: bool,
+    unfolded: bool,
 }
 
 #[derive(Debug)]
@@ -407,6 +474,18 @@ impl Row {
     }
 }
 
+/// How a finished tree is listed.
+struct Listed {
+    /// Folders are unfolded, as for a filter.
+    unfold: bool,
+    /// But not one that was looked for by its name. All of it would hide what
+    /// else was found.
+    fold_found: bool,
+    sort: bool,
+    /// What is near the top comes first.
+    near: bool,
+}
+
 impl Folder {
     fn insert(&mut self, path: &str, deferred: bool, directory: bool) {
         let mut node = self;
@@ -425,19 +504,27 @@ impl Folder {
             // All paths under a directory are contiguous. Only the last
             // child can match, with one allocation per directory name.
             if node.folders.last().is_none_or(|(last, _)| last != dir) {
-                node.folders.push((dir.into(), Folder::default()));
+                let new = Folder {
+                    near: usize::MAX,
+                    ..Folder::default()
+                };
+                node.folders.push((dir.into(), new));
             }
             node = &mut node.folders.last_mut().unwrap().1;
             if rest.is_empty() {
+                node.near = 0;
                 break;
             }
             name = rest;
         }
     }
 
-    fn finish(self, filtered: bool, sort: bool) -> Tree {
+    fn finish(mut self, order: Listed) -> Tree {
         let mut files = Vec::with_capacity(self.total);
-        let root = self.collect(&mut files, filtered, sort);
+        if order.near {
+            self.measure();
+        }
+        let root = self.collect(&mut files, &order);
         Tree {
             files,
             root,
@@ -445,23 +532,36 @@ impl Folder {
         }
     }
 
-    fn collect(
-        mut self,
-        out: &mut Vec<Arc<str>>,
-        filtered: bool,
-        sort: bool,
-    ) -> Folder<Range<usize>> {
-        if sort {
+    fn measure(&mut self) {
+        let folders = self.folders.iter_mut().map(|(_, folder)| {
+            folder.measure();
+            folder.near.saturating_add(1)
+        });
+        let files = if self.files.is_empty() { usize::MAX } else { 1 };
+        self.near = self.near.min(folders.min().unwrap_or(files).min(files));
+    }
+
+    // A search goes down level by level. Listed by how far down they are, later
+    // matches come after those that are on screen.
+    fn collect(mut self, out: &mut Vec<Arc<str>>, order: &Listed) -> Folder<Range<usize>> {
+        if order.sort {
             // "a-b/" precedes "a/" in Git paths. Display "a" first.
             self.folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             self.files.sort_unstable();
         }
+        let mut before = self.folders.len();
+        if order.near {
+            self.folders.sort_by_key(|(_, folder)| folder.near);
+            before = self.folders.partition_point(|(_, folder)| folder.near == 0);
+        }
         let first = out.len();
-        let folders = self
-            .folders
-            .into_iter()
-            .map(|(dir, child)| (dir, child.collect(out, filtered, sort)))
-            .collect();
+        let after = self.folders.split_off(before);
+        let collect = |folders: Vec<(String, Folder)>, out: &mut Vec<Arc<str>>| -> Vec<_> {
+            let folders = folders.into_iter();
+            let folders = folders.map(|(dir, child)| (dir, child.collect(out, order)));
+            folders.collect()
+        };
+        let mut folders = collect(self.folders, out);
         let start = out.len();
         if out.capacity() == 0 {
             // A flat listing can keep its allocation.
@@ -469,12 +569,17 @@ impl Folder {
         } else {
             out.append(&mut self.files);
         }
+        let files = start..out.len();
+        folders.extend(collect(after, out));
         Folder {
             folders,
-            files: start..out.len(),
+            files,
+            before,
+            first,
+            near: self.near,
             total: out.len() - first,
             deferred: self.deferred,
-            filtered,
+            unfolded: order.unfold && !(order.fold_found && self.near == 0),
         }
     }
 }
@@ -566,7 +671,7 @@ impl Tree {
         for (group, files) in &self.groups {
             // No path contains a null.
             let path = format!("\0{}", group.names.join(", "));
-            let open = expansion.is_open(&path, self.root.filtered);
+            let open = expansion.is_open(&path, self.root.unfolded);
             rows.push(Row {
                 path: path.into(),
                 prefix: 1,
@@ -587,17 +692,18 @@ impl Tree {
 }
 impl Folder<Range<usize>> {
     fn child(&self, name: &str) -> Option<&Self> {
-        let i = self
-            .folders
-            .binary_search_by(|(dir, _)| dir.as_str().cmp(name))
-            .ok()?;
-        Some(&self.folders[i].1)
+        // Those after the files aren't in the order of their names.
+        let (named, rest) = self.folders.split_at(self.before);
+        match named.binary_search_by(|(dir, _)| dir.as_str().cmp(name)) {
+            Ok(i) => Some(&named[i].1),
+            Err(_) => Some(&rest.iter().find(|(dir, _)| dir == name)?.1),
+        }
     }
 
     fn is_open(&self, path: &str, expansion: &Expansion, all: bool) -> bool {
         expansion.is_open(
             path,
-            self.filtered || (!all && self.total <= 200 && self.deferred < self.total),
+            self.unfolded || (!all && self.total <= 200 && self.deferred < self.total),
         )
     }
     fn flatten(
@@ -609,7 +715,17 @@ impl Folder<Range<usize>> {
         all: bool,
         rows: &mut Vec<Row>,
     ) {
-        for (dir, child) in &self.folders {
+        let own = |rows: &mut Vec<Row>| {
+            rows.extend(
+                self.files
+                    .clone()
+                    .map(|i| Row::file(files, i, parent.len(), indent)),
+            );
+        };
+        for (i, (dir, child)) in self.folders.iter().enumerate() {
+            if i == self.before {
+                own(rows);
+            }
             let mut name = dir.clone();
             let mut child = child;
             while !all && child.files.is_empty() && child.folders.len() == 1 {
@@ -629,14 +745,15 @@ impl Folder<Range<usize>> {
                 group: None,
                 open,
                 link: None,
-                files: child.files.end - child.total..child.files.end,
+                files: child.first..child.first + child.total,
             });
             if open {
                 child.flatten(files, &format!("{path}/"), indent + 1, expansion, all, rows);
             }
         }
-        let own = self.files.clone();
-        rows.extend(own.map(|i| Row::file(files, i, parent.len(), indent)));
+        if self.before == self.folders.len() {
+            own(rows);
+        }
     }
 }
 
