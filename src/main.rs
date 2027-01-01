@@ -8,6 +8,7 @@ mod diff;
 mod document;
 mod drops;
 mod find;
+mod font;
 mod format;
 mod formatted;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

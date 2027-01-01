@@ -75,6 +75,7 @@ pub enum Document {
     Text(Arc<Text>),
     Images(Pictures),
     Pdf(Box<media::pdf::Preview>),
+    Font(Box<crate::font::Preview>),
     Json(Box<crate::json::Explorer>),
     Archive(crate::pages::archive::Listing),
     Table(Box<crate::table::Table>),
@@ -87,6 +88,7 @@ pub enum Bookmark {
     Table(Arc<crate::table::Location>),
     Markdown(crate::markdown::Location),
     Pdf(media::pdf::Place),
+    Font(crate::font::Place),
 }
 
 /// Structured viewers own their selection and matches. A step that reaches
@@ -129,6 +131,10 @@ impl Document {
                 pages.restore(jump, Some(place))
             }
             (Self::Pdf(pages), jump, _) => pages.restore(jump, None),
+            (Self::Font(font), jump, Some(Bookmark::Font(place))) => {
+                font.restore(jump, Some(place))
+            }
+            (Self::Font(font), jump, _) => font.restore(jump, None),
             _ => (),
         }
     }

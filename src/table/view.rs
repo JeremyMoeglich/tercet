@@ -258,7 +258,7 @@ fn arrow(painter: &Painter, rect: Rect, heading: Option<f32>, descending: bool, 
     painter.text(center, Align2::CENTER_CENTER, text, font, ACCENT);
 }
 
-pub(super) fn grouped(n: usize) -> String {
+pub fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut n = String::new();
     for (i, digit) in digits.chars().enumerate() {

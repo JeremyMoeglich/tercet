@@ -91,6 +91,7 @@ impl App {
             _ if video => "Cannot play this file",
             _ if read_as == Format::Image => "Cannot show this file as an image",
             _ if read_as == Format::Pdf => "Cannot show this file as a PDF",
+            _ if read_as == Format::Font => "Cannot show this file as a font",
             _ => "Cannot open file",
         };
         let title = match missing {
@@ -123,7 +124,8 @@ impl App {
         }
         let r = &self.session;
         let info = r.display_info(&path);
-        let media = video || matches!(info.file.format, Format::Image | Format::Pdf);
+        let preview = matches!(info.file.format, Format::Image | Format::Pdf | Format::Font);
+        let media = video || preview;
         let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
         if media && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
         {

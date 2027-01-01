@@ -52,6 +52,13 @@ vello = { version = "0.12", default-features = false, features = ["wgpu"] }
 vello_svg = "0.12"
 resvg = "0.48"
 hayro-svg = "0.10"
+# The ones that egui draws its own text with.
+harfrust = "0.15"
+read-fonts = "0.46"
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline", "text", "png"] }
+# Brings the decoders that are there anyway instead of newer ones.
+wuff = { version = "0.2", default-features = false }
+brotli-decompressor = "5"
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","gif","bmp","ico","tiff","hdr","qoi","tga","pnm"] }
 nucleo-matcher = "0.3"
 # 0.2.0 rescans the prefix for each frequent token. Drop the pin once
@@ -66,6 +73,7 @@ regex-syntax = "0.8"
 url.workspace = true
 percent-encoding.workspace = true
 unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 # Reads the grammars in assets.

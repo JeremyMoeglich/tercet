@@ -1,7 +1,7 @@
 //! Resolve both sides once, walk any archive members, then dispatch by
 //! format. An explicit format reports errors. Automatic detection may retry
 //! with a less specialized viewer.
-use super::{Comparison, Document, Jump, Link, Mode, Request, Side, Text, Unread, media};
+use super::{Bookmark, Comparison, Document, Jump, Link, Mode, Request, Side, Text, Unread, media};
 use crate::{
     files::Files,
     format::{FileInfo, Format},
@@ -194,6 +194,7 @@ pub fn stored(
             .ok()
             .and_then(|kind| kind.extensions_str().first().copied()),
         Format::Pdf => Some("pdf"),
+        Format::Font => crate::font::extension(source.sample()),
         Format::Text if info.language == Language::JSON => Some("json"),
         Format::Text => Some("txt"),
         _ => None,
@@ -408,12 +409,21 @@ pub fn open(
     } else {
         mapped?;
     }
-    if matches!(format, Format::Image | Format::Pdf) {
+    if matches!(format, Format::Image | Format::Pdf | Format::Font) {
         let limit = request.largest_image;
         let large = |s: &Option<Source>| s.as_ref().is_some_and(|s| s.size > limit);
         if let Some(i) = sources.iter().position(large) {
             let limit = limit >> 20;
             return Err(anyhow::anyhow!("The file is larger than {limit} MiB")).context(Side(i));
+        }
+        if format == Format::Font {
+            let place = match request.bookmark.as_deref() {
+                Some(Bookmark::Font(place)) => Some(place),
+                _ => None,
+            };
+            let files = media::contents(&mut sources)?;
+            let font = crate::font::Preview::open(files, file_info, place, &cancelled)?;
+            return Ok(Document::Font(Box::new(font)));
         }
         // An animated image plays like a video. Without FFmpeg, or when asked
         // for as an image, it shows its first frame.

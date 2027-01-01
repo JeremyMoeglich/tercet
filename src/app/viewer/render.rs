@@ -147,6 +147,27 @@ impl App {
                 self.session.follow_viewer();
                 self.image_action(ui.ctx(), action);
             }
+            Some(Document::Font(font)) => {
+                let action = font.show(
+                    ui,
+                    &self.icons,
+                    &mut self.session.view.find,
+                    &mut self.preferences,
+                    &self.frames.textures().gpu,
+                    labels,
+                    active,
+                    pointer,
+                    &files,
+                );
+                self.session.follow_viewer();
+                match action {
+                    Some(crate::font::Action::Copy(text)) => self.copy_path(ui.ctx(), text),
+                    Some(crate::font::Action::File(action, side)) => {
+                        self.file_action(ui.ctx(), action, side);
+                    }
+                    None => (),
+                }
+            }
             Some(Document::Missing) => {
                 ui.vertical_centered(|ui| self.missing_file(ui));
             }

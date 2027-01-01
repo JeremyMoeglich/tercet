@@ -220,6 +220,7 @@ impl Session {
             Some(Document::Markdown(page)) => page.take_location().map(Bookmark::Markdown),
             Some(Document::Json(explorer)) => explorer.take_location().map(Bookmark::Json),
             Some(Document::Pdf(pages)) => pages.take_location().map(Bookmark::Pdf),
+            Some(Document::Font(font)) => font.take_location().map(Bookmark::Font),
             _ => return,
         };
         let moved = place.is_some() && place.as_ref() != self.bookmark.as_deref();

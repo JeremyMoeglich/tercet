@@ -271,7 +271,7 @@ To choose the executable yourself, set a variable named after it to an absolute 
 
 Images, databases and archives are recognized by their contents, whatever they are called. Other files go by their name, also with something added to it, as in `config.json.bak` or `server.log.1`. **Alt+P** or the button beside the view menu switches between a file's source and its preview at the same place. **Open as** in that menu lists the alternatives. If a file can't be shown, you see why, and Alt+P leads to its text or bytes. Buttons for the other version and for another try only appear if they can help.
 
-**Right-click** a picture, page, cell, column heading, archive entry or JSON field for what you can do with it. In a comparison, that's the version under the pointer.
+**Right-click** a picture, page, glyph, cell, column heading, archive entry or JSON field for what you can do with it. In a comparison, that's the version under the pointer.
 
 ### Markdown
 
@@ -359,6 +359,16 @@ A comparison of two **PDFs** opens on the first page that changed, and Alt+Down 
 
 AVIF, HEIC, JPEG XL, JPEG 2000, OpenEXR, DDS and PSD images need FFmpeg, as do animations. Very large images are shown at a reduced size.
 
+### Fonts
+
+**TTF, OTF, TTC, WOFF and WOFF2** fonts open with a line of text and all of their glyphs. Type into the field at the top to see your own text. Ctrl and the wheel change its size, and that of the glyphs. Nothing is installed.
+
+A **variable font** has a slider for each of its axes, and everything below follows while you drag. Double-click one to go back to its usual value. The menu beside the size lists the styles that the font has names for, and another one chooses between the fonts of a collection.
+
+**Ctrl+F** finds a glyph by its character, its code such as `U+E001` or its name. Click one to select it, and **Ctrl+C** copies its character. Arrow keys go on to the glyphs around it.
+
+A comparison starts with the glyphs that differ, and **Alt+Down** goes from one to the next. Those of a variable font are compared wherever its designer drew them. Other tables that changed, such as those for kerning, are named above the text. What they do shows in the text itself. Hinting isn't shown, and neither are the colors of fonts that only have them as SVG.
+
 ### Video and audio
 
 Both use your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` and `ffprobe` with `fd` input support on PATH. What opens depends on that installation.
@@ -369,7 +379,7 @@ An audio file shows the shape of its sound. Left and Right skip five seconds, or
 
 ## Storage and network access
 
-- **Kept on disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds how you like to read and nothing about what you read: Unified or Split and where the page is divided, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, sidebar width, image background and sound volume. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the IDs that Git gave the versions compared and one of the size and time of the file on disk. What a file says is never stored, not even as a hash, which could be used to guess a password in it. Viewing a file records nothing. The 500 comparisons marked most recently are kept. If a file of marks is damaged, Tercet leaves it as it is and tells you that new marks won't be saved.
+- **Kept on disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds how you like to read and nothing about what you read: Unified or Split and where the page is divided, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, the size of text in fonts, sidebar width, image background and sound volume. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the IDs that Git gave the versions compared and one of the size and time of the file on disk. What a file says is never stored, not even as a hash, which could be used to guess a password in it. Viewing a file records nothing. The 500 comparisons marked most recently are kept. If a file of marks is damaged, Tercet leaves it as it is and tells you that new marks won't be saved.
 - **While Tercet runs** · `tercet-windows` in the runtime folder, or the cache folder where there is none, has an empty file for each place you open. Its name is a hash. To show something in a window that is already open, its path and comparison are written there until that window has read them. Files that are decompressed, converted from another encoding, read from Git or downloaded over SSH may be too large to handle in one piece, and so may the order of a CSV file that you sort or filter. They stay in memory up to 256 MiB each. Larger ones use a file in the user cache folder that disappears when it is closed, even in a crash. On Windows and macOS, so do videos, images and archives that have to be read as a file. Nothing that was encrypted is ever written there, whatever its size. Folders named `tercet-…` in the system's temporary folder hold copies of the Git index, the commits of a hosted preview and whatever language servers put there. They are removed after use. If Tercet was killed, the next window you open removes them. An edit, or a copy you save, is first written to a temporary file in the same folder. That file stays only if two programs changed the edited one at the same moment, and a message names it.
 - **Beyond Tercet** · The system may write memory, including passwords and what they opened, to swap, or to a core dump if Tercet crashes. Git LFS copies a changed file into `.git/lfs` whenever Git compares it, as it does for `git status`. Language servers such as gopls, graphics drivers and clipboard managers keep caches of their own.
 - **In memory** · Navigation, filters, undo steps and passwords are gone when you close the window.

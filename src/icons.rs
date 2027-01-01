@@ -73,6 +73,7 @@ controls! {
     Maximize,
     Minimize,
     Binary,
+    ALargeSmall,
     Braces,
     Brackets,
     Copy,

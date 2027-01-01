@@ -41,6 +41,7 @@ use unicode_width::UnicodeWidthStr;
 pub use database::{MAGIC, Stop};
 pub use entry::{Entry, Values};
 pub use read::NotWorkbook;
+pub use view::grouped;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {

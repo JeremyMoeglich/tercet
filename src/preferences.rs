@@ -31,9 +31,15 @@ pub struct Preferences {
     pub zoom: f32,
     // In percent.
     pub volume: u8,
+    // Of the text that shows what a font looks like.
+    pub font_size: f32,
+    // What the reader typed there. It stays in this window, like all text.
+    #[serde(skip)]
+    pub specimen: String,
 }
 
 pub const SIDEBAR: f32 = 314.;
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=400.0;
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -53,6 +59,8 @@ impl Default for Preferences {
             sidebar: SIDEBAR,
             zoom: 1.,
             volume: 100,
+            font_size: 40.,
+            specimen: String::new(),
         }
     }
 }

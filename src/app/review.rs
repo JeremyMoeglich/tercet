@@ -493,7 +493,7 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
         ("b.rs", Some(9)),
         ("c.rs", Some(0)),
         ("d.rs", Some(5)),
-        ("e.ttf", None),
+        ("e.bin", None),
         ("f.png", None),
         ("g.txt", Some(1)),
     ];
@@ -523,7 +523,7 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
     }
     assert_eq!(
         read,
-        ["b.rs", "d.rs", "a.rs", "g.txt", "f.png", "c.rs", "e.ttf"]
+        ["b.rs", "d.rs", "a.rs", "g.txt", "f.png", "c.rs", "e.bin"]
     );
     r.current = Some(Hit::file("d.rs"));
     assert!(!r.starts_over(false, "g.txt") && !r.starts_over(true, "b.rs"));

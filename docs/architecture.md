@@ -150,6 +150,11 @@ Text is [laid out](../src/view/frame.rs) before any of it is
 [Track](../src/track.rs) follows the line being read across reloads and between
 Unified and Split.
 
+- **A font from a file** never goes to egui. Every step of a slider
+  would leave its glyphs in the texture that all text shares. [Fonts](../src/font.rs) are shaped and drawn by the
+  libraries that egui uses, into one picture of what is on screen. The layout of
+  the page comes back with that picture, so that both always belong together.
+
 ## Answering questions about code
 
 A [language server](../src/lsp.rs) resolves names. It reads the project from

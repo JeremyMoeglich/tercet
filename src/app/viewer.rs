@@ -25,6 +25,7 @@ impl Session {
             Document::Json(e) => Some(e.as_ref()),
             Document::Table(t) => Some(t.as_ref()),
             Document::Markdown(page) => Some(page.as_ref()),
+            Document::Font(font) => Some(font.as_ref()),
             Document::Text(_)
             | Document::Images(_)
             | Document::Pdf(_)
@@ -39,6 +40,7 @@ impl Session {
             Document::Json(e) => Some(e.as_mut()),
             Document::Table(t) => Some(t.as_mut()),
             Document::Markdown(page) => Some(page.as_mut()),
+            Document::Font(font) => Some(font.as_mut()),
             Document::Text(_)
             | Document::Images(_)
             | Document::Pdf(_)
@@ -109,6 +111,7 @@ impl Session {
             Some(Document::Archive(dir)) => (dir.index.info, Format::Archive, ""),
             Some(Document::Images(images)) => (images.file_info, images.format(), ""),
             Some(Document::Pdf(pages)) => (pages.info, Format::Pdf, ""),
+            Some(Document::Font(font)) => (font.info, Format::Font, ""),
             Some(Document::Json(tree)) => {
                 let (file, encoding) = tree.info();
                 (file, Format::JsonExplorer, encoding)
@@ -242,6 +245,7 @@ fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option
             Some(("Preview the terminal output", Format::Terminal, None))
         }
         (Format::Hex, Format::Pdf) => Some(("View PDF pages", Format::Pdf, None)),
+        (Format::Hex, Format::Font) => Some(("View the font", Format::Font, None)),
         _ => None,
     }
 }

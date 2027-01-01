@@ -315,15 +315,7 @@ impl Decoder {
         cancel: Cancel,
     ) -> Result<Document> {
         let secret = [0, 1].map(|i| sources[i].as_ref().is_some_and(|s| s.secret));
-        let mut files = [None, None];
-        for (i, (file, src)) in files.iter_mut().zip(sources).enumerate() {
-            if let Some(src) = src
-                && src.size > 0
-            {
-                *file = Some(src.all().context(Side(i))?);
-            }
-        }
-        ensure!(files.iter().any(Option::is_some), "The file is empty");
+        let files = contents(sources)?;
         if format == Format::Pdf {
             pdf::Preview::open(&self.ctx, files, file_info, passwords)
                 .map(|pages| Document::Pdf(Box::new(pages)))
@@ -349,6 +341,20 @@ impl Decoder {
             .map(Document::Images)
             .context(video::Problem)
     }
+}
+
+/// Both versions as a whole. An empty one counts as missing.
+pub(super) fn contents(sources: &mut [Option<Source>; 2]) -> Result<[Option<Vec<u8>>; 2]> {
+    let mut files = [None, None];
+    for (i, (file, src)) in files.iter_mut().zip(sources).enumerate() {
+        if let Some(src) = src
+            && src.size > 0
+        {
+            *file = Some(src.all().context(Side(i))?);
+        }
+    }
+    ensure!(files.iter().any(Option::is_some), "The file is empty");
+    Ok(files)
 }
 
 fn open(textures: &Textures, data: &Arc<[u8]>, secret: bool, cancel: Cancel) -> Result<Picture> {

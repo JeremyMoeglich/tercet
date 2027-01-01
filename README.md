@@ -1,6 +1,6 @@
 # Tercet
 
-Tercet is a native file viewer for reviewing Git changes on Linux, Windows and macOS. See everything since your branch split from the base, including uncommitted edits. Read each diff in the full file, follow a call to its definition and press Back to return to the call. Tercet also opens almost any file on its own, from JSON, spreadsheets and SQLite databases to images, PDFs, video and archives.
+Tercet is a native file viewer for reviewing Git changes on Linux, Windows and macOS. See everything since your branch split from the base, including uncommitted edits. Read each diff in the full file, follow a call to its definition and press Back to return to the call. Tercet also opens almost any file on its own, from JSON, spreadsheets and SQLite databases to images, fonts, PDFs, video and archives.
 
 ![Tercet showing a TypeScript diff on the free-shipping branch, with two of eleven files reviewed](docs/review.png)
 

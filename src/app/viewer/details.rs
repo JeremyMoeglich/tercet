@@ -57,6 +57,13 @@ pub(super) fn file_details(ui: &mut Ui, r: &Session, format: Format) {
             ui.weak(format!("{name}    {count} {unit}{size}"));
         }
     }
+    if let Some(Document::Font(font)) = &r.doc {
+        for (i, name) in r.file_labels().into_iter().enumerate() {
+            if let Some(facts) = font.facts(i) {
+                ui.weak(format!("{name}    {facts}"));
+            }
+        }
+    }
     if let Some(Document::Images(pics)) = &r.doc
         && let crate::document::media::Media::Video(player) = &pics.media
     {

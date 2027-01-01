@@ -69,6 +69,7 @@ pub fn document(path: &Path) -> bool {
         doc docx docm xls xlsx xlsm xltx xltm ppt pptx odt ods odp pages key numbers
         jpg jpeg png apng webp gif bmp heic heif avif jxl jp2 tiff tif ico svg raw exr hdr
         qoi tga dds
+        ttf otf ttc otc woff woff2
         psd ai kra xcf ora afphoto afdesign blend obj fbx 3ds stl 3mf gltf glb usd usdz
         mkv webm mp4 m4v mov avi flv mpg mpeg ogv wmv m2ts
         wav aif aiff mp3 flac m4a aac ogg opus wma mid midi

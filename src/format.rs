@@ -64,6 +64,8 @@ formats! {
         ["mp4", "mkv", "webm", "mov", "avi", "mpeg", "thp"], ["h264", "hevc", "vp9", "av1", "movie"];
     Audio: "Audio", "Audio", Volume2, "FFmpeg",
         ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff", "ast", "brstm"], ["sound", "music"];
+    Font: "Font", "Font", ALargeSmall, "TrueType, OpenType, WOFF",
+        ["ttf", "otf", "ttc", "otc", "woff", "woff2"], ["typeface", "glyphs", "characters", "variable"];
     Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
         ["xlsx", "xlsm", "sqlite", "sqlite3", "db"],
         ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database"];
@@ -101,6 +103,8 @@ impl Format {
             Self::Archive
         } else if b.starts_with(b"%PDF-") {
             Self::Pdf
+        } else if crate::font::extension(b).is_some() {
+            Self::Font
         } else if crate::document::media::raster::pnm(b) {
             Self::Image
         } else if is_text(b) {
@@ -417,6 +421,16 @@ mod tests {
                 Format::Image,
             ),
             ("BM\0\0\0\0".into(), Format::Hex),
+            (
+                "\0\x01\0\0\0\x0a\0\x40\0\x03\0\x20GDEF".into(),
+                Format::Font,
+            ),
+            ("\0\x01\0\0Standard Jet DB\0".into(), Format::Hex),
+            ("OTTO\0\x09\0\x40\0\x03\0\x10CFF ".into(), Format::Font),
+            ("OTTO said hello again".into(), Format::Text),
+            ("ttcf\0\x01\0\0\0\0\0\x02".into(), Format::Font),
+            ("wOFF\0\x01\0\0\0\0\x01\0\0\x01\0\0".into(), Format::Font),
+            ("wOF2OTTO\0\0\x01\0\0\x01\0\0".into(), Format::Font),
             ("ID3\x03\0\0\0".into(), Format::Audio),
             ("\0\0\0\x18ftypavif\0\0\0\0avifmif1".into(), Format::Image),
             ("\0\0\0\x18ftypmif1\0\0\0\0mif1heic".into(), Format::Image),

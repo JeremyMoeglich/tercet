@@ -291,7 +291,9 @@ impl App {
         let r = &mut self.session;
         r.pending = match &r.doc {
             // Both revisions share page numbers, playback time and most text.
-            Some(Document::Images(_) | Document::Pdf(_) | Document::Markdown(_)) => None,
+            Some(
+                Document::Images(_) | Document::Pdf(_) | Document::Font(_) | Document::Markdown(_),
+            ) => None,
             Some(Document::Table(_)) => {
                 r.view.options.format = Format::Table;
                 None
@@ -365,6 +367,10 @@ impl App {
         }
         if let (Document::Images(new), Some(Document::Images(old))) =
             (&mut doc, &mut self.session.doc)
+        {
+            new.follow(old);
+        }
+        if let (Document::Font(new), Some(Document::Font(old))) = (&mut doc, &mut self.session.doc)
         {
             new.follow(old);
         }
