@@ -35,7 +35,7 @@ struct Committed {
 
 // Git then pairs only files with the same contents, and after that similar
 // ones whose name is unique among the rest of either side.
-fn large(changes: &BTreeMap<String, Change>) -> bool {
+pub(super) fn large(changes: &BTreeMap<String, Change>) -> bool {
     let count = |kind| changes.values().filter(|c| c.kind == kind).count();
     count('A') * count('D') > RENAMES * RENAMES
 }

@@ -68,6 +68,7 @@ impl App {
         r.remaining = Arc::new(found.remaining);
         r.repeats = Arc::new(found.repeats);
         r.overlaps = found.overlaps;
+        r.partial = found.partial;
         regroup || sort
     }
 

@@ -183,6 +183,7 @@ impl Answers<'_> {
                 let overlaps = part.overlaps.into_iter();
                 all.overlaps = overlaps.map(|(path, o)| (path, Arc::new(o))).collect();
                 all.repeats = part.repeats;
+                all.partial = part.partial;
                 return Ok(Ok(all));
             }
             next = self.find(|say| match say {

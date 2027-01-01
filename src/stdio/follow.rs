@@ -344,6 +344,7 @@ impl Follow {
                 .collect();
             let end = compared.last_mut().expect("always one part");
             end.overlaps = overlaps.collect();
+            end.partial = found.partial || end.overlaps.len() < found.overlaps.len();
             end.repeats = found.repeats.clone();
             last.findings = Some(Arc::new(found));
             compared

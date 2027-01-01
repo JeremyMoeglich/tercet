@@ -417,6 +417,11 @@ impl App {
                 {
                     tab.clone().on_hover_ui(|ui| {
                         ui.label(change_summary(s, &self.session.stats));
+                        if self.session.partial {
+                            ui.label(
+                                "There are too many changed lines to mark all that only moved.",
+                            );
+                        }
                     });
                 }
                 if tab.clicked() && all != self.session.list.all() {

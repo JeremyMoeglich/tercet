@@ -57,6 +57,8 @@ pub(super) struct Session {
     pub counted: bool,
     pub remaining: Arc<Remaining>,
     pub overlaps: Overlaps,
+    /// Not everything that moved is known.
+    pub partial: bool,
     pub repeats: Arc<crate::repeats::Repeats>,
     pub current: Option<Hit>,
     // Following a definition or search result need not move the comparison.
@@ -164,6 +166,7 @@ impl Session {
             counted: false,
             remaining: Default::default(),
             overlaps: Default::default(),
+            partial: false,
             repeats: Default::default(),
             current: None,
             route: Route::File,

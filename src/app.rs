@@ -492,6 +492,11 @@ pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
     if s.bulk {
         text.push_str("\nUntracked files were excluded from rename detection.");
     }
+    if !s.exact && s.crowded() {
+        text.push_str(
+            "\nToo many files were added and removed to find all renames. A renamed file can show as one of each.",
+        );
+    }
     if s.exact {
         text.push_str("\nOnly identical files are shown as renamed.");
         if s.in_git() {

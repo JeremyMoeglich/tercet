@@ -612,9 +612,11 @@ pub struct Compared {
     #[serde(with = "paths::map")]
     pub remaining: BTreeMap<String, usize>,
     pub repeats: Repeats,
-    /// Where lines come from. Leaves out files once this gets too long.
+    /// Where lines come from. Leaves out files once this gets too long, which
+    /// makes it `partial`.
     #[serde(with = "paths::map")]
     pub overlaps: BTreeMap<String, Overlap>,
+    pub partial: bool,
     /// Whether another part belongs to this.
     pub more: bool,
 }

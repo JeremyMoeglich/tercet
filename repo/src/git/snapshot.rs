@@ -147,6 +147,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether Git gave up on comparing all added files with all removed ones.
+    pub fn crowded(&self) -> bool {
+        self.in_git() && super::kept::large(&self.changes)
+    }
+
     /// How many files are changed, whether or not they have arrived here.
     pub fn total(&self) -> usize {
         self.changes.len() + self.coming

@@ -35,6 +35,9 @@ pub struct Findings {
     pub remaining: Remaining,
     pub repeats: Repeats,
     pub overlaps: Overlaps,
+    /// Some lines that moved or repeat an edit aren't told apart. There are
+    /// too many to look for those, or to send them.
+    pub partial: bool,
 }
 
 /// How many of the changed lines neither moved nor only repeat an edit.
@@ -155,7 +158,8 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
         edits.push(edited);
     }
     // A move is only certain if no other file has the same code.
-    let mut links = if lines.into_inner() > MAX_LINES {
+    let partial = lines.into_inner() > MAX_LINES;
+    let mut links = if partial {
         Default::default()
     } else {
         moves::find(&moved, &cancel)
@@ -166,6 +170,7 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
     let repeated = Repeated::new(&edits);
     let mut found = Findings {
         repeats: Repeats::find(&edits, &repeated),
+        partial,
         ..Default::default()
     };
     for ((path, change, version, counts, hunks), edits) in seen.into_iter().zip(&edits) {
