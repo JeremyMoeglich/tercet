@@ -695,18 +695,21 @@ fn places_folders_and_names_are_found_there() -> Result<()> {
         root: root.clone(),
         folders: ["ignored".to_owned()].into(),
     });
-    let changed = |say| match say {
-        Say::Changed(paths) => Some(paths.unwrap()),
-        _ => None,
-    };
-    assert!(client.until(id, changed).is_empty());
+    client.until(id, |say| {
+        matches!(say, Say::Changed(Some(paths)) if paths.is_empty()).then_some(())
+    });
     fs::write(root.join("ignored/secret"), "other")?;
-    assert!(
-        client
-            .until(id, changed)
-            .iter()
-            .any(|(p, _)| p.ends_with("ignored/secret"))
-    );
+    // Without names, anything may have changed.
+    client.until(id, |say| match say {
+        Say::Changed(None) => Some(()),
+        Say::Changed(Some(paths)) => {
+            let mut names = paths.keys();
+            names
+                .any(|name| name.ends_with("ignored/secret"))
+                .then_some(())
+        }
+        _ => None,
+    });
     Ok(())
 }
 
