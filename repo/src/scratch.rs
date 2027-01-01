@@ -20,7 +20,7 @@ impl Scratch {
         Self::within(&std::env::temp_dir())
     }
 
-    fn within(parent: &Path) -> Result<Self> {
+    pub fn within(parent: &Path) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
         builder.prefix(PREFIX);
         // Other users can list the temporary folder.
@@ -59,8 +59,25 @@ impl Drop for Scratch {
 // A program may outlive its window for a moment and still write here. Leave
 // what couldn't be removed to a later sweep, which looks for a lock.
 fn remove(dir: &Path) {
+    #[cfg(unix)]
+    open_up(dir);
     if fs::remove_dir_all(dir).is_err() {
         let _ = fs::File::create(dir.join(LOCK));
+    }
+}
+
+/// Layers of a file system leave folders that not even their owner can list.
+#[cfg(unix)]
+pub fn open_up(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            if meta.permissions().mode() & 0o700 == 0 {
+                let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700));
+            }
+            open_up(&entry.path());
+        }
     }
 }
 
@@ -69,7 +86,7 @@ pub fn sweep() {
     sweep_in(&std::env::temp_dir());
 }
 
-fn sweep_in(parent: &Path) {
+pub fn sweep_in(parent: &Path) {
     for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
         if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
             continue;

@@ -1,3 +1,8 @@
+# The library for sandboxes would report to Microsoft from every computer with
+# Windows. Without its component for that, it can't.
+[env]
+MXC_TELEMETRY_COMPONENT_PATH = { value = "", force = true }
+
 # Windows doesn't come with the Visual C++ runtime. Link it into the program.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

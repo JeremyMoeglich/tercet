@@ -312,6 +312,23 @@ pub fn navigate(
     }
 }
 
+pub fn levels(
+    project: &Path,
+    change: Option<crate::levels::Change>,
+    cancel: Cancel,
+) -> Result<crate::levels::State> {
+    use crate::levels::Change;
+    let (connection, project) = reach(project, cancel)?;
+    let change = change.map(|change| match change {
+        Change::Folder(folder, level) => Change::Folder(there(&folder), level),
+        change => change,
+    });
+    match connection.get(Ask::Levels { project, change }, cancel)?.0 {
+        Say::Levels(state) => Ok(state),
+        _ => bail!(unexpected()),
+    }
+}
+
 /// None if only the text can tell, which is here.
 pub fn outline(
     files: &Files,

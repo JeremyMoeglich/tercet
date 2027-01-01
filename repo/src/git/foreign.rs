@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     process::Command,
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, OnceLock},
     time::SystemTime,
 };
 
@@ -211,13 +211,30 @@ fn listing(root: &Path) -> Option<String> {
     String::from_utf8(output.unwrap_or_default()).ok()
 }
 
+static TRUST: OnceLock<fn(&Path) -> bool> = OnceLock::new();
+
+/// Says which repositories may run them.
+pub fn trust(check: fn(&Path) -> bool) {
+    let _ = TRUST.set(check);
+}
+
+fn trusted(root: &Path) -> bool {
+    TRUST.get().is_some_and(|check| check(root))
+}
+
 /// Make a Git command for this folder ignore them.
 pub(super) fn ignore(command: &mut Command, root: &Path) {
     static OWN: LazyLock<Kept<Option<Overrides>>> = LazyLock::new(Default::default);
-    let mut all = vec![listing(root).map(|listing| overrides(&listing))];
+    let mut all = vec![];
+    if !trusted(root) {
+        all.push(listing(root).map(|listing| overrides(&listing)));
+    }
     let mut inner = BTreeSet::new();
     nested(root, &mut inner);
     for root in inner {
+        if trusted(&root) {
+            continue;
+        }
         let dir = git_dir(&root);
         let files = [dir.join("config"), dir.join("config.worktree")];
         let own = keep(&OWN, &root, files, || {

@@ -665,6 +665,14 @@ impl Caller {
                 let target = crate::lsp::Target::References;
                 language::navigate(self, server.files(&scope)?, at, target, limit)?
             }
+            Ask::Levels { project, change } => {
+                let changed = change.is_some();
+                let state = crate::levels::ask(&project, change)?;
+                if changed {
+                    server.language.clear();
+                }
+                Say::Levels(state).into()
+            }
             Ask::Outline {
                 scope,
                 path,

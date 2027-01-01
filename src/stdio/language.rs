@@ -66,6 +66,11 @@ impl Language {
         }
     }
 
+    /// What runs may have been allowed more than it is now.
+    pub fn clear(&self) {
+        self.send(Session::clear);
+    }
+
     /// Something was written, which a server may not notice by itself.
     pub fn changed(&self, root: PathBuf, changes: Changes) {
         self.send(move |session| {

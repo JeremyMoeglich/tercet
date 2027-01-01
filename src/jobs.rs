@@ -126,6 +126,8 @@ pub enum Event {
     Open(Option<Link>),
     Outline(Result<lsp::Outline, String>),
     Progress(String, Option<String>),
+    /// What a project may do, by its folder.
+    Levels(PathBuf, Result<crate::levels::State, String>),
     ProjectBranches(git::ProjectBranches),
     // Of commits by their ID.
     Subjects(Vec<(String, String)>),
@@ -537,6 +539,22 @@ impl Jobs {
             request,
         ));
     }
+    /// Asks how much code of a project may do, and changes it first if it should.
+    pub fn levels(&self, project: PathBuf, change: Option<crate::levels::Change>) {
+        if change.is_some() {
+            // What runs may have been allowed more than it is now.
+            let _ = self.language.send(Language::Reset);
+        }
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            let state = answer(|| match host::away(&project) {
+                true => ssh::levels(&project, change, &|| false),
+                false => crate::levels::ask(&project, change),
+            });
+            emit(None, Event::Levels(project, state));
+        });
+    }
+
     pub fn hover(&self, files: Files, pos: Position) {
         let id = self.hovers.start();
         let _ = self.language.send(Language::Hover(id, files, pos));

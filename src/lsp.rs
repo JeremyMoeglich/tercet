@@ -10,7 +10,9 @@ use crate::{
     git::Snapshot,
     host,
     language::Language,
+    levels::{self, Level},
     process::{Running, launcher, on_path},
+    sandbox::{self, rust::Toolchain},
     scratch::Scratch,
     search::Hit,
     watch::{Changes, TICK},
@@ -21,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{ChildStdin, Stdio},
@@ -76,7 +77,7 @@ fn server(language: Language) -> Option<(&'static str, &'static str)> {
         "TSX" => (TS, "typescriptreact"),
         "JavaScript" => (TS, "javascript"),
         "JSX" => (TS, "javascriptreact"),
-        "Python" => ("basedpyright-langserver", "python"),
+        "Python" => (PYTHON, "python"),
         "Go" => ("gopls", "go"),
         "Nix" => (NIX, "nix"),
         "C" => ("clangd", "c"),
@@ -88,6 +89,7 @@ fn server(language: Language) -> Option<(&'static str, &'static str)> {
 const TS: &str = "typescript-language-server";
 const RA: &str = "rust-analyzer";
 const NIX: &str = "nil";
+const PYTHON: &str = "basedpyright-langserver";
 
 // Reuse the dialect groups for offline lookups (C/C++ and JS/TS).
 pub fn compatible(from: Language, to: Language) -> bool {
@@ -104,6 +106,57 @@ pub fn supported(language: Language) -> bool {
 // to wait. Other languages and versions from Git may never be asked about.
 fn unasked(files: &Files, language: Language) -> bool {
     files.live() && matches!(server(language), Some((RA | TS, _)))
+}
+
+// Settings that keep a server from running anything of the project. Python asks
+// for them, and the others get them at the start.
+fn settings(name: &str, project: &Path, program: &Path) -> Result<(Value, Value)> {
+    let mut start = Value::Null;
+    let mut asked = Value::Null;
+    match name {
+        TS if program.file_stem().is_some_and(|name| name == TS) => {
+            // It would prefer the one in the project.
+            let real = dunce::canonicalize(program)?;
+            let beside = |path: &Path| path.join("node_modules/typescript/lib/tsserver.js");
+            let global = || {
+                let program = dunce::canonicalize(on_path("tsserver")?).ok()?;
+                Some(program.parent()?.parent()?.join("lib/tsserver.js"))
+            };
+            let server = (real.ancestors().map(beside).find(|path| path.is_file()))
+                .or_else(|| global().filter(|path| path.is_file() && !path.starts_with(project)))
+                .context("typescript-language-server has no TypeScript of its own. Install it with npm install -g typescript, or use Host for this project")?;
+            start = json!({"tsserver": {"path": server}});
+        }
+        PYTHON => {
+            // It would run the one in the project to ask where its packages are.
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let python = std::env::split_paths(&path)
+                .filter(|folder| folder.is_absolute() && !folder.starts_with(project))
+                .flat_map(|folder| ["python3", "python"].map(|name| folder.join(name)))
+                .find_map(launcher)
+                .unwrap_or("no-python".into());
+            let mut packages = vec![];
+            for name in [".venv", "venv"] {
+                let folder = project.join(name);
+                packages.push(folder.join("Lib/site-packages"));
+                let versions = std::fs::read_dir(folder.join("lib")).into_iter().flatten();
+                packages.extend(
+                    versions
+                        .flatten()
+                        .map(|dir| dir.path().join("site-packages")),
+                );
+            }
+            packages.retain(|path| path.is_dir());
+            let analysis = json!({"analysis": {"extraPaths": packages}});
+            asked = json!({
+                "python": {"pythonPath": python},
+                "basedpyright": analysis,
+                "pyright": analysis,
+            });
+        }
+        _ => {}
+    }
+    Ok((start, asked))
 }
 
 fn executable(name: &str) -> Option<PathBuf> {
@@ -152,53 +205,9 @@ fn executable(name: &str) -> Option<PathBuf> {
     let zed = zed?;
     match name {
         TS => on_path("vtsls").or_else(|| launcher(zed.join("vtsls/node_modules/.bin/vtsls"))),
-        "basedpyright-langserver" => {
-            launcher(zed.join("basedpyright/node_modules/.bin/basedpyright-langserver"))
-        }
+        PYTHON => launcher(zed.join("basedpyright/node_modules/.bin/basedpyright-langserver")),
         _ => None,
     }
-}
-
-// A project can name a compiler, a wrapper for it or a whole toolchain of its
-// own. Cargo and rust-analyzer prefer these variables, and they only lead to
-// what the user has installed.
-fn toolchain(root: &Path) -> Vec<(&'static str, OsString)> {
-    let mut found = vec![
-        ("RUSTC_WRAPPER", "".into()),
-        ("RUSTC_WORKSPACE_WRAPPER", "".into()),
-    ];
-    let mut programs = ["cargo", "rustc"].map(on_path);
-    if let Some(rustup) = on_path("rustup") {
-        // This only looks up where a program is.
-        let ask = |dir: &Path, args: &[&str]| {
-            let output = crate::command(&rustup).current_dir(dir).args(args).output();
-            let output = output.ok().filter(|output| output.status.success())?;
-            let text = String::from_utf8(output.stdout).ok()?;
-            Some(PathBuf::from(text.trim_end_matches(['\r', '\n'])))
-        };
-        let installed = ask(root, &["show", "home"]).map(|home| home.join("toolchains"));
-        let chosen = |dir: &Path| {
-            let cargo = ask(dir, &["which", "cargo"])?;
-            let name = cargo.strip_prefix(installed.as_ref()?).ok()?;
-            let name = name.components().next()?.as_os_str().to_owned();
-            Some((name, cargo))
-        };
-        // Outside the project, it is the one that is used by default.
-        let elsewhere = || chosen(&dirs::home_dir()?);
-        if let Some((name, cargo)) = chosen(root).or_else(elsewhere) {
-            let rustc = cargo.with_file_name("rustc");
-            programs = [Some(cargo), launcher(rustc)];
-            found.push(("RUSTUP_TOOLCHAIN", name));
-        } else {
-            // Without this, rustup would still ask the project.
-            found.push(("RUSTUP_TOOLCHAIN", "stable".into()));
-            found.push(("RUSTUP_AUTO_INSTALL", "0".into()));
-        }
-    }
-    for (name, program) in ["CARGO", "RUSTC"].into_iter().zip(programs) {
-        found.extend(program.map(|program| (name, program.into())));
-    }
-    found
 }
 
 pub type Report = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
@@ -324,6 +333,7 @@ fn listen(
     tx: mpsc::Sender<Incoming>,
     mut progress: Progress,
     server: &str,
+    settings: Value,
 ) -> Result<()> {
     loop {
         let v = read_message(&mut r)?;
@@ -355,10 +365,9 @@ fn listen(
             }
             Some(method) if !v["id"].is_null() => {
                 let result = if method == "workspace/configuration" {
-                    Value::Array(vec![
-                        Value::Null;
-                        v["params"]["items"].as_array().map_or(0, Vec::len)
-                    ])
+                    let items = v["params"]["items"].as_array().into_iter().flatten();
+                    let section = |item: &Value| item["section"].as_str().unwrap_or("").to_owned();
+                    items.map(|item| settings[section(item)].clone()).collect()
                 } else {
                     Value::Null
                 };
@@ -410,13 +419,35 @@ struct Server {
     used: Instant,
     // Whatever it leaves in its temporary folder goes when it does.
     _temp: Scratch,
+    sandbox: Option<sandbox::rust::Kept>,
 }
 
 impl Server {
-    fn start(root: &Path, name: &'static str, program: &Path, report: Report) -> Result<Self> {
+    fn start(
+        root: &Path,
+        name: &'static str,
+        program: &Path,
+        level: Level,
+        report: Report,
+    ) -> Result<Self> {
+        let host = level == Level::Host;
+        ensure!(
+            host || !program.starts_with(root),
+            "{} is part of the project. It only runs on the level Host",
+            program.display()
+        );
         let label = program.file_stem().unwrap_or_default().to_string_lossy();
         let temp = Scratch::new()?;
+        let (mut init, settings) = match host {
+            true => (Value::Null, Value::Null),
+            false => settings(name, root, program)?,
+        };
+        let mut kept = None;
         let mut cmd = crate::command(program);
+        if name == RA && level == Level::Sandboxed {
+            let setup = sandbox::rust::prepare(root, program)?;
+            (cmd, init, kept) = (setup.command, setup.options, Some(setup.kept));
+        }
         for name in ["TMPDIR", "TMP", "TEMP"] {
             cmd.env(name, temp.path());
         }
@@ -428,12 +459,34 @@ impl Server {
                     "--pch-storage=memory",
                 ]);
             }
-            RA => {
-                cmd.env("CARGO_NET_OFFLINE", "true").envs(toolchain(root));
+            RA if host => {
+                init = sandbox::rust::options(
+                    json!({"buildScripts": {"enable": true}, "targetDir": true}),
+                    json!({"enable": true}),
+                );
             }
-            NIX => {} // nil and nixd speak LSP on stdin by default.
+            RA if kept.is_some() => {}
+            RA => {
+                cmd.env("CARGO_NET_OFFLINE", "true")
+                    .envs(Toolchain::find(root).environment());
+                init = sandbox::rust::options(
+                    json!({"buildScripts": {"enable": false}, "metadataExtraArgs": ["--locked"]}),
+                    json!({"enable": false}),
+                );
+            }
+            // nil and nixd speak LSP on stdin by default.
+            NIX => {
+                if program.file_stem().is_some_and(|s| s != "nixd") {
+                    init = json!({"nix":{"flake":{"autoArchive":false, "autoEvalInputs":false, "nixpkgsInputName":null}}});
+                }
+            }
+            "gopls" if host => {}
             "gopls" => {
-                cmd.env("GOPROXY", "off");
+                // It could start a C compiler with options of the project, or
+                // another Go that the project names.
+                cmd.env("GOPROXY", "off")
+                    .env("CGO_ENABLED", "0")
+                    .env("GOTOOLCHAIN", "local");
             }
             TS if label.eq_ignore_ascii_case("tsrs") || label.eq_ignore_ascii_case("tsgo") => {
                 cmd.args(["--lsp", "--stdio"]);
@@ -466,7 +519,7 @@ impl Server {
         };
         progress.publish();
         std::thread::spawn(move || {
-            let _ = listen(r, writer, tx, progress, name);
+            let _ = listen(r, writer, tx, progress, name, settings);
         });
         let mut s = Server {
             name,
@@ -482,24 +535,17 @@ impl Server {
             file: None,
             used: Instant::now(),
             _temp: temp,
+            sandbox: kept,
         };
         let uri = Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("Invalid root"))?;
-        let init = if name == RA {
-            json!({
-                "cargo":{"buildScripts":{"enable":false},"metadataExtraArgs":["--locked"]},
-                "procMacro":{"enable":false},"checkOnSave":false,"diagnostics":{"enable":false},
-                "hover":{"memoryLayout":{"enable":false},"dropGlue":{"enable":false},"links":{"enable":false}}
-            })
-        } else if name == NIX && program.file_stem().is_some_and(|s| s != "nixd") {
-            json!({"nix":{"flake":{"autoArchive":false, "autoEvalInputs":false, "nixpkgsInputName":null}}})
-        } else {
-            Value::Null
-        };
         s.request("initialize", &json!({
             "processId":std::process::id(), "rootUri":uri.as_str(),
             "capabilities":{
                 "window":{"workDoneProgress":true},
-                "workspace":{"didChangeWatchedFiles":{"dynamicRegistration":name==TS}},
+                "workspace":{
+                    "didChangeWatchedFiles":{"dynamicRegistration":name==TS},
+                    "configuration":name==PYTHON
+                },
                 "experimental":{"serverStatusNotification":true},
                 "textDocument":{
                     "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
@@ -609,7 +655,11 @@ impl Server {
                 continue;
             }
             ensure!(v["error"].is_null(), "{}", v["error"]);
-            return Ok(v["result"].clone());
+            let mut result = v["result"].clone();
+            if let Some(kept) = &self.sandbox {
+                rename(&mut result, kept);
+            }
+            return Ok(result);
         }
     }
 
@@ -631,7 +681,8 @@ impl Server {
     }
 
     fn open(&mut self, path: &Path, language: &'static str, force: bool) -> Result<()> {
-        let uri = Url::from_file_path(path)
+        let inside = self.sandbox.as_ref().and_then(|kept| kept.inside(path));
+        let uri = Url::from_file_path(inside.as_deref().unwrap_or(path))
             .map_err(|_| anyhow::anyhow!("Invalid file path"))?
             .to_string();
         let meta = path.symlink_metadata()?;
@@ -748,6 +799,29 @@ const STARTUP: Duration = Duration::from_secs(60);
 // A server can hold gigabytes, but takes a while to load a project again.
 const IDLE: Duration = Duration::from_secs(600);
 
+// A server in a sandbox can have other names for files than the window.
+fn rename(value: &mut Value, kept: &sandbox::rust::Kept) {
+    match value {
+        Value::Array(all) => all.iter_mut().for_each(|value| rename(value, kept)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let path = || {
+                    let uri = value
+                        .as_str()
+                        .filter(|_| matches!(&**name, "uri" | "targetUri"))?;
+                    let path = Url::parse(uri).ok()?.to_file_path().ok()?;
+                    Url::from_file_path(kept.outside(&path)?).ok()
+                };
+                match path() {
+                    Some(uri) => *value = uri.as_str().into(),
+                    None => rename(value, kept),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn end_position(text: &str) -> Value {
     json!({"line":text.matches('\n').count(),"character":text.rsplit('\n').next().unwrap().encode_utf16().count()})
 }
@@ -825,6 +899,12 @@ enum Question {
 
 pub struct Session {
     root: PathBuf,
+    // What the servers know of it, and what they may do there.
+    project: PathBuf,
+    level: Level,
+    /// Instead of what the user has chosen.
+    #[cfg(test)]
+    pub forced: Option<Level>,
     servers: Vec<Server>,
     failed_start: Option<(&'static str, Instant, String)>,
     checked: Option<Checked>,
@@ -835,6 +915,10 @@ impl Session {
     pub fn new(report: Report) -> Self {
         Self {
             root: PathBuf::new(),
+            project: PathBuf::new(),
+            level: Level::Safe,
+            #[cfg(test)]
+            forced: None,
             servers: vec![],
             failed_start: None,
             checked: None,
@@ -844,6 +928,14 @@ impl Session {
 
     pub fn clear(&mut self) {
         *self = Self::new(self.report.clone());
+    }
+
+    fn level(&self, project: &Path) -> Level {
+        #[cfg(test)]
+        if let Some(level) = self.forced {
+            return level;
+        }
+        levels::state(project).level
     }
 
     /// Lets go of servers that nobody asked lately. Returns how long the next
@@ -934,7 +1026,11 @@ impl Session {
             !Language::set_aside(&path.to_string_lossy()),
             "This file is not part of the project"
         );
-        let running = || self.root == files.root() && self.servers.iter().any(|s| s.name == server);
+        let running = || {
+            self.root == files.root()
+                && self.servers.iter().any(|s| s.name == server)
+                && self.project == levels::project(files.root(), path)
+        };
         ensure!(
             question == Question::Elsewhere || unasked(files, language) || running(),
             "Language server is not running"
@@ -998,10 +1094,14 @@ impl Session {
         cancel: &impl Fn() -> bool,
     ) -> Result<&mut Server> {
         let (name, language) = server(language).context("No server")?;
-        if self.root != root {
+        let project = levels::project(root, path);
+        let level = self.level(&project);
+        if (&*self.root, &self.project, self.level) != (root, &project, level) {
             self.servers.clear();
             self.failed_start = None;
             self.root = root.to_owned();
+            self.project = project;
+            self.level = level;
         }
         let path = root.join(path);
         let meta = path.symlink_metadata()?;
@@ -1028,7 +1128,10 @@ impl Session {
             }
             let started = executable(name)
                 .with_context(|| format!("{name} is not installed or not on PATH"))
-                .and_then(|program| Server::start(root, name, &program, self.report.clone()));
+                .and_then(|program| {
+                    let report = self.report.clone();
+                    Server::start(&self.project, name, &program, self.level, report)
+                });
             if let Err(e) = &started {
                 self.failed_start = Some((name, Instant::now(), format!("{e:#}")));
             }
@@ -1124,7 +1227,13 @@ mod tests {
         let program = dir.path().join("server");
         std::fs::write(&program, script)?;
         std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700))?;
-        let mut s = Server::start(dir.path(), "gopls", &program, Arc::new(|_, _| {}))?;
+        let mut s = Server::start(
+            dir.path(),
+            "gopls",
+            &program,
+            Level::Host,
+            Arc::new(|_, _| {}),
+        )?;
         let asked = Cell::new(0);
         let moved_on = || asked.replace(asked.get() + 1) > 0;
         assert!(s.ready(&moved_on).is_err() && s.alive());
@@ -1143,7 +1252,13 @@ mod tests {
         let program = dir.path().join("broken");
         std::fs::write(&program, "#!/bin/sh\necho no toolchain >&2\nexit 3\n")?;
         std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700))?;
-        let mut server = Server::start(dir.path(), "gopls", &program, Arc::new(|_, _| {}))?;
+        let mut server = Server::start(
+            dir.path(),
+            "gopls",
+            &program,
+            Level::Host,
+            Arc::new(|_, _| {}),
+        )?;
         let error = server.ready(&|| false).unwrap_err().to_string();
         assert_eq!(error, "gopls stopped · no toolchain (exit status: 3)");
         Ok(())
@@ -1167,7 +1282,13 @@ mod tests {
             }
             Ok(())
         };
-        let server = Server::start(dir.path(), "gopls", &program, Arc::new(|_, _| {}))?;
+        let server = Server::start(
+            dir.path(),
+            "gopls",
+            &program,
+            Level::Host,
+            Arc::new(|_, _| {}),
+        )?;
         wait_for("started")?;
         drop(server);
         wait_for("ended")

@@ -15,7 +15,6 @@ use oxc_formatter_css::{CssFormatOptions, CssVariant};
 use oxc_formatter_htmlish::{HtmlishFormatOptions, HtmlishVariant, JsAsModule};
 use std::{
     io::{self, Read, Write},
-    path::PathBuf,
     sync::Arc,
     thread,
 };
@@ -51,7 +50,7 @@ pub fn reads(language: Language) -> bool {
 }
 
 pub fn pretty(raw: &str, language: Language, cancel: &dyn Fn() -> bool) -> Result<String> {
-    let mut command = process::command(itself()?);
+    let mut command = process::command(crate::sandbox::itself()?);
     command.args([FLAG, language.0]);
     let output = process::collect(&mut command, Some(raw.into()), u64::MAX, cancel)?;
     if output.status.success() {
@@ -65,14 +64,6 @@ pub fn pretty(raw: &str, language: Language, cancel: &dyn Fn() -> bool) -> Resul
         bail!(Problem::on(line, message));
     }
     bail!("The formatter stopped ({}): {}", output.status, said.trim());
-}
-
-// An update can have replaced the file since this program started.
-fn itself() -> Result<PathBuf> {
-    if cfg!(target_os = "linux") {
-        return Ok("/proc/self/exe".into());
-    }
-    std::env::current_exe().context("Cannot find the program itself to format with")
 }
 
 /// What that process does: one file from the standard input to the output.

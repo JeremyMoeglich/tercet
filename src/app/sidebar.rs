@@ -31,6 +31,7 @@ enum Action {
     // Go to the folder that a link in the list leads to.
     Follow,
     OnlyFolder,
+    Levels,
     SearchFolder,
     OpenFolder,
     Mark(bool),
@@ -716,6 +717,11 @@ impl App {
                     self.dialog(Dialog::Content);
                 }
                 Action::OnlyFolder => self.filter_folder(&p),
+                Action::Levels => {
+                    if let Some(root) = self.session.folder(&p, false) {
+                        self.levels.open(root.join(crate::files::relative(&p)));
+                    }
+                }
                 Action::Toggle => self.refold(|f| f.toggle(p)),
                 Action::Follow => self.follow_row(&p),
                 Action::Mark(on) => {
@@ -1030,6 +1036,9 @@ impl Session {
             if row.link.is_none() {
                 action(ui, "Search in folder", Action::SearchFolder);
                 action(ui, "Filter to folder", Action::OnlyFolder);
+                if !self.snapshot() {
+                    action(ui, "What its code may do…", Action::Levels);
+                }
             }
         } else if ch.is_some_and(|ch| Mode::only(ch.kind).is_none()) {
             let [before, after] = self.side_labels();

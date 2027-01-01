@@ -15,6 +15,7 @@ pub(super) enum Action {
     CommitDetails,
     Committed,
     OnServer,
+    Levels,
     FileHistory,
     LineOrigin,
     Symbol(Target),
@@ -90,6 +91,7 @@ const COMMANDS: &[Command] = &[
     ("Search in files", Some(keys::SEARCH), Open(Content)),
     ("Find in file", Some(keys::FIND), Find),
     ("Filter rows", Some(keys::ROWS), FilterRows),
+    ("What the project’s code may do", None, Levels),
     (
         "Inspect JSON field in explorer",
         Some(keys::DEFINITION),
@@ -384,6 +386,7 @@ impl App {
                 matches!(&r.doc, Some(Document::Text(t)) if r.view.marked(t).is_some())
             }
             Open(Places | Commands) => true,
+            Levels => self.project().is_some(),
             Sidebar => !single,
             OpenAround => single || r.repository(),
             PreviousPlace => self.has_previous(),
@@ -837,6 +840,7 @@ impl App {
                     Revert => "discard restore undo hunk",
                     Commits => "git log history commits",
                     FileHistory => "git log",
+                    Levels => "permission trust sandbox safe host security macros build scripts",
                     OnServer => "browser web page discussion comments checks",
                     Open(Checkout) => "worktree clone edit build",
                     LineOrigin => "git blame",
@@ -898,6 +902,11 @@ impl App {
         }
         match action {
             Undo(redo) => self.undo(ctx, redo),
+            Levels => {
+                if let Some(project) = self.project() {
+                    self.levels.open(project);
+                }
+            }
             Revert => {
                 if let Some(Document::Text(t)) = &self.session.doc
                     && let Some(row) = self.session.view.marked(t)

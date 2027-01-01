@@ -5,6 +5,7 @@ pub use compare::*;
 mod diff;
 use diff::*;
 mod foreign;
+pub use foreign::trust;
 mod grep;
 pub use grep::Grep;
 mod kept;

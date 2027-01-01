@@ -336,6 +336,9 @@ impl App {
                     {
                         self.dialog(d);
                     }
+                    if d == Dialog::Commands {
+                        self.levels_button(ui);
+                    }
                 }
                 self.history_button(ui, true);
                 self.history_button(ui, false);

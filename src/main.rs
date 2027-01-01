@@ -20,6 +20,7 @@ mod jobs;
 mod json;
 mod keys;
 mod language;
+mod levels;
 mod links;
 mod lsp;
 mod markdown;
@@ -33,6 +34,7 @@ mod paint;
 mod preferences;
 mod raise;
 mod repeats;
+mod sandbox;
 mod scroll;
 mod search;
 mod selection;
@@ -79,6 +81,9 @@ fn main() -> ExitCode {
     process::complete_path();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // For another Tercet, which waits for the answer.
+    if let Some(code) = sandbox::role(&args) {
+        return code;
+    }
     if let [flag, language] = &args[..]
         && flag == formatted::oxc::FLAG
     {
@@ -90,6 +95,7 @@ fn main() -> ExitCode {
             }
         };
     }
+    git::trust(levels::host);
     let window = !cli::prints(&args);
     if !window {
         connect_terminal();
@@ -158,7 +164,10 @@ fn reserve(
 }
 
 fn run(start: app::Start) -> Result<()> {
-    std::thread::spawn(scratch::sweep);
+    std::thread::spawn(|| {
+        scratch::sweep();
+        sandbox::sweep();
+    });
     let mut start = Some(start);
     let mut result = open(wgpu::Backends::PRIMARY, &mut start);
     // Many Linux machines without a GPU can draw with OpenGL but have no

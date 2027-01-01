@@ -241,22 +241,8 @@ fn folder() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-#[cfg(unix)]
 fn free_disk() -> io::Result<u64> {
-    let stat = rustix::fs::statvfs(folder()?)?;
-    Ok(stat.f_bavail * stat.f_frsize)
-}
-
-#[cfg(windows)]
-fn free_disk() -> io::Result<u64> {
-    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let path: Vec<_> = folder()?.as_os_str().encode_wide().chain([0]).collect();
-    let mut free = 0;
-    match unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) } {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(free),
-    }
+    crate::sandbox::free_disk(&folder()?)
 }
 
 #[cfg(target_os = "linux")]

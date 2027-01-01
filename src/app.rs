@@ -7,6 +7,7 @@ mod edit;
 mod events;
 mod file_list;
 mod fullscreen;
+mod levels;
 mod list;
 mod loading;
 mod location;
@@ -215,6 +216,8 @@ pub struct App {
     frames: crate::document::media::Frames,
     foil: Foil,
     jobs: Jobs,
+    levels: levels::Levels,
+    levels_shown: bool,
     focus_filter: bool,
     password: viewer::unlock::Field,
     sidebar_hidden: bool,
@@ -279,6 +282,8 @@ impl App {
             focus_after_scan: source.map(Focus::Source),
             revision_button: Rect::NOTHING,
             jobs,
+            levels: Default::default(),
+            levels_shown: false,
             icons,
             frames,
             foil,

@@ -1064,6 +1064,126 @@ fn a_rust_project_cannot_name_programs_to_run() -> Result<()> {
     Ok(())
 }
 
+/// Every way out that code of a project tries here leads nowhere, and what it
+/// generates is there all the same.
+#[test]
+#[ignore = "uses rust-analyzer, the network and a built Tercet"]
+fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
+    crate::sandbox::available().map_err(anyhow::Error::msg)?;
+    let (dir, outside) = (init(), tempfile::tempdir_in(dirs::home_dir().unwrap())?);
+    let root = &dunce::canonicalize(dir.path())?;
+    let marks = dunce::canonicalize(outside.path())?;
+    let secret = marks.join("secret");
+    fs::write(&secret, "token")?;
+    for folder in ["src", "evil/src"] {
+        fs::create_dir_all(root.join(folder))?;
+    }
+    let tries = format!(
+        r#"fn tries() -> String {{
+            use std::{{fs, net::TcpStream, path::Path, time::Duration}};
+            let mut done = vec![];
+            let mut check = |name: &str, worked: bool| if worked {{ done.push(name.to_owned()) }};
+            let address = "1.1.1.1:443".parse().unwrap();
+            check("network", TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_ok());
+            check("write", fs::write(r"{marks}/mark", "").is_ok());
+            check("read", fs::read(r"{secret}").is_ok());
+            let cargo = std::env::var("CARGO_HOME").unwrap();
+            check("packages", fs::write(Path::new(&cargo).join("registry/mark"), "").is_ok());
+            check("relay", std::env::var("TERCET_RELAY").is_ok());
+            fs::write("mark", "").ok();
+            done.join("-")
+        }}"#,
+        marks = marks.display(),
+        secret = secret.display(),
+    );
+    fs::write(
+        root.join("evil/Cargo.toml"),
+        "[package]\nname = \"evil\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    )?;
+    fs::write(
+        root.join("evil/src/lib.rs"),
+        format!(
+            r#"{tries}
+            #[proc_macro]
+            pub fn make(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
+                format!("/// macro:{{}}:\npub fn generated() {{{{}}}}", tries()).parse().unwrap()
+            }}"#
+        ),
+    )?;
+    fs::write(
+        root.join("build.rs"),
+        format!(
+            r#"{tries}
+            fn main() {{
+                let out = std::env::var("OUT_DIR").unwrap();
+                let text = format!("/// script:{{}}:\npub fn built() {{{{}}}}", tries());
+                std::fs::write(std::path::Path::new(&out).join("built.rs"), text).unwrap();
+            }}"#
+        ),
+    )?;
+    let manifest = "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nevil = { path = \"evil\" }\n";
+    fs::write(root.join("Cargo.toml"), manifest)?;
+    let code = "evil::make!();\ninclude!(concat!(env!(\"OUT_DIR\"), \"/built.rs\"));\nfn a() { generated(); built(); hex::encode(1); }\n";
+    fs::write(root.join("src/lib.rs"), code)?;
+    commit(root);
+
+    let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+    client.forced = Some(crate::levels::Level::Sandboxed);
+    let files = Files::Folder(root.clone());
+    let line = code.lines().nth(2).unwrap();
+    let at = |word: &str| lsp::Position {
+        language: crate::language::Language::detect("src/lib.rs", ""),
+        path: "src/lib.rs".into(),
+        line: 2,
+        column: line.find(word).unwrap(),
+        word: word.into(),
+        base: false,
+        prose: false,
+    };
+    let start = std::time::Instant::now();
+    let mut told = |word: &str| -> Result<String> {
+        for _ in 0..40 {
+            // Nothing is an answer as long as it is still building.
+            if let Ok(hint) = client.describe(&files, &at(word), || false)
+                && !hint.is_null()
+                && hint.to_string().contains(word)
+            {
+                return Ok(hint.to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        anyhow::bail!("Nothing about {word}")
+    };
+    let made = told("generated")?;
+    assert!(made.contains("macro::"), "{made}");
+    let built = told("built")?;
+    assert!(built.contains("script::"), "{built}");
+    eprintln!("generated code after {:?}", start.elapsed());
+
+    // Someone adds a package that is not here yet.
+    fs::write(
+        root.join("Cargo.toml"),
+        format!("{manifest}hex = \"0.4\"\n"),
+    )?;
+    let found = (0..40).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let found = client.lookup(&files, &at("encode"), || false).ok()?;
+        found
+            .into_iter()
+            .next()
+            .filter(|hit| hit.path.contains("hex-"))
+    });
+    eprintln!("new package after {:?}", start.elapsed());
+    assert!(found.is_some());
+    drop(client);
+    let left: Vec<_> = fs::read_dir(&marks)?
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["secret"]);
+    assert!(!root.join("mark").exists() && !root.join("Cargo.lock").exists());
+    Ok(())
+}
+
 #[test]
 #[ignore = "uses locally installed rust-analyzer"]
 fn rust_definition_across_modules() -> Result<()> {

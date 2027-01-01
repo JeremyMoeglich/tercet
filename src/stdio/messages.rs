@@ -288,6 +288,12 @@ pub enum Ask {
         candidates: links::Candidates,
     },
 
+    /// How much code of a project may do over there, after changing it.
+    Levels {
+        project: PathBuf,
+        change: Option<crate::levels::Change>,
+    },
+
     // Asking a language server
     /// Get one ready for a file that was just opened.
     Prepare {
@@ -472,6 +478,7 @@ pub enum Say {
     },
     /// As the server has it, for the window to style.
     Hover(serde_json::Value),
+    Levels(crate::levels::State),
     Uses {
         /// Only the first time.
         about: Option<About>,

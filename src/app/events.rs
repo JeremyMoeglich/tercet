@@ -201,6 +201,7 @@ impl App {
             Event::Progress(name, None) => {
                 self.progress.remove(&name);
             }
+            Event::Levels(project, state) => self.levels.received(&project, state),
             Event::Hover(text) => {
                 if let Some(hover) = &mut self.session.view.hover
                     && hover.requested
