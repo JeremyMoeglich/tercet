@@ -121,6 +121,9 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
     assert_eq!(s.changes["src/new.rs"].old.as_deref(), Some("src/old.rs"));
     assert!(s.path_key("src/same.rs", false).is_some());
 
+    // Until the folders are watched, a write could be to any file.
+    following.until(|event| matches!(event, Event::Done(None)).then_some(()));
+
     // Both names of a rename, and a file that isn't there.
     let files = Files::Comparison(s.clone());
     let read = |path: &str, base| Source::version(&s, base, path, || false).and_then(contents);
@@ -134,9 +137,7 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
     assert!(sides.iter().all(Option::is_some));
     assert_eq!(received(&connection), 0);
 
-    // A write arrives as one to that file, and nothing else is read again. One
-    // before the folders are watched could be to any.
-    following.until(|event| matches!(event, Event::Done(None)).then_some(()));
+    // A write arrives as one to that file, and nothing else is read again.
     fs::write(there.join("src/new.rs"), "fn e() {}\n")?;
     let (next, changes) = following.until(|event| match event {
         Event::Snapshot {

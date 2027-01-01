@@ -369,12 +369,6 @@ impl Follow {
         stopped: &(impl Fn() -> bool + Sync),
     ) -> Result<()> {
         let asked = paths.clone();
-        if let Some((path, version)) = &read {
-            let seen = self.scan(scan)?.snapshot;
-            if crate::marks::outdated(&seen, path, *version, stopped) {
-                paths.retain(|p| p != path);
-            }
-        }
         let told = self.telling.lock().unwrap();
         let mut state = self.state();
         let seen = state.scan(scan)?.clone();
@@ -401,12 +395,16 @@ impl Follow {
         let none = Repeats::default();
         let repeats = last.findings.as_ref().map_or(&none, |found| &found.repeats);
         let check = kept.marks.set(&s, &paths, on, read, repeats);
-        let news = kept.news(&s);
-        drop(state);
-        self.call.stream(news);
-        drop(told);
         if let Some(check) = check {
+            // Whether they hold is known in a moment.
+            drop(state);
+            drop(told);
             self.checked(&s, check.run(&s, stopped));
+        } else {
+            let news = kept.news(&s);
+            drop(state);
+            self.call.stream(news);
+            drop(told);
         }
         // Whoever asked shows it already, and hears nothing if all stays as it
         // was.

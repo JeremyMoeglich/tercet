@@ -20,14 +20,64 @@ use std::{
     sync::Arc,
 };
 
-// Only hashes reach the disk. Nobody expects a viewer to keep parts of
-// the files they looked at.
+// What a file says stays in memory. Even a hash of it would let someone try
+// out passwords until one fits. Only Git's object IDs and the time and size of
+// files reach the disk, hashed.
 #[derive(Clone, Serialize, Deserialize)]
 struct Mark {
     change: u64,
-    disk: Option<u64>,
+    /// When the file was last written. This is all that a mark knows of it
+    /// after a restart.
+    stamp: Option<u64>,
+    // Older versions saved this.
+    #[serde(rename = "disk", skip_serializing)]
+    contents: Option<u64>,
     #[serde(skip)]
     check: u64,
+}
+
+/// A file on disk at one moment.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Seen {
+    stamp: Option<u64>,
+    contents: Option<u64>,
+}
+
+impl Seen {
+    fn look(s: &Snapshot, path: &str, cancel: &dyn Fn() -> bool) -> Self {
+        let stamp = stamp(s, path, cancel);
+        let contents = digest(s, path, cancel);
+        // Something else may be writing it right now.
+        if stamp.is_none() || self::stamp(s, path, cancel) != stamp {
+            return Self::default();
+        }
+        Self { stamp, contents }
+    }
+}
+
+// Like the version that is read, this is about the file a link leads to. It
+// counts when the link itself changes as well.
+fn stamp(s: &Snapshot, path: &str, cancel: &dyn Fn() -> bool) -> Option<u64> {
+    let root = s.folder(false).unwrap_or(&s.root);
+    let file = root.join(crate::files::relative(path));
+    let entry = file.symlink_metadata().ok()?;
+    if entry.is_dir() {
+        // A submodule is at a commit.
+        return digest(s, path, cancel);
+    }
+    let target = entry.is_symlink().then(|| file.metadata().ok()).flatten();
+    let mut hash = DefaultHasher::new();
+    for file in [Some(entry), target].into_iter().flatten() {
+        file.len().hash(&mut hash);
+        file.modified().ok()?.hash(&mut hash);
+        // Programs can set the other time to what they like.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (file.ctime(), file.ctime_nsec()).hash(&mut hash);
+        }
+    }
+    Some(hash.finish())
 }
 
 fn markable<'a>(s: &'a Snapshot, path: &str) -> Option<&'a Change> {
@@ -86,6 +136,8 @@ pub struct Marks {
     total: usize,
     serial: u64,
     read: bool,
+    /// A commit never changes, so its marks need only the names.
+    fixed: bool,
     // Unknown until the saved marks have been read. If they can't be, they
     // stay as they are and new marks last as long as the window.
     file: Option<PathBuf>,
@@ -96,7 +148,7 @@ pub struct Marks {
 
 pub struct Check {
     id: u64,
-    files: Vec<(String, Option<u64>)>,
+    files: Vec<(String, Seen)>,
 }
 
 pub fn dir() -> PathBuf {
@@ -106,7 +158,7 @@ pub fn dir() -> PathBuf {
         .join("tercet/marks")
 }
 
-// Above the limit, a write invalidates the mark.
+// Above the limit, any write invalidates the mark.
 const LIMIT: u64 = 8 << 20;
 
 /// What a mark on a file with these contents remembers of them.
@@ -122,18 +174,13 @@ fn digest(s: &Snapshot, path: &str, cancel: &dyn Fn() -> bool) -> Option<u64> {
     whole.then(|| version(&src.prefix)).flatten()
 }
 
-/// Whether what someone has read isn't what the file says now.
-pub fn outdated(s: &Snapshot, path: &str, read: u64, cancel: &dyn Fn() -> bool) -> bool {
-    s.right.is_none() && digest(s, path, cancel).is_some_and(|now| now != read)
-}
-
 impl Check {
     pub fn run(mut self, s: &Snapshot, cancel: &dyn Fn() -> bool) -> Self {
         for (path, found) in &mut self.files {
             if cancel() {
                 break;
             }
-            *found = digest(s, path, cancel);
+            *found = Seen::look(s, path, cancel);
         }
         self
     }
@@ -150,11 +197,16 @@ impl Marks {
         let saved =
             Saved::read(&file).with_context(|| format!("Cannot read {}", file.display()))?;
         self.file = Some(file);
+        self.fixed = location.one_commit().is_some();
         let saved = saved.map(|s| s.marks).unwrap_or_default();
         let mut old = std::mem::replace(&mut self.saved, saved);
         for (path, mark) in &mut self.saved {
+            self.unsaved |= mark.contents.is_some();
+            if self.fixed {
+                self.unsaved |= std::mem::take(&mut mark.change) != 0;
+            }
             match old.remove(path) {
-                Some(m) if m.change == mark.change && m.disk == mark.disk => *mark = m,
+                Some(m) if m.change == mark.change && m.stamp == mark.stamp => *mark = m,
                 _ => {
                     self.active.remove(path);
                 }
@@ -205,8 +257,8 @@ impl Marks {
             // Staged changes already name what gets committed.
             let same = identity(change) == mark.change
                 || identity(&change.clone().uncommitted()) == mark.change
-                    && mark.disk.is_some()
-                    && mark.disk == digest(s, path, &|| false);
+                    && mark.contents.is_some()
+                    && mark.contents == digest(s, path, &|| false);
             if same {
                 let path = path.as_str().into();
                 next.set(s, &[path], true, None, &Repeats::default());
@@ -238,7 +290,8 @@ impl Marks {
     pub fn hear(&mut self, active: BTreeSet<String>, revised: BTreeSet<String>) {
         let mark = Mark {
             change: 0,
-            disk: None,
+            stamp: None,
+            contents: None,
             check: 0,
         };
         let marked = active.iter().chain(&revised);
@@ -307,7 +360,7 @@ impl Marks {
     pub fn matches(&self, path: &str, version: u64) -> bool {
         self.saved
             .get(path)
-            .is_some_and(|m| m.check != 0 && m.disk == Some(version))
+            .is_some_and(|m| m.check != 0 && m.contents == Some(version))
     }
 
     pub fn changed(&self, path: &str) -> bool {
@@ -329,8 +382,8 @@ impl Marks {
     }
 
     // Text on screen has a fingerprint of exactly what was read. A repeated
-    // edit has one of what was compared, which may have changed since. The
-    // other files are captured off the UI.
+    // edit has one of what was compared. Either may have changed since, so look
+    // at all of the files off the UI.
     pub fn set(
         &mut self,
         s: &Snapshot,
@@ -341,7 +394,7 @@ impl Marks {
     ) -> Option<Check> {
         self.unsaved = true;
         self.serial += 1;
-        let mut unread = vec![];
+        let mut unseen = vec![];
         for path in files {
             let Some(change) = markable(s, path) else {
                 continue;
@@ -357,23 +410,24 @@ impl Marks {
             if read.is_none() && self.active.contains(&path) {
                 continue;
             }
-            if s.right.is_none() && change.kind != 'D' && read.is_none() {
-                unread.push((path.clone(), None));
+            if s.right.is_none() && change.kind != 'D' {
+                unseen.push((path.clone(), Seen::default()));
             }
-            let disk = read.or_else(|| compared.version(&path));
+            let contents = read.or_else(|| compared.version(&path));
             self.active.insert(path.clone());
             self.saved.insert(
                 path,
                 Mark {
-                    change: identity(change),
-                    disk,
+                    change: if self.fixed { 0 } else { identity(change) },
+                    stamp: None,
+                    contents,
                     check: self.serial,
                 },
             );
         }
-        (!unread.is_empty()).then_some(Check {
+        (!unseen.is_empty()).then_some(Check {
             id: self.serial,
-            files: unread,
+            files: unseen,
         })
     }
 
@@ -381,9 +435,10 @@ impl Marks {
         self.serial += 1;
         self.total = s.changes.values().filter(|c| c.conflict.is_none()).count();
         let mut files = vec![];
+        let fixed = self.fixed;
         self.saved.retain(|p, m| {
             let change = s.changes.get(p);
-            let Some(change) = change.filter(|c| identity(c) == m.change) else {
+            let Some(change) = change.filter(|c| fixed || identity(c) == m.change) else {
                 self.active.remove(p);
                 m.check = 0;
                 return true;
@@ -393,15 +448,15 @@ impl Marks {
             } else {
                 let fresh =
                     m.check != 0 && !changes.touches(&s.root.join(crate::files::relative(p)));
-                if !fresh && m.disk.is_none() {
+                if !fresh && m.stamp.is_none() && m.contents.is_none() {
                     self.active.remove(p);
                     self.unsaved = true;
                     return false;
                 }
                 // This refresh may have cut short the first look at a file.
-                if !fresh || m.disk.is_none() {
+                if !fresh || m.stamp.is_none() {
                     m.check = self.serial;
-                    files.push((p.clone(), None));
+                    files.push((p.clone(), Seen::default()));
                 }
             }
             true
@@ -419,16 +474,25 @@ impl Marks {
 
     /// Look at the files that were only just marked. Nobody is left to do it
     /// once the reader goes elsewhere, and their marks wouldn't hold.
-    pub fn finish(&mut self, s: &Snapshot, cancel: &dyn Fn() -> bool) {
+    pub fn finish(&mut self, s: &Snapshot) {
         if s.right.is_some() {
             return;
         }
         for (path, m) in &mut self.saved {
-            let new = m.check != 0 && m.disk.is_none();
-            if new && s.changes.get(path).is_some_and(|c| c.kind != 'D') && !cancel() {
-                m.disk = digest(s, path, cancel);
-                self.unsaved |= m.disk.is_some();
+            if m.check == 0 || m.stamp.is_some() {
+                continue;
             }
+            if s.changes.get(path).is_none_or(|c| c.kind == 'D') {
+                continue;
+            }
+            // Only what somebody has read has to be the same still.
+            m.stamp = if m.contents.is_some() {
+                let seen = Seen::look(s, path, &|| false);
+                seen.stamp.filter(|_| seen.contents == m.contents)
+            } else {
+                stamp(s, path, &|| false)
+            };
+            self.unsaved |= m.stamp.is_some();
         }
     }
 
@@ -442,7 +506,8 @@ impl Marks {
         }
         self.serial += 1;
         m.check = self.serial;
-        if m.disk == Some(version) {
+        if m.contents == Some(version) {
+            m.stamp = None;
             self.active.insert(path.to_owned())
         } else {
             self.active.remove(path)
@@ -452,20 +517,21 @@ impl Marks {
     pub fn checked(&mut self, check: Check) -> bool {
         self.checking.take_if(|id| *id == check.id);
         let mut changed = false;
-        for (path, digest) in check.files {
-            if let Some(m) = self.saved.get_mut(&path)
-                && m.check == check.id
-            {
-                if let Some(previous) = m.disk {
-                    changed |= if digest == Some(previous) {
-                        self.active.insert(path)
-                    } else {
-                        self.active.remove(&path)
-                    };
-                } else {
-                    m.disk = digest;
-                    self.unsaved = true;
-                }
+        for (path, seen) in check.files {
+            let Some(m) = self.saved.get_mut(&path).filter(|m| m.check == check.id) else {
+                continue;
+            };
+            let same = match (m.contents, m.stamp) {
+                (None, None) => true,
+                (None, stamp) => seen.stamp == stamp,
+                (contents, _) => seen.contents == contents,
+            };
+            if same {
+                self.unsaved |= m.stamp != seen.stamp;
+                (m.stamp, m.contents) = (seen.stamp, seen.contents);
+                changed |= self.active.insert(path);
+            } else {
+                changed |= self.active.remove(&path);
             }
         }
         changed
@@ -574,9 +640,9 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     assert_eq!(marks.reviewed(&s, &files), Some(false));
     let version = crate::files::raw_version(b"a");
     let check = marks.set(&s, &files[..1], true, Some(("a", version)), &none);
-    assert!(check.is_none());
+    marks.checked(check.unwrap().run(&s, &|| false));
     let check = marks.set(&s, &files, true, None, &none).unwrap();
-    assert_eq!(check.files, [("b".to_owned(), None)]);
+    assert_eq!(check.files, [("b".to_owned(), Seen::default())]);
     assert_eq!(marks.reviewed(&s, &files), Some(true));
     assert_eq!(marks.reviewed(&s, &files[2..]), None);
 
@@ -617,32 +683,88 @@ fn a_mark_holds_even_if_the_reader_leaves_right_away() -> Result<()> {
         root: root.path().into(),
         ..Default::default()
     };
-    for (path, kind) in [("a", 'M'), ("b", 'M'), ("gone", 'D')] {
-        if kind != 'D' {
-            fs::write(root.path().join(path), path)?;
-        }
+    let large = "x".repeat(LIMIT as usize + 1);
+    for path in ["a", "b", "large", "unseen", "gone"] {
+        let text = if path == "large" { &large } else { path };
         let change = Change {
-            kind,
+            kind: if path == "gone" { 'D' } else { 'M' },
             ..Default::default()
         };
+        if change.kind != 'D' {
+            fs::write(root.path().join(path), text)?;
+        }
         s.changes.insert(path.into(), change);
     }
     let place = Location::worktree(root.path().into());
     let files: Vec<Arc<str>> = s.changes.keys().map(|p| p.as_str().into()).collect();
+    let none = Repeats::default();
     let mut marks = Marks::default();
     marks.read(dir.path(), &place)?;
     marks.refresh(&s, &Changes::All);
-    assert!((marks.set(&s, &files, true, None, &Repeats::default())).is_some());
-    marks.finish(&s, &|| false);
+    assert!(marks.set(&s, &files, true, None, &none).is_some());
+    // What the reader saw of this one is no longer what it says.
+    let read = Some(("unseen", crate::files::raw_version(b"before")));
+    marks.set(&s, &["unseen".into()], true, read, &none);
+    marks.finish(&s);
     marks.save()?;
 
-    fs::write(root.path().join("b"), "other")?;
-    let mut marks = Marks::default();
-    marks.read(dir.path(), &place)?;
+    let reopen = || -> Result<Marks> {
+        let mut marks = Marks::default();
+        marks.read(dir.path(), &place)?;
+        let check = marks.refresh(&s, &Changes::All).unwrap();
+        marks.checked(check.run(&s, &|| false));
+        Ok(marks)
+    };
+    let all = ["a", "b", "gone", "large"].map(Into::into);
+    assert_eq!(reopen()?.active, all.into());
+    fs::write(root.path().join("b"), "c")?;
+    let mut marks = reopen()?;
+    assert_eq!(marks.active, ["a", "gone", "large"].map(Into::into).into());
+    assert!(marks.changed("b"));
+
+    // Written again with the same contents. This window still knows them.
+    fs::write(root.path().join("a"), "a")?;
     let check = marks.refresh(&s, &Changes::All).unwrap();
     marks.checked(check.run(&s, &|| false));
-    assert_eq!(marks.active, ["a", "gone"].map(Into::into).into());
-    assert!(marks.changed("b"));
+    marks.save()?;
+    assert!(reopen()?.active.contains("a"));
+    Ok(())
+}
+
+#[test]
+fn nothing_saved_helps_to_guess_what_a_file_says() -> Result<()> {
+    let [dir, root] = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let secret = root.path().join(".env");
+    fs::write(&secret, "PIN=1234")?;
+    let change = Change {
+        kind: 'A',
+        ..Default::default()
+    };
+    let s = Snapshot {
+        root: root.path().into(),
+        changes: [(".env".into(), change.clone())].into(),
+        ..Default::default()
+    };
+    let place = Location::worktree(root.path().into());
+    let saved = file(dir.path(), &place);
+    let version = crate::files::raw_version(b"PIN=1234");
+    let old = serde_json::json!({
+        "total": 1,
+        "marks": {".env": {"change": identity(&change), "disk": version}},
+    });
+    fs::create_dir_all(dir.path())?;
+    fs::write(&saved, old.to_string())?;
+    // A mark by an older version still counts, and its hash goes away.
+    for _ in 0..2 {
+        let mut marks = Marks::default();
+        marks.read(dir.path(), &place)?;
+        let check = marks.refresh(&s, &Changes::All).unwrap();
+        assert!(marks.checked(check.run(&s, &|| false)));
+        assert!(marks.active.contains(".env"));
+        marks.save()?;
+        let text = fs::read_to_string(&saved)?;
+        assert!(!text.contains(&version.to_string()), "{text}");
+    }
     Ok(())
 }
 
