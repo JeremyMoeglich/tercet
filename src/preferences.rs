@@ -23,6 +23,8 @@ pub struct Preferences {
     #[serde(skip)]
     pub wipe_at: f32,
     pub background: Background,
+    // Show a drawing in the pixels that it has at its own size.
+    pub pixels: bool,
     pub order: Order,
     pub sidebar: f32,
     // Text and controls together. Follows egui, which handles the keys.
@@ -46,6 +48,7 @@ impl Default for Preferences {
             wipe: false,
             wipe_at: 0.5,
             background: Default::default(),
+            pixels: false,
             order: Default::default(),
             sidebar: SIDEBAR,
             zoom: 1.,

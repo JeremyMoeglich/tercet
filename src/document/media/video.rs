@@ -474,13 +474,12 @@ impl Clip {
 impl Film {
     fn open(textures: &Textures, mut file: File, program: PathBuf, info: Info) -> Self {
         let bitmap = Arc::new(textures.blank(info.width, info.height, !info.animation));
+        // Match the framing when a revision only changes resolution.
+        let size = eframe::egui::vec2(info.width as f32, info.height as f32)
+            * (1920. / info.width.max(info.height) as f32);
         let picture = Arc::new(Picture {
-            // Match the framing when a revision only changes resolution.
-            size: eframe::egui::vec2(info.width as f32, info.height as f32)
-                * (1920. / info.width.max(info.height) as f32),
-            pixels: Pixels::Bitmap(bitmap.clone()),
             lossy: true,
-            animated: false,
+            ..Picture::new(size, Pixels::Bitmap(bitmap.clone()))
         });
         // A cloned descriptor shares a cursor. Finish reaping the previous
         // decoder before rewinding the same file for the next seek.

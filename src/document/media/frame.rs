@@ -270,6 +270,11 @@ impl Textures {
         info.device_type != wgpu::DeviceType::Cpu && info.backend != wgpu::Backend::Gl
     }
 
+    /// The longest side of a texture, which also has to fit in memory.
+    pub fn largest(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d.min(8192)
+    }
+
     /// An empty bitmap to write video frames to.
     pub fn blank(&self, w: u32, h: u32, smooth: bool) -> Bitmap {
         let usage =
@@ -292,7 +297,7 @@ impl Textures {
         upload(&self.gpu.queue, &bitmap.texture, pixels);
         if !opaque {
             let view = bitmap.texture.create_view(&Default::default());
-            self.pass(&view, &self.premultiply_light, None);
+            self.pass(&view, &self.premultiply_light, None, None);
         }
         bitmap.version.fetch_add(1, Ordering::Relaxed);
     }
@@ -302,6 +307,7 @@ impl Textures {
         view: &wgpu::TextureView,
         pipeline: &wgpu::RenderPipeline,
         bindings: Option<&wgpu::BindGroup>,
+        area: Option<egui::Rect>,
     ) {
         let gpu = &self.gpu;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -321,13 +327,25 @@ impl Textures {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);
+            if let Some(area) = area {
+                let [x, y] = [area.min.x as u32, area.min.y as u32];
+                pass.set_scissor_rect(x, y, area.width() as u32, area.height() as u32);
+            }
             pass.draw(0..3, 0..1);
         }
         gpu.queue.submit([encoder.finish()]);
     }
 
     // Place the image at `origin` and give it `size`, in pixels of the target.
-    fn sample(&self, bitmap: &Bitmap, target: &wgpu::TextureView, origin: Vec2, size: Vec2) {
+    // `area` limits what it may change.
+    fn sample(
+        &self,
+        bitmap: &Bitmap,
+        target: &wgpu::TextureView,
+        origin: Vec2,
+        size: Vec2,
+        area: Option<egui::Rect>,
+    ) {
         let device = &self.gpu.device;
         let source = &bitmap.texture;
         let scale = bitmap.size() / size;
@@ -359,7 +377,7 @@ impl Textures {
                 },
             ],
         });
-        self.pass(target, &self.area, Some(&bindings));
+        self.pass(target, &self.area, Some(&bindings), area);
     }
 }
 
@@ -413,7 +431,8 @@ impl Frames {
                 antialiasing_method: vello::AaConfig::Area,
             },
         )?;
-        self.textures.pass(target, &self.textures.premultiply, None);
+        self.textures
+            .pass(target, &self.textures.premultiply, None, None);
         Ok(())
     }
 
@@ -430,7 +449,7 @@ impl Frames {
         let longest = extent.x.max(extent.y);
         let samples = match picture.pixels {
             Pixels::Vector(..) if longest.round() <= MAX_EDGE as f32 / 2. => 2.,
-            Pixels::Vector(..) => (MAX_EDGE as f32 / longest).min(1.),
+            Pixels::Vector(..) => (self.textures.largest() as f32 / longest).min(1.),
             _ => 1.,
         };
         let pixels = (extent * samples).round().max(Vec2::splat(1.));
@@ -440,7 +459,7 @@ impl Frames {
         let size = image.size() * ratio;
         let version = match &picture.pixels {
             Pixels::Bitmap(bitmap) => bitmap.version.load(Ordering::Relaxed),
-            Pixels::Preview(preview) => preview.rendered.load(Ordering::Acquire),
+            Pixels::Preview(preview) => preview.version.load(Ordering::Acquire),
             Pixels::Vector(..) => 0,
         };
 
@@ -472,11 +491,27 @@ impl Frames {
             let target = &frame.target;
             match &picture.pixels {
                 Pixels::Bitmap(bitmap) => {
-                    self.textures.sample(bitmap, target, origin, size);
+                    self.textures.sample(bitmap, target, origin, size, None);
                 }
                 Pixels::Preview(preview) => {
                     let bitmap = preview.bitmap.lock().unwrap().clone();
-                    self.textures.sample(&bitmap, target, origin, size);
+                    self.textures.sample(&bitmap, target, origin, size, None);
+                    let detail = preview.detail.lock().unwrap().clone();
+                    if let Some(detail) = detail {
+                        let scale = size / picture.size;
+                        let origin = origin + detail.area.min.to_vec2() * scale;
+                        let size = detail.area.size() * scale;
+                        // Only where it covers all of a pixel.
+                        let area = egui::Rect::from_min_size(origin.to_pos2(), size);
+                        let area = egui::Rect::from_min_max(area.min.ceil(), area.max.floor());
+                        let all = egui::Rect::from_min_size(egui::Pos2::ZERO, pixels);
+                        let area = area.intersect(all);
+                        if area.is_positive() {
+                            let bitmap = &detail.bitmap;
+                            self.textures
+                                .sample(bitmap, target, origin, size, Some(area));
+                        }
+                    }
                 }
                 Pixels::Vector(source, _) => {
                     let scale = size / picture.size;

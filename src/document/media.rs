@@ -22,7 +22,7 @@ use eframe::{egui, egui_wgpu::RenderState};
 pub use frame::{Bitmap, Frames, Texture, Textures};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 pub struct Pictures {
@@ -114,9 +114,30 @@ pub struct Picture {
     pub lossy: bool,
     /// The file has more frames than this one.
     pub animated: bool,
+    /// A drawing in the pixels that it has at its own size, if somebody asked.
+    pub fixed: OnceLock<Arc<Self>>,
 }
 
 impl Picture {
+    pub fn new(size: egui::Vec2, pixels: Pixels) -> Self {
+        Self {
+            size,
+            pixels,
+            lossy: false,
+            animated: false,
+            fixed: OnceLock::new(),
+        }
+    }
+
+    /// The source of one that has no pixels of its own.
+    pub fn drawing(&self) -> Option<&Arc<[u8]>> {
+        match &self.pixels {
+            Pixels::Bitmap(_) => None,
+            Pixels::Vector(_, bytes) => Some(bytes),
+            Pixels::Preview(preview) => Some(&preview.bytes),
+        }
+    }
+
     /// The size in memory if the image had to be reduced to fit there.
     pub fn reduced(&self) -> Option<egui::Vec2> {
         match &self.pixels {
@@ -140,7 +161,7 @@ pub enum Pixels {
     Bitmap(Arc<Bitmap>),
     // With the source that it was made from.
     Vector(Box<vello::Scene>, Arc<[u8]>),
-    Preview(svg::Preview),
+    Preview(Box<svg::Preview>),
 }
 
 type Compared = ([Weak<Picture>; 2], Option<Arc<Difference>>);
@@ -338,9 +359,8 @@ fn open(textures: &Textures, data: &Arc<[u8]>, secret: bool, cancel: Cancel) -> 
     let image = raster::decode(data, secret, limit, cancel)?;
     let bitmap = textures.bitmap(image.width, image.height, &image.pixels, false);
     Ok(Picture {
-        size: image.size,
-        pixels: Pixels::Bitmap(Arc::new(bitmap)),
         lossy: raster::lossy(data),
         animated: raster::animated(data),
+        ..Picture::new(image.size, Pixels::Bitmap(Arc::new(bitmap)))
     })
 }

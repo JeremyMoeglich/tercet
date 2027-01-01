@@ -38,23 +38,98 @@ fn render(tree: &usvg::Tree, edge: u32) -> Result<tiny_skia::Pixmap> {
     let size = tree.size();
     let scale = edge as f32 / size.width().max(size.height());
     let dim = |v: f32| (v * scale).round().clamp(1., edge as f32) as u32;
-    let mut pixels = tiny_skia::Pixmap::new(dim(size.width()), dim(size.height()))
-        .context("Invalid SVG preview dimensions")?;
+    draw(tree, [dim(size.width()), dim(size.height())])
+}
+
+/// All of it in this many pixels.
+fn draw(tree: &usvg::Tree, [width, height]: [u32; 2]) -> Result<tiny_skia::Pixmap> {
+    let size = tree.size();
+    let mut pixels =
+        tiny_skia::Pixmap::new(width, height).context("Invalid SVG preview dimensions")?;
     resvg::render(
         tree,
         tiny_skia::Transform::from_scale(
-            pixels.width() as f32 / size.width(),
-            pixels.height() as f32 / size.height(),
+            width as f32 / size.width(),
+            height as f32 / size.height(),
         ),
         &mut pixels.as_mut(),
     );
     Ok(pixels)
 }
 
+/// A drawing that the graphics card can't do by itself.
 pub struct Preview {
+    /// All of it, as far as that isn't too large.
     pub bitmap: Mutex<Arc<Bitmap>>,
     pub(super) bytes: Arc<[u8]>,
-    pub rendered: AtomicU32,
+    tree: usvg::Tree,
+    rendered: AtomicU32,
+    /// What is on screen once it is larger than that.
+    pub detail: Mutex<Option<Arc<Detail>>>,
+    // In units of the file, as it was painted last.
+    visible: Mutex<egui::Rect>,
+    /// Counts up whenever there is something better to show.
+    pub version: AtomicU32,
+}
+
+pub struct Detail {
+    pub bitmap: Bitmap,
+    /// In units of the file.
+    pub area: egui::Rect,
+    scale: f32,
+}
+
+impl Preview {
+    /// Tell which part is on screen.
+    pub fn look(&self, visible: egui::Rect) {
+        *self.visible.lock().unwrap() = visible;
+    }
+
+    fn lacks(&self, scale: f32) -> Option<egui::Rect> {
+        let visible = *self.visible.lock().unwrap();
+        let detail = self.detail.lock().unwrap();
+        let enough = |detail: &Arc<Detail>| {
+            // Painting rounds to whole pixels.
+            let area = detail.area.expand(1. / scale);
+            detail.scale >= 0.999 * scale && area.contains_rect(visible)
+        };
+        let lacks = visible.is_positive() && !detail.as_ref().is_some_and(enough);
+        lacks.then_some(visible)
+    }
+
+    // With some of what is around it, since the reader moves on from here.
+    fn zoom(&self, textures: &Textures, visible: egui::Rect, scale: f32) -> Result<()> {
+        let area = visible.expand2(visible.size() * 0.25);
+        let (pixels, area) = part(&self.tree, area, scale, textures.largest())?;
+        *self.detail.lock().unwrap() = Some(Arc::new(Detail {
+            bitmap: raster(textures, pixels),
+            area,
+            scale,
+        }));
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+}
+
+/// An area of it in units of the file, grown to whole pixels. Returns where
+/// that is.
+fn part(
+    tree: &usvg::Tree,
+    area: egui::Rect,
+    scale: f32,
+    most: u32,
+) -> Result<(tiny_skia::Pixmap, egui::Rect)> {
+    let size = egui::vec2(tree.size().width(), tree.size().height());
+    let area = area.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+    let min = (area.min * scale).floor();
+    let extent = ((area.max * scale).ceil() - min)
+        .clamp(egui::Vec2::splat(1.), egui::Vec2::splat(most as f32));
+    let mut pixels = tiny_skia::Pixmap::new(extent.x as u32, extent.y as u32)
+        .context("Invalid SVG preview dimensions")?;
+    let place = tiny_skia::Transform::from_scale(scale, scale).post_translate(-min.x, -min.y);
+    resvg::render(tree, place, &mut pixels.as_mut());
+    let area = egui::Rect::from_min_size(min / scale, extent / scale);
+    Ok((pixels, area))
 }
 
 /// `edge` is how large to draw it for now if the graphics card can't.
@@ -65,18 +140,17 @@ pub(super) fn open(textures: &Textures, bytes: &Arc<[u8]>, edge: u32) -> Result<
         Pixels::Vector(Box::new(scene), bytes.clone())
     } else {
         let pixels = render(&tree, edge)?;
-        Pixels::Preview(Preview {
+        Pixels::Preview(Box::new(Preview {
             bitmap: Mutex::new(Arc::new(raster(textures, pixels))),
             bytes: bytes.clone(),
+            tree,
             rendered: AtomicU32::new(edge),
-        })
+            detail: Mutex::default(),
+            visible: Mutex::new(egui::Rect::NOTHING),
+            version: AtomicU32::new(0),
+        }))
     };
-    Ok(Picture {
-        size,
-        pixels,
-        lossy: false,
-        animated: false,
-    })
+    Ok(Picture::new(size, pixels))
 }
 
 fn raster(textures: &Textures, pixels: tiny_skia::Pixmap) -> Bitmap {
@@ -84,34 +158,78 @@ fn raster(textures: &Textures, pixels: tiny_skia::Pixmap) -> Bitmap {
     textures.bitmap(w, h, &pixels.take_demultiplied(), true)
 }
 
-/// Redraw a picture that is shown larger than it was drawn. `scale` is in
-/// physical pixels per unit of the file.
-pub fn refine(picture: &Arc<Picture>, scale: f32) -> Option<Task> {
+/// Draw what is on screen as sharp as the display is. `scale` is in physical
+/// pixels per unit of the file.
+pub fn refine(picture: &Arc<Picture>, scale: f32) -> Vec<Task> {
     let Pixels::Preview(shown) = &picture.pixels else {
-        return None;
+        return vec![];
     };
-    let edge = (picture.size.max_elem() * scale)
-        .round()
-        .min(MAX_EDGE as f32) as u32;
-    if edge <= shown.rendered.load(Ordering::Relaxed) {
-        return None;
+    let mut tasks: Vec<Task> = vec![];
+    let extent = (picture.size.max_elem() * scale).round();
+    if extent > MAX_EDGE as f32 && shown.lacks(scale).is_some() {
+        let picture = Arc::downgrade(picture);
+        tasks.push(Box::new(move |textures| {
+            let Some(picture) = picture.upgrade() else {
+                return;
+            };
+            if let Pixels::Preview(shown) = &picture.pixels
+                && let Some(visible) = shown.lacks(scale)
+            {
+                // Without a better one, keep what there is.
+                let _ = caught(|| shown.zoom(textures, visible, scale));
+            }
+        }));
     }
+    let edge = extent.min(MAX_EDGE as f32) as u32;
+    if edge > shown.rendered.load(Ordering::Relaxed) {
+        let picture = Arc::downgrade(picture);
+        tasks.push(Box::new(move |textures| {
+            let Some(picture) = picture.upgrade() else {
+                return;
+            };
+            let Pixels::Preview(shown) = &picture.pixels else {
+                return;
+            };
+            if shown.rendered.load(Ordering::Relaxed) >= edge {
+                return;
+            }
+            if let Ok(pixels) = caught(|| render(&shown.tree, edge)).flatten() {
+                *shown.bitmap.lock().unwrap() = Arc::new(raster(textures, pixels));
+            }
+            shown.rendered.store(edge, Ordering::Relaxed);
+            shown.version.fetch_add(1, Ordering::Release);
+        }));
+    }
+    tasks
+}
+
+/// Draw it once in the pixels that it has at its own size.
+pub fn fix(picture: &Arc<Picture>) -> Option<Task> {
+    picture
+        .drawing()
+        .filter(|_| picture.fixed.get().is_none())?;
     let picture = Arc::downgrade(picture);
     Some(Box::new(move |textures| {
         let Some(picture) = picture.upgrade() else {
             return;
         };
-        let Pixels::Preview(shown) = &picture.pixels else {
+        if picture.fixed.get().is_some() {
+            return;
+        }
+        let most = textures.largest() as f32;
+        let extent = (picture.size.round()).clamp(egui::Vec2::splat(1.), egui::Vec2::splat(most));
+        let extent = [extent.x as u32, extent.y as u32];
+        let Some(bytes) = picture.drawing() else {
             return;
         };
-        if shown.rendered.load(Ordering::Relaxed) >= edge {
-            return;
+        if let Ok(pixels) = caught(|| draw(&parse(bytes)?, extent)).flatten() {
+            let pixels = pixels.take_demultiplied();
+            let bitmap = textures.bitmap(extent[0], extent[1], &pixels, false);
+            let pixels = Pixels::Bitmap(Arc::new(bitmap));
+            let _ = picture
+                .fixed
+                .set(Arc::new(Picture::new(picture.size, pixels)));
         }
-        // Without a better one, keep what there is.
-        if let Ok(pixels) = caught(|| render(&parse(&shown.bytes)?, edge)).flatten() {
-            *shown.bitmap.lock().unwrap() = Arc::new(raster(textures, pixels));
-        }
-        shown.rendered.store(edge, Ordering::Release);
     }))
 }
 
@@ -124,10 +242,7 @@ pub fn image(bytes: &[u8]) -> Result<image::RgbaImage> {
 
 /// Where two drawings of the same size differ.
 pub fn difference(pair: [&Picture; 2]) -> Option<Difference> {
-    let [before, after] = pair.map(|picture| match &picture.pixels {
-        Pixels::Vector(_, bytes) | Pixels::Preview(Preview { bytes, .. }) => Some(bytes),
-        Pixels::Bitmap(_) => None,
-    });
+    let [before, after] = pair.map(Picture::drawing);
     let (before, after) = (before?, after?);
     let size = pair[0].size;
     if pair[1].size != size {
@@ -231,7 +346,9 @@ fn draw_group(scene: &mut Scene, group: &usvg::Group, depth: usize) -> Option<()
                     );
                 }
             }
-            usvg::Node::Text(_) | usvg::Node::Image(_) => return None,
+            // Its letters as paths.
+            usvg::Node::Text(text) => draw_group(scene, text.flattened(), depth)?,
+            usvg::Node::Image(_) => return None,
         }
     }
     if layer {
@@ -292,6 +409,30 @@ mod tests {
         assert_eq!(red.red(), red.alpha());
         assert!(red.alpha().abs_diff(128) <= 1);
         assert_eq!(px.pixel(270, 80).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn a_part_is_the_same_as_in_the_whole_drawing() {
+        let tree = parse(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+          <mask id="m"><rect width="40" height="20" fill="white"/></mask>
+          <g mask="url(#m)"><circle cx="21" cy="9" r="7" fill="red"/>
+          <path d="M3 2 L37 18" stroke="blue"/></g></svg>"#,
+        )
+        .unwrap();
+        let whole = render(&tree, 400).unwrap();
+        let area = egui::Rect::from_min_max(egui::pos2(15.03, 4.), egui::pos2(50., 12.57));
+        let (pixels, place) = part(&tree, area, 10., 8192).unwrap();
+        assert_eq!((pixels.width(), pixels.height()), (250, 86));
+        assert!((place.min - egui::pos2(15., 4.)).length() < 1e-4);
+        for (x, y) in (0..250).flat_map(|x| (0..86).map(move |y| (x, y))) {
+            let [part, all] = [pixels.pixel(x, y), whole.pixel(x + 150, y + 40)].map(|p| {
+                p.map(|p| [p.red(), p.green(), p.blue(), p.alpha()])
+                    .unwrap()
+            });
+            let off = part.iter().zip(all).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(off <= Some(2), "{x} {y}: {part:?} {all:?}");
+        }
     }
 
     #[test]

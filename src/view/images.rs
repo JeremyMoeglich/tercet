@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     document::media::{
-        Frames, Media, Picture, Pictures,
+        Frames, Media, Picture, Pictures, Pixels,
         difference::{Difference, Place, order},
         svg,
         worker::Worker,
@@ -353,6 +353,14 @@ pub fn paint_picture(
     if !image.intersects(cell) || !crop.is_positive() {
         return;
     }
+    if let Pixels::Preview(preview) = &picture.pixels {
+        let unit = image.size() / picture.size;
+        let visible = image.intersect(cell).translate(-image.min.to_vec2());
+        preview.look(Rect::from_min_max(
+            (visible.min.to_vec2() / unit).to_pos2(),
+            (visible.max.to_vec2() / unit).to_pos2(),
+        ));
+    }
     match frames.draw(slot, picture, image, crop, ppp) {
         Ok(id) => {
             let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
@@ -472,6 +480,10 @@ pub enum ImageAction {
     File(FileAction, usize),
 }
 
+fn dimensions(picture: &Picture) -> String {
+    format!("{} × {}", picture.size.x, picture.size.y)
+}
+
 /// What the menu of a picture or video offers.
 #[derive(Clone, Copy)]
 enum Choice {
@@ -480,6 +492,7 @@ enum Choice {
     Listen,
     Zoom,
     Layout,
+    Pixels,
     FullScreen,
     File(FileAction),
 }
@@ -540,6 +553,14 @@ impl ImageView<'_> {
                 &[
                     (zoom.scale.is_some() || fit != 1.)
                         .then(|| Item::new(zoom.switched(), None, Choice::Zoom)),
+                    self.images.pics[side].as_ref().and_then(|pic| {
+                        pic.drawing()?;
+                        let title = match prefs.pixels {
+                            true => "Show sharp at any size".to_owned(),
+                            false => format!("Show in {} pixels", dimensions(pic)),
+                        };
+                        Some(Item::new(title, None, Choice::Pixels))
+                    }),
                     both.then(|| layout_item(prefs, Choice::Layout)),
                     Some(Item::new(full, Some(keys::FULL_SCREEN), Choice::FullScreen)),
                 ],
@@ -565,6 +586,17 @@ impl ImageView<'_> {
         let margin = bar.shrink2(vec2(12., 0.));
         let mut right = margin;
         right.min.x = controls.right() + 6.;
+        let drawing = (self.images.pics.iter().flatten()).find(|pic| pic.drawing().is_some());
+        if let Some(pic) = drawing.filter(|_| all && right.width() > 180.) {
+            let (area, rest) = right.split_left_right_at_x(right.left() + 84.);
+            right = rest;
+            let about = format!(
+                "Show the {} pixels that this drawing has at its own size",
+                dimensions(pic)
+            );
+            ui.put(area, Checkbox::new(&mut prefs.pixels, label("Pixels", FG)))
+                .on_hover_text(about);
+        }
         let both = self.images.pics.iter().all(Option::is_some);
         let result = self.result();
         let mut left = margin;
@@ -572,7 +604,7 @@ impl ImageView<'_> {
         for (i, pic) in self.images.pics.iter().enumerate() {
             let Some(pic) = pic else { continue };
             let n = self.images.file_info.bytes[i].unwrap_or_default();
-            let mut dimensions = format!("{} × {}", pic.size.x, pic.size.y);
+            let mut dimensions = dimensions(pic);
             if pic.reduced().is_some() {
                 dimensions += " reduced";
             }
@@ -706,6 +738,7 @@ impl ImageView<'_> {
                 Some(Choice::Copy) => copied = Some(side),
                 Some(Choice::Zoom) => zoom.at.switch(fit, at - panes.cell(side).center()),
                 Some(Choice::Layout) => prefs.wipe ^= true,
+                Some(Choice::Pixels) => prefs.pixels ^= true,
                 Some(Choice::FullScreen) => action = Some(ImageAction::FullScreen),
                 Some(Choice::File(file)) => action = Some(ImageAction::File(file, side)),
                 Some(choice @ (Choice::Play | Choice::Listen)) => {
@@ -732,12 +765,6 @@ impl ImageView<'_> {
             CursorIcon::Grab
         });
         let images = &*self.images;
-        let shown = images.pics.iter().flatten();
-        worker.request(
-            shown
-                .filter_map(|pic| svg::refine(pic, scale * ppp))
-                .collect(),
-        );
         for (i, pic) in images.pics.iter().enumerate() {
             let Some(pic) = pic else { continue };
             let room = panes.place(i, size, scale, zoom.at.pan, ppp);
@@ -752,12 +779,22 @@ impl ImageView<'_> {
                     prefs.background.paint(&layer, icons, area, 20.);
                 }
             }
-            paint_picture(&layer, frames, i, pic, image, cell);
+            let shown = pic.fixed.get().filter(|_| prefs.pixels).unwrap_or(pic);
+            paint_picture(&layer, frames, i, shown, image, cell);
             if let Some(difference) = images.difference() {
                 outline(&layer, difference, i, room, scale, zoom.place);
             }
             zoom.copied.paint(&layer, i, image);
         }
+        // What was painted tells which part is missing.
+        let drawn = images.pics.iter().flatten();
+        worker.request(if prefs.pixels {
+            drawn.filter_map(svg::fix).collect()
+        } else {
+            drawn
+                .flat_map(|pic| svg::refine(pic, scale * ppp))
+                .collect()
+        });
         panes.controls(ui, prefs);
 
         let mut ui = ui.new_child(UiBuilder::new().max_rect(bar));
@@ -963,7 +1000,6 @@ fn image_zoom_keeps_the_source_point_under_the_pointer() {
 
 #[test]
 fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
-    use crate::document::media::Pixels;
     let place = |x: f32, y: f32, size: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(size));
     let compare = |areas: Vec<Rect>| {
         let faint = false;
@@ -971,11 +1007,11 @@ fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
             .into_iter()
             .map(|area| Place { area, faint })
             .collect();
-        let picture = || Picture {
-            size: Vec2::splat(100.),
-            pixels: Pixels::Vector(Default::default(), [].into()),
-            lossy: false,
-            animated: false,
+        let picture = || {
+            Picture::new(
+                Vec2::splat(100.),
+                Pixels::Vector(Default::default(), [].into()),
+            )
         };
         Pictures {
             pics: [Some(picture().into()), Some(picture().into())],
