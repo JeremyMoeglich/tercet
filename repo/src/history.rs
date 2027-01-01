@@ -145,7 +145,7 @@ fn blame(
     let path = s
         .history_path(path, base, cancel)?
         .context("This file has no committed version yet")?;
-    c.args(["-c", "core.quotePath=true", "blame"]);
+    c.args(["-c", "core.quotePath=true", "blame", "--no-textconv"]);
     let mut staged = None;
     if source == Some(git::INDEX) {
         c.arg("--contents=-");

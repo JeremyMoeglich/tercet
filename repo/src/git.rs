@@ -4,6 +4,7 @@ mod compare;
 pub use compare::*;
 mod diff;
 use diff::*;
+mod foreign;
 mod grep;
 pub use grep::Grep;
 mod kept;
@@ -62,6 +63,23 @@ pub fn outlives(root: &Path, compare: &Compare) -> bool {
 }
 
 pub(crate) fn git(root: &Path) -> Command {
+    let mut c = bare(root);
+    foreign::ignore(&mut c, root);
+    c.args([
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "diff.autoRefreshIndex=true",
+    ]);
+    c
+}
+
+// Git in this repository, with all that is configured for it.
+fn bare(root: &Path) -> Command {
     let mut c = crate::command("git");
     // A hook, alias or parent shell may have selected a different repository.
     // Always use the scope's checkout, index and object store. Keep the
@@ -89,16 +107,6 @@ pub(crate) fn git(root: &Path) -> Command {
         c.env("GIT_WORK_TREE", ".");
     }
     c.current_dir(home.as_deref().unwrap_or(root))
-        .args([
-            "--no-optional-locks",
-            "--literal-pathspecs",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "diff.autoRefreshIndex=true",
-        ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1");
     c
