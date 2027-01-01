@@ -13,7 +13,7 @@ mod spool;
 pub mod terminal;
 mod versions;
 use crate::{
-    document::{Comparison, Mode, Text},
+    document::{Comparison, Mode, Spans, Text},
     format::FileInfo,
 };
 use anyhow::{Result, bail, ensure};
@@ -293,7 +293,7 @@ impl Book {
     }
     // A bounded sample of indexed data, read off the UI thread. Avoid building
     // Texts, diffing again or walking every block when the file is huge.
-    pub fn sample(&self, page: usize, within: f64) -> Option<String> {
+    pub fn sample(&self, page: usize, within: f64) -> Option<(String, Option<Spans>)> {
         let read = |s: &Side| {
             let Block { offset, len, .. } = s.block(page)?;
             if len == 0 {
@@ -304,7 +304,8 @@ impl Book {
                 let mut bytes = [0; 16];
                 let row = &mut bytes[..(len - start).min(16)];
                 s.store.read(row, offset + start as u64).ok()?;
-                return Some(hex_dump(row, offset + start as u64));
+                let (text, inks) = hex::sample(row, offset + start as u64);
+                return Some((text, Some(inks)));
             }
             let start = (within * len as f64) as usize;
             let mut buf = [0; 256];
@@ -312,7 +313,8 @@ impl Book {
             s.store.read(buf, offset + start as u64).ok()?;
             let mut lines = buf.split(|&b| b == b'\n');
             let partial = lines.next()?;
-            Some(String::from_utf8_lossy(lines.next().unwrap_or(partial)).into_owned())
+            let line = String::from_utf8_lossy(lines.next().unwrap_or(partial));
+            Some((line.into_owned(), None))
         };
         self.sides.iter().rev().flatten().find_map(read)
     }
@@ -518,12 +520,15 @@ impl Book {
         let available = self.available_page(page, cancelled)?;
         ensure!(available == page || page == usize::MAX, "End of file");
         let page = available;
+        if self.hex {
+            return hex::page(self, page);
+        }
         let mut data = [String::new(), String::new()];
         let mut positions = [vec![], vec![]];
         let mut endings = [vec![], vec![]];
         for (i, side) in self.sides.iter().enumerate() {
             if let Some(side) = side {
-                (data[i], positions[i]) = side.read(page, self.hex, &mut endings[i])?;
+                (data[i], positions[i]) = side.read(page, &mut endings[i])?;
             }
         }
         if self.comparison == Comparison::Same && self.mode == Mode::Compare {
@@ -588,6 +593,7 @@ mod tests {
         assert!(
             b.sample(t.page, 0.)
                 .unwrap()
+                .0
                 .starts_with("100000000  00 48 69 21")
         );
         Ok(())
@@ -597,10 +603,12 @@ mod tests {
     fn what_was_in_memory_is_paged() -> Result<()> {
         let data = "line\n".repeat(4 * ROWS).into_bytes();
         for (hex, expected) in [(true, "00004000  "), (false, "line")] {
-            let side = Side::new(Source::bytes(data.clone()), hex, UTF_8)?;
-            side.reach(usize::MAX, &|| false)?;
-            let (text, _) = side.read(usize::from(hex), hex, &mut vec![])?;
-            assert!(text.starts_with(expected));
+            let source = Source::bytes(data.clone());
+            let info = Default::default();
+            let sources = [None, Some(source)];
+            let book = Book::new(sources, Mode::Current, Default::default(), hex, 0, info)?;
+            let text = book.page(usize::from(hex), || false)?;
+            assert!(text.lines[1][0].raw.starts_with(expected));
         }
         Ok(())
     }

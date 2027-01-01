@@ -100,7 +100,7 @@ impl Text {
             .read()
             .unwrap()
             .as_ref()
-            .filter(|s| s.language == language)
+            .filter(|s| s.language == language || self.is_hex())
             .cloned()
     }
 
@@ -145,15 +145,24 @@ impl Text {
     /// Terminal output brings its own colors. Take them from the byte where
     /// each side starts.
     pub fn color(&mut self, inks: [Option<(SharedInks, u64)>; 2]) {
+        let mut sides = [vec![], vec![]];
+        for (side, inks) in inks.into_iter().enumerate() {
+            if let Some((inks, start)) = inks {
+                sides[side] = inks.lock().unwrap().spans(start, &self.lines[side]);
+            }
+        }
+        self.ink(sides);
+    }
+
+    /// Take the colors of every line from whoever wrote it.
+    pub fn ink(&mut self, sides: [Vec<Spans>; 2]) {
         let styles = Styles {
             language: Language::TERMINAL,
             sides: self.lines.each_ref().map(|lines| blocks(lines.len())),
             draft: None,
             patience: None,
         };
-        for (side, inks) in inks.into_iter().enumerate() {
-            let Some((inks, start)) = inks else { continue };
-            let lines = inks.lock().unwrap().spans(start, &self.lines[side]);
+        for (side, lines) in sides.into_iter().enumerate() {
             for (n, spans) in lines.into_iter().enumerate() {
                 store(&styles.sides[side], n, spans);
             }

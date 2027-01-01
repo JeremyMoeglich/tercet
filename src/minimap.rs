@@ -1,7 +1,7 @@
 // A file overview drawn as one cached GPU mesh. Only the viewport overlay
 // moves on scroll. Small changes get a lane even between sampled lines.
 use crate::{
-    document::{Row, Styles, Text},
+    document::{Comparison, Row, Spans, Styles, Text},
     overlap::{self, Mark, Overlap},
     pages::{Book, ROWS},
     scroll::Extent,
@@ -23,21 +23,29 @@ pub struct Overview {
     book: Weak<Book>,
     count: usize,
     samples: Work<Vec<Sample>>,
+    // Where the versions of a hex view differ takes reading all of both.
+    differences: Work<Vec<[bool; 2]>>,
+    compared: bool,
 }
 
 pub enum Ink<'a> {
     Marks,
-    Changes,
+    /// Only a hex view has colors here.
+    Changes(Option<&'a Styles>),
     Source(Option<&'a Styles>),
 }
 
+// A paged file is drawn from this many places in it.
+const SAMPLES: usize = 1024;
+
 struct Sample {
     text: String,
+    colors: Option<Spans>,
     changes: [bool; 2],
 }
 
 impl Overview {
-    fn sample(&mut self, ui: &Ui, book: &Arc<Book>, extent: Extent) {
+    fn sample(&mut self, ui: &Ui, text: &Text, book: &Arc<Book>, extent: Extent, compare: bool) {
         let key = Arc::downgrade(book);
         let done = book.count().is_ok_and(|(_, done)| done);
         if key.ptr_eq(&self.book)
@@ -51,19 +59,33 @@ impl Overview {
         self.tail = extent.tail_rows;
         self.mesh = None;
         let marks_only = self.marks_only;
+        let blocks = (extent.count - 1) as f64 + extent.tail_rows as f64 / ROWS as f64;
+        let at = move |i: usize| blocks * i as f64 / SAMPLES as f64;
+        self.compared = false;
+        self.differences = Work::Empty;
+        if done && book.hex && compare && text.comparison != Comparison::Same {
+            let key = key.clone();
+            self.differences = Work::thread(ui.ctx(), move |cancel| {
+                let row = |i| (at(i) * ROWS as f64) as usize;
+                // A read fails if the file has become shorter. Then another
+                // comparison is on its way.
+                let differs = |i| {
+                    let book = key.upgrade().filter(|_| !cancel())?;
+                    book.differs(row(i)..row(i + 1), &cancel).ok()
+                };
+                (0..SAMPLES).map_while(differs).collect()
+            });
+        }
         self.samples = Work::thread(ui.ctx(), move |cancel| {
-            const N: usize = 1024;
-            let blocks = (extent.count - 1) as f64 + extent.tail_rows as f64 / ROWS as f64;
-            let mut samples = Vec::with_capacity(N);
-            for i in 0..N {
+            let mut samples = Vec::with_capacity(SAMPLES);
+            for i in 0..SAMPLES {
                 // Nobody looks at the rest any more.
                 let Some(book) = key.upgrade().filter(|_| !cancel()) else {
                     break;
                 };
-                let at = |i| blocks * i as f64 / N as f64;
                 let block = at(i);
-                let text = if marks_only {
-                    String::new()
+                let (text, colors) = if marks_only {
+                    Default::default()
                 } else {
                     book.sample(block as usize, block.fract())
                         .unwrap_or_default()
@@ -71,7 +93,11 @@ impl Overview {
                 let first = (block * 64.) as usize;
                 let end = (at(i + 1) * 64.).ceil() as usize;
                 let changes = [0, 1].map(|s| book.change_at(s, first, end));
-                samples.push(Sample { text, changes });
+                samples.push(Sample {
+                    text,
+                    colors,
+                    changes,
+                });
             }
             samples
         });
@@ -90,9 +116,10 @@ impl Overview {
 
         let marks_only = matches!(ink, Ink::Marks);
         let styles = match ink {
-            Ink::Source(styles) => styles,
-            _ => None,
+            Ink::Source(styles) | Ink::Changes(styles) => styles,
+            Ink::Marks => None,
         };
+        let compare = !matches!(ink, Ink::Source(_));
         let paged = extent.count > 1;
         if marks_only != self.marks_only {
             *self = Self {
@@ -101,9 +128,14 @@ impl Overview {
             };
         }
         if paged {
-            self.sample(ui, text.book.as_ref().unwrap(), extent);
+            self.sample(ui, text, text.book.as_ref().unwrap(), extent, compare);
             if self.samples.get().is_none() {
                 return;
+            }
+            let compared = self.differences.get().is_some();
+            if compared != self.compared {
+                self.compared = compared;
+                self.mesh = None;
             }
         } else {
             let key = Arc::downgrade(flow);
@@ -145,7 +177,6 @@ impl Overview {
             // The samples of a paged file know its changes but not where they come from.
             if !paged {
                 let overlap = overlap.map(Arc::as_ref);
-                let compare = !matches!(ink, Ink::Source(_));
                 for (i, row) in rows.iter().enumerate() {
                     let marks = [0, 1].map(|side| {
                         row.line(side).map_or(Mark::Same, |n| {
@@ -171,14 +202,17 @@ impl Overview {
                 rect.right() - 7.
             };
             let samples = self.samples.get();
+            let differences = self.differences.get();
             for (i, mut changed) in changes.into_iter().enumerate() {
                 let first = i * total / n;
                 let last = (i + 1) * total / n;
                 let y = rect.top() + i as f32 * step;
                 if let Some(samples) = samples {
-                    for sample in &samples[first..last] {
+                    for (sample, n) in samples[first..last].iter().zip(first..) {
+                        let differs = differences.and_then(|all| all.get(n));
+                        let changes = differs.unwrap_or(&sample.changes);
                         for side in 0..2 {
-                            if sample.changes[side] {
+                            if changes[side] {
                                 changed[side] = Mark::Changed;
                             }
                         }
@@ -203,7 +237,8 @@ impl Overview {
                     continue;
                 }
                 let (raw, colors, offset, indent) = if let Some(samples) = samples {
-                    (samples[first].text.as_str(), None, 0, 0)
+                    let sample = &samples[first];
+                    (sample.text.as_str(), sample.colors.as_ref(), 0, 0)
                 } else {
                     let row = flow.row(first);
                     if flow.hidden(row).is_some() && changed == [Mark::Same; 2] {
@@ -251,6 +286,7 @@ impl Overview {
                         }
                     } else if run.is_none() {
                         let color = colors
+                            .filter(|_| !compare || changed == [Mark::Same; 2])
                             .and_then(|c| {
                                 c.get(c.partition_point(|&(end, _)| end <= byte + offset))
                             })

@@ -1,6 +1,6 @@
 //! Splits a source into blocks of lines while it is read, so that any of them
 //! can be shown without the rest.
-use super::{HEX_BYTES, Input, ROWS, Source, Spool, hex::hex_dump, spool::Store, terminal};
+use super::{HEX_BYTES, Input, ROWS, Source, Spool, spool::Store, terminal};
 use crate::work::caught;
 use anyhow::{Result, bail, ensure};
 use encoding_rs::{Encoding, UTF_8};
@@ -238,7 +238,6 @@ impl Side {
     pub fn read(
         &self,
         page: usize,
-        hex: bool,
         endings: &mut Vec<&'static str>,
     ) -> Result<(String, Vec<(usize, usize)>)> {
         let Some(block) = self.block(page) else {
@@ -246,9 +245,6 @@ impl Side {
         };
         let mut buf = vec![];
         block.read(&self.store, &mut buf)?;
-        if hex {
-            return Ok((hex_dump(&buf, block.offset), vec![]));
-        }
         let (line, mut column) = block.at;
         let data = String::from_utf8_lossy(&buf);
         let mut lines = vec![];

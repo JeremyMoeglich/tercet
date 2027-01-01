@@ -389,7 +389,8 @@ impl View {
             let ink = if !prefs.minimap {
                 crate::minimap::Ink::Marks
             } else if self.mode == Mode::Compare {
-                crate::minimap::Ink::Changes
+                let colors = pages.current().styles.as_deref().filter(|_| t.is_hex());
+                crate::minimap::Ink::Changes(colors)
             } else {
                 crate::minimap::Ink::Source(pages.current().styles.as_deref())
             };

@@ -280,14 +280,12 @@ impl Source {
                 ..Side::over(file.try_clone()?.into(), None)
             };
             // The file may be shorter than before.
-            let same = now
-                .read(last.page, false, &mut vec![])
-                .is_ok_and(|(data, _)| {
-                    let lines = last.lines[1].iter().map(|l| l.raw.as_str());
-                    data.split_inclusive('\n')
-                        .map(|s| crate::document::split_ending(s).0)
-                        .eq(lines)
-                });
+            let same = now.read(last.page, &mut vec![]).is_ok_and(|(data, _)| {
+                let lines = last.lines[1].iter().map(|l| l.raw.as_str());
+                data.split_inclusive('\n')
+                    .map(|s| crate::document::split_ending(s).0)
+                    .eq(lines)
+            });
             if same {
                 self.known = side.index().blocks[..=last.page].to_vec();
             }
