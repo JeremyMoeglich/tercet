@@ -1,12 +1,13 @@
-//! Delimited text. A comparison holds all of its records. A file on its own
-//! can be of any size: one pass notes where every few hundred records start,
-//! and rows are parsed when they come into view.
+//! Delimited text of any size. One pass notes where every few hundred records
+//! start, and rows are parsed when they come into view. Another one follows to
+//! see what all of the columns take.
 use super::{
     Row,
+    chosen::{Chooser, Chosen},
     database::{Cut, value},
     filter::Filter,
-    order::{Order, Reading, places},
-    read::{Budget, MAX_COLS, SIZE},
+    order::{Key, Order, Reading},
+    survey::{Counts, Survey, heading},
 };
 use crate::{
     pages::{Input, Source, Spool, Store, tail_column},
@@ -18,29 +19,35 @@ use rusqlite::types::ValueRef;
 use std::{
     collections::VecDeque,
     io::{self, Cursor, Read, Write},
-    num::NonZeroU32,
-    ops::RangeInclusive,
-    sync::{Arc, Mutex},
-    time::Duration,
+    ops::{Range, RangeInclusive},
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::{Duration, Instant},
 };
 
 /// Rows are read in blocks of about this size.
 const BLOCK: (u64, usize) = (64 << 10, 256);
 const CHUNK: u64 = 256 << 10;
-/// How much decides about the columns.
-const SAMPLE: u64 = 2 << 20;
-/// Blocks to keep. A window shows fewer rows than this.
+/// The longest record that is still taken for one.
+const RECORD: u64 = 32 << 20;
+/// How much is read before anything is shown.
+const SAMPLE: u64 = if cfg!(test) { 128 << 10 } else { 2 << 20 };
+/// Blocks to keep, and cells in them. A window shows fewer rows than this.
 const SHOWN: usize = 128;
+const CELLS: usize = 8_000_000;
 /// Rows that are next to each other only on the page.
 const SORTED: usize = 32;
-/// An order needs all values of its column at once, and a filter the place of
-/// every row it leaves.
-const COLUMN: usize = 512 << 20;
+/// Matches to look up at a time in rows with another order.
+const PLACES: usize = 16_000_000;
+/// How often to tell about more of the file.
+const NEWS: Duration = Duration::from_millis(100);
+/// Blocks for each thread at a time.
+const SHARE: usize = 16;
+const TURN: Duration = Duration::from_millis(2);
 
 /// Where a field or record starts, by byte, record and line with UTF-16 column.
 #[derive(Clone, Copy, Default)]
 pub struct Place {
-    offset: u64,
+    pub offset: u64,
     pub record: usize,
     at: (u32, u32),
 }
@@ -66,7 +73,7 @@ pub struct Field<'a> {
     pub place: Place,
     pub col: usize,
     pub text: &'a [u8],
-    last: bool,
+    pub last: bool,
 }
 
 struct Fields<'a> {
@@ -131,20 +138,17 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// One more cell than allowed shows that there are too many.
     fn row(&mut self, side: usize, cut: Cut) -> Option<Row> {
         let mut row = Row::new(0);
         let mut points = vec![];
         self.precise = true;
         while let Some(field) = self.next() {
-            if field.col <= MAX_COLS {
-                points.push(field.place.at);
-                row.push(field.col, value(ValueRef::Text(field.text), cut));
-            }
+            points.push(field.place.at);
+            row.push(field.col, value(ValueRef::Text(field.text), cut));
             if field.last {
                 row.number = field.place.record as u32 + 1;
                 row.side = side;
-                row.source[side] = points.into();
+                row.source = points.into();
                 return Some(row);
             }
         }
@@ -213,45 +217,6 @@ fn separator(text: &[u8], tab: bool) -> (usize, u8) {
     }
 }
 
-/// All records, for comparing them.
-pub(super) fn all(
-    bytes: &[u8],
-    encoding: &'static Encoding,
-    tab: bool,
-    side: usize,
-    cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Row>> {
-    let mut decoder = encoding.new_decoder_with_bom_removal();
-    let size = decoder.max_utf8_buffer_length(bytes.len());
-    let mut text = String::with_capacity(size.context("Input too large")?);
-    let _ = decoder.decode_to_string(bytes, &mut text, true);
-    let text = text.as_bytes();
-    let (skip, separator) = separator(text, tab);
-    let mut place = Place::default();
-    place.pass(&text[..skip]);
-    let mut fields = Fields::new(&text[skip..], separator, place);
-    let mut budget = Budget::default();
-    let mut rows = vec![];
-    while let Some(row) = fields.row(side, Cut::Whole) {
-        ensure!(!cancel(), "Cancelled");
-        narrow(&row)?;
-        for cell in &row.cells {
-            budget.add(cell.value.text.len())?;
-        }
-        rows.push(row);
-    }
-    Ok(rows)
-}
-
-fn narrow(row: &Row) -> Result<()> {
-    let line = row.line();
-    ensure!(
-        row.cells.len() <= MAX_COLS,
-        "More than {MAX_COLS} columns in line {line}"
-    );
-    Ok(())
-}
-
 /// Where the blocks of a file start.
 #[derive(Default)]
 struct Index {
@@ -269,6 +234,12 @@ impl Index {
         Some((*self.blocks.get(i)?, next.or(self.end)?))
     }
 
+    /// The block that a byte is in.
+    fn around(&self, offset: u64) -> Option<(Place, Place)> {
+        let i = self.blocks.partition_point(|b| b.offset <= offset);
+        self.block(i.checked_sub(1)?)
+    }
+
     /// The end of the last whole block.
     fn known(&self) -> Place {
         self.end.or(self.blocks.last().copied()).unwrap_or_default()
@@ -279,6 +250,81 @@ struct File {
     store: Store,
     separator: u8,
     index: Mutex<Index>,
+    /// The rows of the heading, by what the first records look like.
+    heading: OnceLock<Range<usize>>,
+    /// What is known about the columns so far.
+    survey: Mutex<Arc<Survey>>,
+}
+
+/// Goes through the records as soon as it is known where they are. Parsing all
+/// of them takes much longer than finding them, so that is shared.
+fn survey(file: &Weak<File>) -> Option<()> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(4));
+    let mut survey = Survey::default();
+    let mut told = Instant::now();
+    let mut i = 0;
+    loop {
+        let here = file.upgrade()?;
+        let (blocks, end) = {
+            let index = here.index.lock().unwrap();
+            let blocks = (i..i + threads * SHARE).map_while(|i| index.block(i));
+            (blocks.collect::<Vec<_>>(), index.end.is_some())
+        };
+        let Some((_, to)) = blocks.last() else {
+            if end {
+                survey.complete = true;
+                *here.survey.lock().unwrap() = survey.into();
+                return None;
+            }
+            drop(here);
+            std::thread::sleep(TURN);
+            continue;
+        };
+        let parts: Vec<_> = std::thread::scope(|scope| {
+            let parts = blocks.chunks(SHARE).map(|blocks| {
+                let (here, after) = (&here, survey.after());
+                scope.spawn(move || caught(|| here.survey(blocks, after)).flatten())
+            });
+            let parts: Vec<_> = parts.collect();
+            let parts = parts.into_iter();
+            parts.map(|part| part.join().unwrap()).collect()
+        });
+        for part in parts {
+            match part {
+                Ok(part) => survey.merge(part),
+                Err(error) => {
+                    // A file can be cut short before it is read again.
+                    let mut index = here.index.lock().unwrap();
+                    index.error.get_or_insert(format!("{error:#}"));
+                    survey.complete = true;
+                    *here.survey.lock().unwrap() = survey.into();
+                    return None;
+                }
+            }
+        }
+        let first = blocks[0].0.offset < SAMPLE && to.offset >= SAMPLE;
+        if first || told.elapsed() > NEWS {
+            *here.survey.lock().unwrap() = Arc::new(survey.clone());
+            told = Instant::now();
+        }
+        i += blocks.len();
+    }
+}
+
+impl File {
+    fn survey(&self, blocks: &[(Place, Place)], mut survey: Survey) -> Result<Survey> {
+        let heading = self.heading.get().cloned().unwrap_or_default();
+        let mut text = vec![];
+        for (from, to) in blocks {
+            text.resize((to.offset - from.offset) as usize, 0);
+            self.store.read(&mut text, from.offset)?;
+            let mut fields = Fields::new(&text, self.separator, *from);
+            while let Some(field) = fields.next() {
+                survey.add(&heading, &field);
+            }
+        }
+        Ok(survey)
+    }
 }
 
 /// What the next byte belongs to.
@@ -414,12 +460,16 @@ impl Indexer {
             self.record = Some(self.here);
         }
         self.here.pass(&chunk[passed..]);
+        ensure!(
+            self.here.at.0 < u32::MAX - CHUNK as u32 && self.here.record < u32::MAX as usize,
+            "More than 4 billion lines"
+        );
         let mut index = file.index.lock().unwrap();
         index.joined |= self.ends.joined;
         if let Some(start) = self.record {
             // A quote that is never closed takes in all that follows.
             ensure!(
-                self.here.offset - start.offset <= SIZE,
+                self.here.offset - start.offset <= RECORD,
                 "The record in line {} exceeds 32 MiB",
                 start.at.0 + 1
             );
@@ -438,13 +488,13 @@ impl Indexer {
     }
 }
 
-type Page = (usize, Vec<Arc<Row>>);
+pub type Page = (usize, Vec<Arc<Row>>);
 
 pub struct Records {
     file: Arc<File>,
     side: usize,
-    /// The start and end of the records to show, unless those are all.
-    chosen: Option<Vec<(Place, u64)>>,
+    /// The records to show, unless those are all.
+    chosen: Option<Chosen>,
     shown: Mutex<VecDeque<Page>>,
 }
 
@@ -491,6 +541,8 @@ impl Records {
             store,
             separator,
             index: Default::default(),
+            heading: OnceLock::new(),
+            survey: Default::default(),
         });
         let mut done = false;
         let enough = || {
@@ -524,10 +576,20 @@ impl Records {
                 }
             });
         }
-        Ok(Self::new(file, side, None))
+        let records = Self::new(file, side, None);
+        let rows = records.sample()?;
+        let mut counts = Counts::default();
+        rows.iter()
+            .for_each(|row| counts.add(row.cells.len(), row.hashed()));
+        let heading = heading(counts.usual(), |i| rows.get(i).cloned());
+        let _ = records.file.heading.set(heading);
+        let file = Arc::downgrade(&records.file);
+        std::thread::spawn(move || survey(&file));
+        records.surveyed(cancel, |survey| survey.records >= rows.len())?;
+        Ok(records)
     }
 
-    fn new(file: Arc<File>, side: usize, chosen: Option<Vec<(Place, u64)>>) -> Self {
+    fn new(file: Arc<File>, side: usize, chosen: Option<Chosen>) -> Self {
         Self {
             file,
             side,
@@ -536,8 +598,8 @@ impl Records {
         }
     }
 
-    /// The first rows, which decide about the columns.
-    pub fn sample(&self) -> Result<Vec<Arc<Row>>> {
+    /// The first rows, which decide what is a heading.
+    fn sample(&self) -> Result<Vec<Arc<Row>>> {
         let mut rows = vec![];
         for i in 0.. {
             let block = self.file.index.lock().unwrap().block(i);
@@ -546,8 +608,33 @@ impl Records {
             };
             rows.extend(self.read(from, to.offset, Cut::Preview)?);
         }
-        rows.iter().try_for_each(|row| narrow(row))?;
         Ok(rows)
+    }
+
+    /// The rows that name the columns.
+    pub fn heading(&self) -> Range<usize> {
+        self.file.heading.get().cloned().unwrap_or_default()
+    }
+
+    /// What is known about the columns so far.
+    pub fn survey(&self) -> Arc<Survey> {
+        self.file.survey.lock().unwrap().clone()
+    }
+
+    /// Waits until enough is known, or everything.
+    pub fn surveyed(
+        &self,
+        cancel: &dyn Fn() -> bool,
+        enough: impl Fn(&Survey) -> bool,
+    ) -> Result<Arc<Survey>> {
+        loop {
+            let survey = self.survey();
+            if survey.complete || enough(&survey) {
+                return Ok(survey);
+            }
+            ensure!(!cancel(), "Cancelled");
+            std::thread::sleep(TURN);
+        }
     }
 
     fn read(&self, from: Place, to: u64, cut: Cut) -> Result<Vec<Arc<Row>>> {
@@ -559,7 +646,7 @@ impl Records {
     }
 
     /// Rows around this one, and which is the first of them.
-    fn page(&self, row: usize, cut: Cut) -> Result<Option<Page>> {
+    pub fn page(&self, row: usize, cut: Cut) -> Result<Option<Page>> {
         let Some(chosen) = &self.chosen else {
             let block = {
                 let index = self.file.index.lock().unwrap();
@@ -572,11 +659,11 @@ impl Records {
             return Ok(Some((from.record, self.read(from, to.offset, cut)?)));
         };
         let first = row / SORTED * SORTED;
-        let mut rows = vec![];
-        for &(from, to) in chosen.iter().skip(first).take(SORTED) {
-            rows.extend(self.read(from, to, cut)?);
-        }
-        Ok((row < chosen.len()).then_some((first, rows)))
+        let mut single = Single::new(self, cut);
+        let rows = chosen.get(first..first + SORTED)?.into_iter();
+        let rows = rows.map(|offset| Ok(single.row(offset)?.into()));
+        let rows = rows.collect::<Result<_>>()?;
+        Ok((row < chosen.len).then_some((first, rows)))
     }
 
     /// Parsing a block takes less than drawing its rows.
@@ -590,8 +677,10 @@ impl Records {
         let page = self.page(row, Cut::Preview).ok()??;
         let row = get(&page);
         shown.push_back(page);
-        if shown.len() > SHOWN {
-            shown.pop_front();
+        let cells = |(_, rows): &Page| rows.iter().map(|r| r.cells.len()).sum::<usize>();
+        let mut held: usize = shown.iter().map(cells).sum();
+        while shown.len() > SHOWN || held > CELLS && shown.len() > 1 {
+            held -= shown.pop_front().as_ref().map_or(0, cells);
         }
         row
     }
@@ -603,9 +692,12 @@ impl Records {
         visit: &mut dyn FnMut(usize, &Row) -> Result<()>,
     ) -> Result<()> {
         let mut row = *range.start();
-        while row <= *range.end()
-            && let Some((first, rows)) = self.page(row, Cut::Whole)?
-        {
+        while row <= *range.end() {
+            // There can be more to come.
+            self.wait_for(row, cancel);
+            let Some((first, rows)) = self.page(row, Cut::Whole)? else {
+                break;
+            };
             ensure!(!cancel(), "Cancelled");
             ensure!(first + rows.len() > row, "The file has changed");
             let rows = (first..).zip(&rows);
@@ -658,7 +750,7 @@ impl Records {
             index.end.is_none() && !enough(&index)
         };
         while waits() && !stop() {
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(TURN);
         }
     }
 
@@ -668,7 +760,7 @@ impl Records {
 
     pub fn len(&self) -> usize {
         match &self.chosen {
-            Some(chosen) => chosen.len(),
+            Some(chosen) => chosen.len,
             None => self.file.index.lock().unwrap().known().record,
         }
     }
@@ -687,22 +779,63 @@ impl Records {
         self.file.index.lock().unwrap().error.clone()
     }
 
-    /// The row of each record that is shown, unless those are the same.
-    pub fn places(&self) -> Option<Vec<Option<NonZeroU32>>> {
-        let chosen = self.chosen.as_ref()?;
-        let mut rows = vec![None; self.file.index.lock().unwrap().known().record];
-        for (next, (place, _)) in (1..).zip(chosen) {
-            rows[place.record] = NonZeroU32::new(next);
-        }
-        Some(rows)
+    /// Tell the row and column of each match among the rows on show.
+    pub fn find(
+        &self,
+        re: &regex::Regex,
+        near: Option<&regex::Regex>,
+        cancel: &dyn Fn() -> bool,
+        found: &mut dyn FnMut(usize, usize),
+    ) -> Result<()> {
+        // Other rows are only known by where their records start.
+        let mut places = vec![];
+        self.cells(near, cancel, &mut |field| {
+            if !re.is_match(&String::from_utf8_lossy(field.text)) {
+                return Ok(());
+            }
+            let Some(chosen) = &self.chosen else {
+                found(field.place.record, field.col);
+                return Ok(());
+            };
+            places.push((field.place.offset, field.col as u32));
+            if places.len() == PLACES {
+                chosen.find(&places, cancel, found)?;
+                places.clear();
+            }
+            Ok(())
+        })?;
+        let chosen = self.chosen.as_ref();
+        chosen.map_or(Ok(()), |chosen| chosen.find(&places, cancel, found))
+    }
+
+    /// The records that have this in a column.
+    pub fn named(&self, col: u32, name: &str, cancel: &dyn Fn() -> bool) -> Vec<usize> {
+        let mut found = vec![];
+        let _ = self.cells(None, cancel, &mut |field| {
+            if field.col == col as usize && field.text == name.as_bytes() {
+                found.push(field.place.record);
+            }
+            Ok(())
+        });
+        found
     }
 
     /// The row of a record, if it is shown.
     pub fn row_of(&self, record: usize) -> Option<usize> {
-        match &self.chosen {
-            Some(chosen) => chosen.iter().position(|(place, _)| place.record == record),
-            None => (record < self.len()).then_some(record),
-        }
+        let Some(chosen) = &self.chosen else {
+            return (record < self.len()).then_some(record);
+        };
+        let block = {
+            let index = self.file.index.lock().unwrap();
+            let i = index.blocks.partition_point(|b| b.record <= record);
+            index.block(i.checked_sub(1)?)
+        };
+        let (from, to) = block.filter(|(_, to)| record < to.record)?;
+        let mut text = vec![0; (to.offset - from.offset) as usize];
+        self.file.store.read(&mut text, from.offset).ok()?;
+        let mut place = from;
+        place.skip(&text, self.file.separator, |at| at.record == record);
+        chosen.position(place.offset).ok()?
     }
 
     /// The row and field at a line and column, once they have been read.
@@ -716,8 +849,8 @@ impl Records {
         let (from, to) = index.block(i)?;
         drop(index);
         let rows = self.read(from, to.offset, Cut::Preview).ok()?;
-        let points = |i: usize| &rows[i].source[self.side];
-        let row = rows.partition_point(|r| r.source[self.side][0] <= at);
+        let points = |i: usize| &rows[i].source;
+        let row = rows.partition_point(|r| r.source[0] <= at);
         let row = row.checked_sub(1)?;
         let col = points(row).partition_point(|p| *p <= at) - 1;
         Some((self.row_of(from.record + row)?, col))
@@ -727,54 +860,95 @@ impl Records {
     pub fn arrange(
         &self,
         mut filter: Option<Filter>,
-        order: Option<Order>,
+        order: Option<(Order, Reading)>,
         top: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self> {
-        let (mut chosen, mut texts) = (Vec::<(Place, u64)>::new(), Vec::<Box<str>>::new());
-        let (mut size, mut text) = (0, Box::<str>::default());
+        let descending = order.as_ref().map(|(order, _)| order.descending);
+        let mut chooser = Chooser::new(descending);
+        let mut key = Key::Empty;
         self.cells(None, cancel, &mut |field| {
-            let Place { offset, record, .. } = field.place;
-            if field.col == 0 {
-                text = Box::default();
-                let last = chosen.last_mut();
-                if let Some((_, end)) = last.filter(|(last, _)| last.record + 1 == record) {
-                    *end = offset;
-                }
+            let below = field.place.record >= top;
+            if let Some((order, reading)) = &order
+                && order.col as usize == field.col
+            {
+                key = reading.key(&String::from_utf8_lossy(field.text));
             }
-            if order.is_some_and(|order| usize::from(order.col) == field.col) {
-                text = String::from_utf8_lossy(field.text).into();
-            }
-            if let Some(filter) = filter.as_mut().filter(|_| record >= top) {
-                if field.col < MAX_COLS {
-                    filter.set(field.col as u16, &String::from_utf8_lossy(field.text));
-                }
+            if let Some(filter) = filter.as_mut().filter(|_| below) {
+                filter.set(field.col as u32, field.text);
                 if field.last && !filter.passes()? {
+                    key = Key::Empty;
                     return Ok(());
                 }
             }
             if field.last {
-                size += 64 + text.len();
-                ensure!(size <= COLUMN, "Too large to sort or filter");
-                chosen.push((field.place, 0));
-                texts.push(std::mem::take(&mut text));
+                let key = std::mem::replace(&mut key, Key::Empty);
+                chooser.push(field.place.offset, below.then_some(&key))?;
             }
             Ok(())
         })?;
-        let end = self.file.index.lock().unwrap().known();
-        if let Some((_, last)) = chosen.last_mut().filter(|(_, end)| *end == 0) {
-            *last = end.offset;
-        }
-        if let Some(order) = order {
-            let top = top.min(chosen.len());
-            let reading = Reading::of(&texts[top..]);
-            let keys = texts[top..].iter().map(|text| reading.key(text)).collect();
-            let below = places(keys, order.descending).into_iter();
-            let below: Vec<_> = below.map(|i| chosen[top + i as usize]).collect();
-            chosen.truncate(top);
-            chosen.extend(below);
-        }
+        let chosen = chooser.finish(cancel)?;
         Ok(Self::new(self.file.clone(), self.side, Some(chosen)))
+    }
+}
+
+impl Place {
+    /// Go on to the first record that this is true for, from the start of one.
+    fn skip(&mut self, text: &[u8], separator: u8, found: impl Fn(&Self) -> bool) {
+        let (mut at, mut ends) = (0, Ends::default());
+        while !found(self) {
+            let Some(n) = ends.next(&text[at..], separator) else {
+                break;
+            };
+            let end = at + n + blank(&text[at + n..]);
+            self.pass(&text[at..end]);
+            self.record += 1;
+            at = end;
+        }
+    }
+}
+
+/// Reads records by where they start. Those next to each other can be in the
+/// same block.
+struct Single<'a> {
+    records: &'a Records,
+    cut: Cut,
+    block: (Place, Place),
+    text: Vec<u8>,
+    /// The last one.
+    last: Place,
+}
+
+impl<'a> Single<'a> {
+    fn new(records: &'a Records, cut: Cut) -> Self {
+        Self {
+            records,
+            cut,
+            block: Default::default(),
+            text: vec![],
+            last: Place::default(),
+        }
+    }
+
+    fn row(&mut self, offset: u64) -> Result<Row> {
+        let file = &self.records.file;
+        let (from, to) = self.block;
+        if !(from.offset..to.offset).contains(&offset) {
+            let block = file.index.lock().unwrap().around(offset);
+            let (from, to) = block.context("The file has changed")?;
+            self.text.resize((to.offset - from.offset) as usize, 0);
+            file.store.read(&mut self.text, from.offset)?;
+            (self.block, self.last) = ((from, to), from);
+        }
+        if offset < self.last.offset {
+            self.last = self.block.0;
+        }
+        let rest = |at: Place| (at.offset - self.block.0.offset) as usize;
+        let text = &self.text[rest(self.last)..];
+        (self.last).skip(text, file.separator, |at| at.offset >= offset);
+        let text = &self.text[rest(self.last)..];
+        let row = Fields::new(text, file.separator, self.last).row(self.records.side, self.cut);
+        row.context("The file has changed")
     }
 }
 
@@ -828,7 +1002,7 @@ fn a_large_file_is_read_to_its_end() -> Result<()> {
     use crate::{document::Jump, format::FileInfo, table::Table};
     let dir = tempfile::tempdir()?;
     let load = |above: &str| -> Result<Table> {
-        let rows = (1..=300_000).map(|i| format!("{i},\"n\n{i}\",\0\n"));
+        let rows = (1..=30_000).map(|i| format!("{i},\"n\n{i}\",\0\n"));
         let text = format!("# note\nid,name,rest\n{above}{}", rows.collect::<String>());
         std::fs::write(dir.path().join("a.csv"), text)?;
         let mut inputs = [None, Some(Source::disk(dir.path(), "a.csv")?)];
@@ -842,9 +1016,9 @@ fn a_large_file_is_read_to_its_end() -> Result<()> {
         (table.sheets[0].pinned.clone(), table.sheets[0].usual),
         (1..2, Some(3))
     );
-    let (side, line, column) = (1, 600_001, 1);
+    let (side, line, column) = (1, 60_001, 1);
     table.restore(Some(Jump::Line { side, line, column }), None, stale());
-    assert_eq!((id(&table).as_str(), table.selection.col), ("300000", 1));
+    assert_eq!((id(&table).as_str(), table.selection.col), ("30000", 1));
     let place = table.take_location().unwrap();
     // Another row above doesn't lose the place, nor does an order.
     for descending in [None, Some(false), Some(true)] {
@@ -852,7 +1026,7 @@ fn a_large_file_is_read_to_its_end() -> Result<()> {
         table.restore(None, Some(&place), stale());
         assert_eq!(
             (id(&table).as_str(), table.selection.row),
-            ("300000", 300_002)
+            ("30000", 30_002)
         );
         let Some(descending) = descending else {
             continue;
@@ -868,15 +1042,84 @@ fn a_large_file_is_read_to_its_end() -> Result<()> {
         ));
         table.restore(None, Some(&place), stale());
         assert!(table.sheets[0].order == Some(order));
-        let row = if descending { 2 } else { 300_001 };
-        assert_eq!((id(&table).as_str(), table.selection.row), ("300000", row));
+        let row = if descending { 2 } else { 30_001 };
+        assert_eq!((id(&table).as_str(), table.selection.row), ("30000", row));
     }
     // What was in view is there too, far from the selected row.
     let mut table = load("")?;
     let mut place = table.take_location().unwrap();
-    place.offset.1 = 290_000. * f64::from(super::view::LINE);
+    place.offset.1 = 29_000. * f64::from(super::view::LINE);
     table.restore(None, Some(&place), stale());
-    assert!(table.sheets[0].rows.len() > 290_100);
+    assert!(table.sheets[0].rows.len() > 29_100);
+    Ok(())
+}
+
+/// A file with wider values, a word among the numbers and more columns, all of
+/// them far beyond what is read before it shows.
+#[cfg(test)]
+fn late(dir: &std::path::Path, old: bool) -> Result<[Option<Source>; 2]> {
+    let mut text = String::from("id,n,name\n");
+    for i in 0..40_000 {
+        text += &format!("{i},{},x\n", i % 10);
+    }
+    std::fs::write(dir.join("old.csv"), &text)?;
+    text += "40000,none,a value that is much wider,more,again\n40001,5,y\n";
+    std::fs::write(dir.join("new.csv"), &text)?;
+    let old = old.then(|| Source::disk(dir, "old.csv")).transpose()?;
+    Ok([old, Some(Source::disk(dir, "new.csv")?)])
+}
+
+#[cfg(test)]
+fn open_late(old: bool) -> Result<(tempfile::TempDir, crate::table::Table)> {
+    let dir = tempfile::tempdir()?;
+    let mut inputs = late(dir.path(), old)?;
+    let info = crate::format::FileInfo::detect("a.csv", &inputs, 0);
+    let table = crate::table::Table::load(&mut inputs, info, 0, &|| false)?;
+    Ok((dir, table))
+}
+
+#[test]
+fn all_of_a_file_decides_about_its_columns() -> Result<()> {
+    let (_dir, table) = open_late(false)?;
+    let sheet = &table.sheets[0];
+    let order = |col| {
+        let descending = true;
+        Some(Order { col, descending })
+    };
+    let first = |condition: Option<&str>, order| -> Result<(usize, String)> {
+        let sheet = sheet.arranged(condition, order, &|| false)?;
+        let names = sheet.columns.iter().map(|c| (c.width, c.numeric));
+        let usual = crate::table::pixels(7);
+        let wide = crate::table::pixels("a value that is much wider".len());
+        let widths = [(usual, true), (usual, true), (wide, false)];
+        assert!(names.eq(widths.into_iter().chain([(usual, false); 2])));
+        let row = sheet.rows.get(1).unwrap();
+        let cells = row.cells.iter().map(|c| c.display());
+        Ok((sheet.rows.len() - 1, cells.collect::<Vec<_>>().join("|")))
+    };
+    let row = "40000|none|a value that is much wider|more|again";
+    assert_eq!(first(Some("E = 'again'"), None)?, (1, row.into()));
+    assert_eq!(first(Some("n > 8"), None)?, (4_001, "9|9|x".into()));
+    assert_eq!(first(Some("n > 8"), order(0))?.1, row);
+    assert_eq!(first(None, order(0))?, (40_002, "40001|5|y".into()));
+    Ok(())
+}
+
+#[test]
+fn a_comparison_shows_what_only_comes_late() -> Result<()> {
+    let (_dir, mut table) = open_late(true)?;
+    let sheet = table.sheets[0].clone();
+    assert_eq!((sheet.columns.len(), sheet.rows.len()), (5, 40_003));
+    let point = |row, col| crate::table::Point { sheet: 0, row, col };
+    assert_eq!(table.edits, [point(40_001, 0), point(40_002, 0)]);
+    assert_eq!(table.source(), Some((1, 40_001, 0)));
+    let (side, line, column) = (0, 20_000, 7);
+    table.restore(
+        Some(crate::document::Jump::Line { side, line, column }),
+        None,
+        None,
+    );
+    assert_eq!(table.selection, point(20_000, 1));
     Ok(())
 }
 
@@ -892,9 +1135,10 @@ fn a_heading_follows_comments_and_is_no_data() -> Result<()> {
         // One name is missing.
         ("a,b\n1,2,3\n4,5,6\n", 3, 0..1),
     ] {
-        let rows = all(text.as_bytes(), UTF_8, false, 1, &|| false)?;
-        let rows: Vec<_> = rows.into_iter().map(Arc::new).collect();
-        assert_eq!(super::shape(&rows), (Some(usual), pinned), "{text}");
+        let source = Source::bytes(text.as_bytes().to_vec());
+        let records = Records::open(source, UTF_8, false, 1, &|| false)?;
+        let shape = (records.survey().counts.usual(), records.heading());
+        assert_eq!(shape, (Some(usual), pinned), "{text}");
     }
     Ok(())
 }

@@ -1,11 +1,12 @@
 //! Keep physical coordinates and pair only comparable cells across versions.
-use super::{CHAR, Cell, Change, Field, Kind, Point, Row, Sheet, Value, pager::Rows, shape};
+use super::{Cell, Change, Field, Kind, Point, Row, Sheet, Value, pager::Rows};
 use crate::diff;
-use imara_diff::InternedInput;
+use imara_diff::{Hunk, InternedInput};
 use indexmap::IndexSet;
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::Hash};
+
 impl Row {
-    fn mark(&mut self, other: Option<&Row>) {
+    pub(super) fn mark(&mut self, other: Option<&Row>) {
         self.changed = true;
         self.paired = other.is_some();
         for c in &mut self.cells {
@@ -35,57 +36,67 @@ impl Row {
 // A column insertion shouldn't turn every later value into a
 // replacement. Only align rectangular files with unique, nonempty
 // headings where one header is a subsequence of the other.
+#[derive(Clone)]
 pub(super) struct Headers {
     pub(super) narrow: usize,
-    pub(super) slots: Vec<u16>,
+    pub(super) slots: Vec<u32>,
+    /// How many the other version has.
+    pub(super) columns: usize,
 }
 
 impl Headers {
-    fn align(rows: &mut [Vec<Row>; 2]) -> Option<Self> {
-        let [a, b] = rows
-            .each_ref()
-            .map(|r| r.first().map_or(0, |h| h.cells.len()));
+    /// By the names of all columns in each version.
+    pub(super) fn of(names: [&[Box<str>]; 2]) -> Option<Self> {
+        let [a, b] = names.map(<[_]>::len);
         if a == b || a.min(b) < 2 {
             return None;
         }
         let narrow = usize::from(b < a);
-        let names = |side: usize| {
-            let r = &rows[side];
-            let h = &r[0].cells;
-            let fields: IndexSet<_> = h.iter().map(|c| c.value.text.as_ref()).collect();
-            (r[0].number == 1
+        let fields = |side: usize| {
+            let fields: IndexSet<_> = names[side].iter().collect();
+            (fields.len() == names[side].len() && !names[side].contains(&"".into()))
+                .then_some(fields)
+        };
+        let wide = fields(1 - narrow)?;
+        let slots = fields(narrow)?
+            .iter()
+            .map(|&name| wide.get_index_of(name).map(|i| i as u32))
+            .collect::<Option<Vec<_>>>()?;
+        slots.is_sorted().then_some(Self {
+            narrow,
+            slots,
+            columns: a.max(b),
+        })
+    }
+
+    fn align(rows: &mut [Vec<Row>; 2]) -> Option<Self> {
+        let names = rows.each_ref().map(|rows| {
+            let h = rows.first().map_or(&[][..], |row| &row.cells);
+            let named = rows.first().is_some_and(|row| row.number == 1)
                 && h.iter()
                     .all(|c| c.value.kind == Kind::Text && c.value.formula.is_none())
-                && fields.len() == h.len()
-                && !fields.contains("")
-                && r.iter().all(|row| {
+                && rows.iter().all(|row| {
                     row.cells.len() == h.len()
                         && row
                             .cells
                             .last()
                             .is_some_and(|c| c.col as usize + 1 == h.len())
-                }))
-            .then_some(fields)
-        };
-        let wide = names(1 - narrow)?;
-        let slots = names(narrow)?
-            .iter()
-            .map(|&name| wide.get_index_of(name).map(|i| i as u16))
-            .collect::<Option<Vec<_>>>()?;
-        if !slots.is_sorted() {
-            return None;
-        }
-        for r in &mut rows[narrow] {
-            for (c, &col) in r.cells.iter_mut().zip(&slots) {
+                });
+            let names = h.iter().filter(|_| named);
+            names.map(|c| c.value.text.clone()).collect::<Vec<_>>()
+        });
+        let headers = Self::of(names.each_ref().map(|names| &names[..]))?;
+        for r in &mut rows[headers.narrow] {
+            for (c, &col) in r.cells.iter_mut().zip(&headers.slots) {
                 c.col = col
             }
         }
-        Some(Self { narrow, slots })
+        Some(headers)
     }
-    pub(super) fn original(&self, col: u16) -> Option<u16> {
-        self.slots.binary_search(&col).ok().map(|i| i as u16)
+    pub(super) fn original(&self, col: u32) -> Option<u32> {
+        self.slots.binary_search(&col).ok().map(|i| i as u32)
     }
-    pub(super) fn extra(&self, col: u16) -> bool {
+    pub(super) fn extra(&self, col: u32) -> bool {
         self.original(col).is_none()
     }
 }
@@ -93,7 +104,7 @@ impl Headers {
 // When a record is inserted, identical addresses can refer to entirely
 // different rows. Only use the first shared column if it is complete,
 // unique, and mostly shared. Keep the original worksheet coordinates.
-fn keys(rows: &[Row], col: u16) -> Option<IndexSet<&Value>> {
+fn keys(rows: &[Row], col: u32) -> Option<IndexSet<&Value>> {
     let mut keys = IndexSet::new();
     for row in rows {
         let v = &row.cell(col)?.value;
@@ -104,7 +115,7 @@ fn keys(rows: &[Row], col: u16) -> Option<IndexSet<&Value>> {
     Some(keys)
 }
 
-fn compare<T: std::hash::Hash + Eq>(
+fn hunks<T: Hash + Eq>(
     before: impl Iterator<Item = T>,
     after: impl Iterator<Item = T>,
 ) -> imara_diff::Diff {
@@ -114,48 +125,33 @@ fn compare<T: std::hash::Hash + Eq>(
     diff::compute(&input)
 }
 
-fn gaps([before, after]: &[Vec<Row>; 2], workbook: bool, key: u16) -> Vec<imara_diff::Hunk> {
-    if before.len().min(after.len()) >= 3
-        && (before.len() != after.len()
-            || before
-                .iter()
-                .zip(after)
-                .any(|(a, b)| a.cell(key) != b.cell(key)))
-        && let (Some(a), Some(b)) = (keys(before, key), keys(after, key))
+/// Where records came or went, by the values that name them.
+fn keyed_gaps<K: Hash + Eq>([a, b]: [Option<IndexSet<K>>; 2]) -> Option<Vec<Hunk>> {
+    let (a, b) = (a?, b?);
+    let named = a.len().min(b.len()) >= 3
+        && !a.iter().eq(&b)
         && a.first() == b.first()
-        && a.intersection(&b).count() * 2 > a.len().min(b.len())
-    {
-        // An in-place key correction is still a cell edit. Only break
-        // the pairing where a run gained or lost rows.
-        compare(a.into_iter(), b.into_iter())
-            .hunks()
-            .filter(|h| h.before.len() != h.after.len())
-            .collect()
-    } else if workbook {
-        compare(
-            before.iter().map(|r| r.number),
-            after.iter().map(|r| r.number),
-        )
-        .hunks()
-        .collect()
-    } else {
-        compare(
-            before.iter().map(|r| r.cells.as_slice()),
-            after.iter().map(|r| r.cells.as_slice()),
-        )
-        .hunks()
-        .filter(|h| h.before.len() != h.after.len())
-        .collect()
-    }
+        && a.intersection(&b).count() * 2 > a.len().min(b.len());
+    // An in-place key correction is still a cell edit. Only break
+    // the pairing where a run gained or lost rows.
+    named.then(|| uneven(hunks(a.into_iter(), b.into_iter())))
+}
+
+fn uneven(diff: imara_diff::Diff) -> Vec<Hunk> {
+    let hunks = diff.hunks();
+    hunks.filter(|h| h.before.len() != h.after.len()).collect()
+}
+
+/// The same for all records by their hashes.
+pub(super) fn gaps(keys: [Option<IndexSet<u64>>; 2], records: [&[u64]; 2]) -> Vec<Hunk> {
+    keyed_gaps(keys).unwrap_or_else(|| {
+        let [old, new] = records.map(|records| records.iter());
+        uneven(hunks(old, new))
+    })
 }
 
 impl Sheet {
-    pub(super) fn new(
-        name: String,
-        mut pair: [Option<Vec<Row>>; 2],
-        compare: bool,
-        workbook: bool,
-    ) -> Self {
+    pub(super) fn new(name: String, mut pair: [Option<Vec<Row>>; 2], compare: bool) -> Self {
         let change = if compare {
             pair.iter().position(Option::is_none).map(|i| 1 - i)
         } else {
@@ -173,12 +169,15 @@ impl Sheet {
         let mut rows = Vec::new();
         if compare {
             let key = headers.as_ref().map_or(0, |h| h.slots[0]);
-            let gaps = gaps(&records, workbook, key);
+            let gaps = keyed_gaps(records.each_ref().map(|rows| keys(rows, key)));
+            let gaps = gaps.unwrap_or_else(|| {
+                let [old, new] = records.each_ref().map(|rows| rows.iter().map(|r| r.number));
+                hunks(old, new).hunks().collect()
+            });
             for (_, [mut old, mut new]) in diff::align(records, gaps) {
                 if let (Some(a), Some(b)) = (&mut old, &mut new)
                     && a.cells == b.cells
                 {
-                    b.source[0] = std::mem::take(&mut a.source[0]);
                     rows.extend(new);
                     continue;
                 }
@@ -191,7 +190,6 @@ impl Sheet {
                         w.mark(Some(n));
                         w.changed = false;
                         w.paired = false;
-                        w.source[n.side] = std::mem::take(&mut n.source[n.side]);
                         rows.extend(if h.narrow == 0 { new } else { old });
                         continue;
                     }
@@ -209,26 +207,15 @@ impl Sheet {
             rows = records.into_iter().flatten().collect();
         }
         let rows = Rows::from(rows);
-        let (usual, pinned) = if workbook {
-            let first = rows.loaded().iter().take_while(|r| r.number == 1);
-            (None, 0..first.count())
-        } else {
-            shape(rows.loaded())
-        };
-        let mut columns = Self::layout(rows.loaded(), &[], pinned.clone(), usual, workbook);
-        // The name of an added or removed column has a sign.
-        if let Some(h) = headers.as_ref().filter(|_| !workbook) {
-            for c in columns.iter_mut().filter(|c| h.extra(c.index)) {
-                c.width += 2. * CHAR;
-                c.wanted += 2. * CHAR;
-            }
-        }
+        let first = rows.loaded().iter().take_while(|r| r.number == 1);
+        let pinned = 0..first.count();
+        let columns = Self::layout(rows.loaded(), &[], pinned.clone());
         Self {
             name: name.into(),
             rows,
             columns,
             pinned,
-            usual: usual.filter(|_| headers.is_none()),
+            usual: None,
             headers,
             change,
             fields: vec![],
@@ -291,7 +278,7 @@ impl Sheet {
 // Emit both versions of a database row, or one if it reads the same. A
 // column in only one version is no reason to mark every row.
 fn emit(pair: [Option<Row>; 2], fields: &[Field], out: &mut Vec<Row>) {
-    let shared = |c: &Cell| fields[usize::from(c.col)].side.is_none();
+    let shared = |c: &Cell| fields[c.col as usize].side.is_none();
     let [mut old, mut new] = pair;
     if let (Some(a), Some(b)) = (&mut old, &mut new) {
         let mut cells = a.cells.iter().filter(|c| shared(c));
@@ -320,7 +307,7 @@ fn emit(pair: [Option<Row>; 2], fields: &[Field], out: &mut Vec<Row>) {
 /// Pair rows by their key, in the new order.
 pub(super) fn keyed([old, new]: [Vec<Row>; 2], key: &[usize], fields: &[Field]) -> Vec<Row> {
     let name = |r: &Row| -> Vec<(bool, Box<str>)> {
-        let cells = key.iter().map(|&col| r.cell(col as u16));
+        let cells = key.iter().map(|&col| r.cell(col as u32));
         let cells = cells.map(|c| c.map(|c| (c.value.kind == Kind::Number, c.value.text.clone())));
         cells.map(Option::unwrap_or_default).collect()
     };
@@ -360,13 +347,13 @@ pub(super) fn unkeyed(rows: [Vec<Row>; 2], fields: &[Field]) -> Vec<Row> {
         let shared = r
             .cells
             .iter()
-            .filter(|c| fields[usize::from(c.col)].side.is_none());
+            .filter(|c| fields[c.col as usize].side.is_none());
         let mut hash = std::hash::DefaultHasher::new();
         shared.for_each(|c| std::hash::Hash::hash(c, &mut hash));
         std::hash::Hasher::finish(&hash)
     };
-    let hunks = compare(rows[0].iter().map(cells), rows[1].iter().map(cells));
-    let gaps = hunks.hunks().filter(|h| h.before.len() != h.after.len());
+    let diff = hunks(rows[0].iter().map(cells), rows[1].iter().map(cells));
+    let gaps = diff.hunks().filter(|h| h.before.len() != h.after.len());
     let gaps = gaps.collect();
     let mut out = vec![];
     for (_, pair) in diff::align(rows, gaps) {

@@ -148,9 +148,7 @@ pub(super) fn workbook(
             }
             let row = rows.last_mut().unwrap();
             ensure!(
-                row.cells
-                    .last()
-                    .is_none_or(|last| u32::from(last.col) < col),
+                row.cells.last().is_none_or(|last| last.col < col),
                 "Cells out of order in {name}"
             );
             row.push(col as usize, v);

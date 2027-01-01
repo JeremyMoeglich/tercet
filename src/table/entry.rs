@@ -32,13 +32,13 @@ enum Part {
         sheet: Arc<Sheet>,
         row: Arc<Row>,
         at: usize,
-        col: Option<u16>,
+        col: Option<u32>,
     },
     /// The rows of a database are cut short in memory.
     Stored {
         sheet: Arc<Sheet>,
         pager: Arc<Pager>,
-        col: Option<u16>,
+        col: Option<u32>,
         id: Box<[Sql]>,
         row: usize,
         /// Binary data that was compared has to be the same.
@@ -62,7 +62,7 @@ impl Part {
                 };
                 match &sheet.rows {
                     // Long cells are cut short on the page.
-                    rows @ Rows::Records(_) => {
+                    rows @ (Rows::Records(_) | Rows::Pairs(_)) => {
                         rows.each(*at..=*at, Cut::Whole, &|| false, &mut read)?
                     }
                     _ => read(*at, row)?,
@@ -93,7 +93,7 @@ impl Part {
                 row,
                 checksum,
             } => {
-                let column = database::quote(&sheet.fields[usize::from(*col)].name);
+                let column = database::quote(&sheet.fields[*col as usize].name);
                 let data = pager.value(&column, id, *row)?;
                 let same =
                     |sum: &String| data.as_deref().map(database::checksum).as_ref() == Some(sum);
@@ -182,7 +182,7 @@ impl Table {
             } else {
                 id
             };
-            let field = col.map(|col| &s.fields[usize::from(col)].name);
+            let field = col.map(|col| &s.fields[col as usize].name);
             let field = field.map(|name| format!("/{name}")).unwrap_or_default();
             format!("{}/{id}{field}", s.name)
         };
@@ -196,7 +196,7 @@ impl Table {
 
     /// The column to open a value from, or none for the whole row. All of a
     /// row in the schema leads to its definition.
-    fn opened(&self, p: Point) -> Option<Option<u16>> {
+    fn opened(&self, p: Point) -> Option<Option<u32>> {
         let columns = &self.sheets[p.sheet].columns;
         let col = if self.schema(p.sheet) {
             columns.last()
@@ -223,7 +223,7 @@ impl Table {
         let side = location.side;
         let col = s.column(&location.spot, side).map(|i| s.columns[i].index);
         // A database names its columns. Otherwise the heading is a guess.
-        let same = |col: &u16| s.fields.is_empty() || s.heading(side, *col) == location.spot.field;
+        let same = |col: &u32| s.fields.is_empty() || s.heading(side, *col) == location.spot.field;
         let col = if location.whole {
             None
         } else if self.schema(sheet) {
@@ -255,13 +255,13 @@ impl Table {
         Ok(Values::one(s.change.unwrap_or(1), Some(part)))
     }
 
-    fn parts(&self, s: &Arc<Sheet>, at: usize, row: &Arc<Row>, col: Option<u16>) -> Values {
+    fn parts(&self, s: &Arc<Sheet>, at: usize, row: &Arc<Row>, col: Option<u32>) -> Values {
         if let Some(pager) = s.rows.pager() {
             let part = s.stored(pager.clone(), at, &row.id, col, None);
             return Values::one(s.change.unwrap_or(1), Some(part));
         }
         let cell = |row: &Row| row.cell(col?).map(|c| (c.value.kind, c.value.text.clone()));
-        let part = |row: &Arc<Row>, side: usize| {
+        let part = |at: usize, row: &Arc<Row>, side: usize| {
             let cell = cell(row);
             if col.is_some() && cell.is_none() {
                 return None;
@@ -269,8 +269,8 @@ impl Table {
             let blob = cell.filter(|(kind, _)| *kind == Kind::Blob);
             if let (Some((_, text)), Some(pagers)) = (blob, &s.stored) {
                 let sum = text.rsplit(" · ").next().map(Into::into);
-                let at = row.number as usize - 1;
-                return Some(s.stored(pagers[side].clone(), at, &row.id, col, sum));
+                let number = row.number as usize - 1;
+                return Some(s.stored(pagers[side].clone(), number, &row.id, col, sum));
             }
             let (sheet, row) = (s.clone(), row.clone());
             Some(Part::Shown {
@@ -283,13 +283,16 @@ impl Table {
         let changed = |col| row.cell(col).is_none_or(|c| c.change.is_some());
         if row.changed && row.paired && col.is_none_or(changed) {
             let first = at - row.side;
-            return Values([0, 1].map(|side| part(&s.rows.get(first + side)?, side)));
+            return Values([0, 1].map(|side| {
+                let at = first + side;
+                part(at, &s.rows.get(at)?, side)
+            }));
         }
         // A row that both versions share also has the columns only one has.
-        let field = col.and_then(|col| s.fields.get(usize::from(col))?.side);
+        let field = col.and_then(|col| s.fields.get(col as usize)?.side);
         let side = field.filter(|_| !row.changed).unwrap_or(row.side);
         let side = if self.compare { side } else { 1 };
-        Values::one(side, part(row, side))
+        Values::one(side, part(at, row, side))
     }
 }
 
@@ -299,7 +302,7 @@ impl Sheet {
         pager: Arc<Pager>,
         row: usize,
         id: &[Sql],
-        col: Option<u16>,
+        col: Option<u32>,
         checksum: Option<String>,
     ) -> Part {
         Part::Stored {
@@ -318,12 +321,12 @@ impl Sheet {
         let names = self.names(row.side);
         let mut out = String::from("{");
         for cell in &row.cells {
-            let side = self.fields.get(usize::from(cell.col)).and_then(|f| f.side);
+            let side = self.fields.get(cell.col as usize).and_then(|f| f.side);
             if side.is_some_and(|side| side != row.side) {
                 continue;
             }
             let i = self.columns.binary_search_by_key(&cell.col, |c| c.index);
-            // Later rows can have more fields than there are columns.
+            // The columns of a file can still be unknown.
             let name = i.map_or_else(|_| letter(cell.col), |i| names[i].clone());
             if out.len() > 1 {
                 out.push(',');
@@ -346,7 +349,7 @@ impl Sheet {
     }
 
     /// The name of a cell without fields, as its own version has it.
-    pub(super) fn address(&self, row: &Row, col: u16) -> String {
+    pub(super) fn address(&self, row: &Row, col: u32) -> String {
         let col = match &self.headers {
             Some(h) if row.side == h.narrow => h.original(col),
             _ => Some(col),
@@ -541,7 +544,12 @@ mod tests {
         let copied = |table: &Table| {
             let (sheets, a, b) = (table.sheets.clone(), table.anchor, table.selection);
             let mut out = vec![];
-            let cells = super::super::Cells { sheets, a, b };
+            let cells = super::super::Cells {
+                sheets,
+                a,
+                b,
+                all: false,
+            };
             cells.write(&mut out, || false).unwrap();
             String::from_utf8(out).unwrap()
         };

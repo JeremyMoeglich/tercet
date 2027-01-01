@@ -1,6 +1,6 @@
 use super::{
-    Action, CHAR, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Rows, Sheet, Table, between,
-    order::Order,
+    Action, CHAR, Cell, Cells, Column, Draft, Field, Input, Kind, Laid, Point, Row, Rows, Sheet,
+    Table, between, order::Order,
 };
 use crate::{
     find::{Find, Pattern},
@@ -10,6 +10,7 @@ use crate::{
     theme::*,
 };
 use eframe::egui::{scroll_area::ScrollSource, *};
+use std::{ops::Range, sync::Arc};
 
 pub(super) const LINE: f32 = 26.;
 const GUTTER_WIDTH: f32 = 74.;
@@ -22,7 +23,7 @@ pub(super) enum Target {
     /// Whatever is selected, and whether it makes a condition.
     Cells { filters: bool },
     /// A heading among the rows, by the column of the file.
-    Heading(u16),
+    Heading(u32),
 }
 
 /// What the reader can do with cells or a heading.
@@ -36,10 +37,10 @@ enum Choice {
     Row,
     Filter,
     Arrange(Option<Order>),
-    Name(u16),
+    Name(u32),
 }
 
-pub(super) fn letter(index: u16) -> String {
+pub(super) fn letter(index: u32) -> String {
     let mut name = String::new();
     let mut i = index as usize + 1;
     while i != 0 {
@@ -296,7 +297,7 @@ impl Sheet {
         }
     }
 
-    fn column_label(&self, col: u16) -> String {
+    fn column_label(&self, col: u32) -> String {
         let here = letter(col);
         let Some(h) = &self.headers else { return here };
         match h.original(col) {
@@ -380,12 +381,7 @@ impl Draft {
 impl Table {
     fn search(&mut self, ui: &mut Ui, icons: &Icons, find: &mut Find) {
         let scan = |ctx: &Context, pattern: &Pattern, from| {
-            let sheets = self.sheets.clone();
-            if self.kind == Input::Database || self.kind.delimited() && !self.compare {
-                super::search_stored(ctx, sheets, pattern, from)
-            } else {
-                super::search(ctx, sheets, pattern, from)
-            }
+            super::search(ctx, self.sheets.clone(), pattern, from)
         };
         let hint = "Find in file";
         if let Some(hit) = (self.finder).show(ui, icons, find, hint, self.selection, scan) {
@@ -526,7 +522,7 @@ impl Table {
                     format!("Line {}", row.line())
                 } else if whole {
                     format!("Row {}", row.number)
-                } else if let Some(field) = s.fields.get(usize::from(col.index)) {
+                } else if let Some(field) = s.fields.get(col.index as usize) {
                     field.name.to_string()
                 } else {
                     s.address(&row, col.index)
@@ -586,6 +582,7 @@ impl Table {
                 row: last,
                 col: s.columns.len() - 1,
             };
+            self.all = true;
             self.updated = true;
             return;
         }
@@ -690,6 +687,7 @@ impl Table {
                     sheets: self.sheets.clone(),
                     a: self.anchor,
                     b: self.selection,
+                    all: self.all,
                 },
             ),
             Choice::Enter => return self.enter(ctx),
@@ -774,7 +772,7 @@ impl Table {
         )
     }
 
-    fn heading_menu(&self, heading: &Response, col: u16) -> Option<Choice> {
+    fn heading_menu(&self, heading: &Response, col: u32) -> Option<Choice> {
         let s = &self.sheets[self.selection.sheet];
         let order = self.wanted(self.selection.sheet).1;
         let order = order.filter(|order| order.col == col);
@@ -1011,13 +1009,101 @@ impl Table {
         self.link(p).is_some() || self.referred(p)
     }
 
+    /// The rows that are going to be in view.
+    fn in_view(&self, s: &Sheet, height: f32) -> Range<usize> {
+        let count = (height / LINE) as usize + 1;
+        let first = (self.offset.1.max(0.) / f64::from(LINE)) as usize;
+        let p = self.selection;
+        let there = (first..first + count).contains(&p.row) || s.pinned.contains(&p.row);
+        let first = if self.reveal && !there {
+            p.row.saturating_sub(count)
+        } else {
+            first
+        };
+        let count = if self.reveal { count * 2 } else { count };
+        first..s.rows.len().min(first + count)
+    }
+
+    /// A file can have wider values and more columns further down. What is in
+    /// view stays where it is until the reader has moved on to other rows.
+    /// Until then, more columns only come after the last.
+    fn lay_out(&mut self, area: Vec2) {
+        let s = &self.sheets[self.selection.sheet];
+        let Rows::Records(records) = &s.rows else {
+            return;
+        };
+        if self.laid.as_ref().is_some_and(|laid| laid.survey.complete) {
+            return;
+        }
+        let survey = records.survey();
+        let rows = self.in_view(s, area.y);
+        let moved = (self.laid.as_ref())
+            .is_none_or(|laid| laid.rows.start >= rows.end || rows.start >= laid.rows.end);
+        let shown = s.pinned.clone().chain(rows.clone());
+        let shown: Vec<_> = shown.filter_map(|row| s.rows.get(row)).collect();
+        let most = shown.iter().map(|row| row.cells.len()).max();
+        let most = survey.counts.most().max(most.unwrap_or_default());
+        if !moved && most <= s.columns.len() {
+            return;
+        }
+        // The rows in view can be ahead of the survey.
+        let (mut extents, usual) = (survey.extents(), survey.counts.usual());
+        for row in &shown {
+            for cell in &row.cells {
+                let extent = extents.column(cell.col);
+                if !row.comment(usual) {
+                    extent.width = extent.width.max(super::survey::width(cell.display()));
+                }
+            }
+        }
+        let mut columns = extents.layout();
+        if !moved {
+            let late = columns.split_off(s.columns.len());
+            columns = s.columns.clone();
+            columns.extend(late.into_iter().map(|c| Column { late: true, ..c }));
+        }
+        let room = area.x - GUTTER_WIDTH - BAR;
+        let (old, new) = (Places::new(s, room), s.with(columns, usual));
+        // The first column in view stays there.
+        let left = self.offset.0;
+        let first = (old.columns).partition_point(|c| c.max <= left + old.covered(left));
+        if left > 0.
+            && let Some(before) = old.columns.get(first)
+        {
+            self.offset.0 += Places::new(&new, room).columns[first].min - before.min;
+        }
+        let last = new.columns.len().saturating_sub(1);
+        if self.whole_row() {
+            let end = if self.anchor.col > self.selection.col {
+                &mut self.anchor
+            } else {
+                &mut self.selection
+            };
+            end.col = last;
+        }
+        self.sheets = [Arc::new(new)].into();
+        if moved {
+            self.laid = Some(Laid { rows, survey });
+        }
+    }
+
     // Rows scroll in f64. A float can't tell pixels apart after 600,000 rows.
     // Returns what the reader chose with the pointer and where the selected
     // cell is.
     fn scroll_grid(&mut self, ui: &mut Ui) -> (Option<Choice>, Rect) {
+        let area = ui.available_rect_before_wrap();
+        self.lay_out(area.size());
         let sheets = self.sheets.clone();
         let s = &sheets[self.selection.sheet];
-        let area = ui.available_rect_before_wrap();
+        let last = s.columns.len() - 1;
+        if self.all {
+            // There are more by now.
+            self.selection.row = s.rows.len().saturating_sub(1);
+            self.selection.col = last;
+        }
+        for p in [&mut self.selection, &mut self.anchor] {
+            p.col = p.col.min(last);
+        }
         let viewport = area.size();
         let line = f64::from(LINE);
         let places = Places::new(s, viewport.x - GUTTER_WIDTH - BAR);
@@ -1135,7 +1221,7 @@ impl Table {
         s: &Sheet,
         places: &Places,
         input: &Response,
-    ) -> (Option<u16>, Option<Choice>) {
+    ) -> (Option<u32>, Option<Choice>) {
         let (mut clicked, mut chosen) = (None, None);
         let pos = self.selection;
         let seeking = self.sought().is_some();
@@ -1145,7 +1231,7 @@ impl Table {
             .next
             .as_ref()
             .is_some_and(|next| next.status().is_some());
-        let order = |c: u16| order.filter(|o| o.col == c).map(|o| o.descending);
+        let order = |c: u32| order.filter(|o| o.col == c).map(|o| o.descending);
         let origin = ui.max_rect().min;
         let clip = view.translate(origin.to_vec2());
         let left = clip.left() + GUTTER_WIDTH;
@@ -1179,7 +1265,7 @@ impl Table {
                 let cells = within(col);
                 let rect = Rect::from_x_y_ranges(across(col), header.y_range());
                 let selected = col == pos.col;
-                let field = s.fields.get(usize::from(c.index));
+                let field = s.fields.get(c.index as usize);
                 let seen = rect.intersect(cells.clip_rect());
                 let id = ui.scope_id().with(("field", c.index));
                 let hovered = ui.rect_contains_pointer(seen);
@@ -1284,11 +1370,25 @@ impl Table {
             } else {
                 GUTTER
             };
+            let uneven = s.usual.filter(|usual| {
+                shown.is_some()
+                    && r.cells.len() != *usual
+                    && !r.comment(s.usual)
+                    && (row >= s.pinned.start || r.cells.len() > 1)
+            });
+            // All digits of the longest numbers have to fit beside the signs.
+            let number = r.line().to_string();
+            let room = if r.changed && uneven.is_some() {
+                36.
+            } else {
+                50.
+            };
+            let size = 12_f32.min(room / number.len() as f32 / 0.6);
             paint.text(
                 pos2(left - 10., bounds.center().y),
                 Align2::RIGHT_CENTER,
-                r.line().to_string(),
-                FontId::monospace(12.),
+                number,
+                FontId::monospace(size),
                 color,
             );
             if r.changed {
@@ -1300,13 +1400,9 @@ impl Table {
                     ink.sign,
                 );
             }
-            if let Some(usual) = s.usual
-                && shown.is_some()
-                && r.cells.len() != usual
-                && !r.comment(s.usual)
-                && (row >= s.pinned.start || r.cells.len() > 1)
-            {
-                let center = pos2(left - 53., bounds.center().y);
+            if let Some(usual) = uneven {
+                let start = clip.left() + if r.changed { 22. } else { 8. };
+                let center = pos2(start, bounds.center().y);
                 paint.text(
                     center,
                     Align2::CENTER_CENTER,
@@ -1358,7 +1454,9 @@ impl Table {
                     body.rect_filled(rect, 0, HOVER);
                 } else if cell.is_some_and(|c| c.change.is_some()) {
                     body.rect_filled(rect, 0, ink.word);
-                } else if self.finder.marks().binary_search(&at).is_ok() {
+                } else if self.finder.marks().binary_search(&at).is_ok()
+                    || cell.is_some_and(|c| self.finder.unlisted(&c.value.text))
+                {
                     body.rect_filled(rect, 0, MATCH);
                 }
                 if !alone || cell.is_some() {

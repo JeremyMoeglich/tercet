@@ -173,7 +173,7 @@ impl Table {
     }
 
     /// Ascending, then descending, then as the file has it.
-    pub(super) fn sort(&mut self, ctx: &Context, col: u16) {
+    pub(super) fn sort(&mut self, ctx: &Context, col: u32) {
         let sheet = self.selection.sheet;
         let order = self.wanted(sheet).1;
         let order = match order.filter(|o| o.col == col) {
@@ -412,6 +412,7 @@ impl Table {
             let mut sheets = self.sheets.to_vec();
             sheets[sheet] = view;
             self.sheets = sheets.into();
+            self.laid = None;
             self.finder.refresh();
         }
         let filter = next.filter.unwrap_or_default();
@@ -445,7 +446,7 @@ impl Table {
     pub fn step(&mut self, back: bool) -> bool {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
-        let pair = s.rows.loaded().get(p.row);
+        let pair = s.rows.get(p.row);
         let pair = pair.filter(|r| r.changed && r.paired).map(|r| r.side);
         let next = if back {
             (p.row - pair.unwrap_or(0)).checked_sub(1)
@@ -458,7 +459,7 @@ impl Table {
         let end = Instant::now() + RELOAD;
         let stop: Stop = Arc::new(move || Instant::now() > end);
         let there = match &s.rows {
-            Rows::Loaded(rows) => row < rows.len(),
+            rows @ (Rows::Loaded(_) | Rows::Pairs(_)) => row < rows.len(),
             Rows::Paged(pager) => pager.fetch(row, &stop),
             Rows::Records(records) => {
                 records.wait_for(row, &*stop);
@@ -669,7 +670,7 @@ mod tests {
         assert!(old.location().filter.is_none());
         let mut new = load("101,x\n")?;
         new.restore(None, Some(&place), Some(Arc::new(|| false)));
-        new.keep_draft(&mut old);
+        new.keep(&mut old);
         let s = &new.sheets[0];
         assert_eq!((s.filter.as_deref(), s.rows.len()), (Some("id > 90"), 12));
         assert!(s.order == Some(order));

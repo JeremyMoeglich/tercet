@@ -67,7 +67,7 @@ impl Wanted {
     /// The rows of a comparison with these values.
     fn rows(&self, s: &Sheet, side: usize) -> impl Iterator<Item = usize> {
         let same = |(col, value): &(usize, Value), row: &super::Row| {
-            row.cell(*col as u16).is_some_and(|c| {
+            row.cell(*col as u32).is_some_and(|c| {
                 // Binary data can be described in more detail there.
                 let blob = (value.kind == Kind::Blob).then(|| database::sql(value));
                 let blob = blob.flatten();
@@ -120,7 +120,7 @@ impl Table {
     pub(super) fn link(&self, p: Point) -> Option<&Arc<Link>> {
         let s = &self.sheets[p.sheet];
         let col = s.columns.get(p.col)?.index;
-        let link = s.fields.get(usize::from(col))?.link.as_ref()?;
+        let link = s.fields.get(col as usize)?.link.as_ref()?;
         let row = s.rows.get(p.row)?;
         (row.cell(col)?.value.kind != Kind::Null).then_some(link)
     }
@@ -143,7 +143,7 @@ impl Table {
         match self.target(link) {
             Ok((sheet, side, wanted)) => {
                 let s = &self.sheets[sheet];
-                let col = wanted.0[0].0 as u16;
+                let col = wanted.0[0].0 as u32;
                 let col = s.columns.partition_point(|c| c.index < col);
                 // Only a comparison leaves out rows that exist.
                 let what = if s.rows.pager().is_none() && s.note.is_some() {
@@ -184,7 +184,7 @@ impl Table {
             .with_context(|| format!("There is no table named {}", link.table))?;
         let columns = link.columns(s, &self.sheets[sheet])?;
         let wanted = columns.into_iter().map(|(from, to)| {
-            let cell = row.cell(from as u16);
+            let cell = row.cell(from as u32);
             let value = cell.filter(|c| c.value.kind != Kind::Null);
             let value = value.with_context(|| {
                 let name = &s.fields[from].name;
@@ -217,9 +217,9 @@ impl Table {
     }
 
     /// The tables that refer to a column.
-    pub(super) fn referrers(&self, sheet: usize, col: u16) -> Vec<&str> {
+    pub(super) fn referrers(&self, sheet: usize, col: u32) -> Vec<&str> {
         let links = self.referring(sheet).into_iter();
-        let links = links.filter(|(_, columns)| columns.iter().any(|c| c.1 == usize::from(col)));
+        let links = links.filter(|(_, columns)| columns.iter().any(|c| c.1 == col as usize));
         let mut names: Vec<_> = links.map(|(i, _)| &*self.sheets[i].name).collect();
         names.dedup();
         names
@@ -251,7 +251,7 @@ impl Table {
                 name = format!("{name}.{}", s.fields[columns[0].0].name);
             }
             let wanted = columns.into_iter().map(|(from, to)| {
-                let value = &row.cell(to as u16)?.value;
+                let value = &row.cell(to as u32)?.value;
                 (value.kind != Kind::Null).then(|| (from, value.clone()))
             });
             Some(Use {
@@ -304,7 +304,7 @@ impl Table {
         let Some(found) = found else { return };
         let sheet = found.sheet;
         let s = &self.sheets[sheet];
-        let col = found.wanted.0[0].0 as u16;
+        let col = found.wanted.0[0].0 as u32;
         let col = s.columns.partition_point(|c| c.index < col);
         let tests = found.wanted.0.iter();
         let tests = tests.filter_map(|(i, value)| {

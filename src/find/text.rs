@@ -522,7 +522,7 @@ impl Find {
             let found = self.text.found.get();
             let error = found.and_then(|f| f.error.as_deref());
             let error = error.or(self.text.found.error());
-            input.status(ui, self.text.position(), false, error);
+            input.status(ui, self.text.position(), None, None, error);
         }
     }
 

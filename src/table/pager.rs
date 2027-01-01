@@ -5,6 +5,7 @@ use super::{
     database::{Cut, Database, Limit, MEMORY, Stop, Stopped, quote, value},
     delimited::Records,
     order::{self, Order},
+    pairs::Pairs,
 };
 use crate::work::caught;
 use anyhow::{Result, ensure};
@@ -38,7 +39,8 @@ const SORTED: usize = 512 << 20;
 pub(super) enum Rows {
     Loaded(Vec<Arc<Row>>),
     Paged(Arc<Pager>),
-    Records(Records),
+    Records(Arc<Records>),
+    Pairs(Box<Pairs>),
 }
 
 impl From<Vec<Row>> for Rows {
@@ -53,6 +55,7 @@ impl Rows {
             Self::Loaded(rows) => rows.len(),
             Self::Paged(pager) => pager.state.lock().unwrap().len,
             Self::Records(records) => records.len(),
+            Self::Pairs(pairs) => pairs.len,
         }
     }
 
@@ -62,21 +65,22 @@ impl Rows {
             Self::Loaded(rows) => rows.get(row).cloned(),
             Self::Paged(pager) => pager.get(row),
             Self::Records(records) => records.get(row),
+            Self::Pairs(pairs) => pairs.get(row),
         }
     }
 
-    /// Rows that are always in memory, as in every comparison.
+    /// Rows that are always in memory.
     pub fn loaded(&self) -> &[Arc<Row>] {
         match self {
             Self::Loaded(rows) => rows,
-            Self::Paged(_) | Self::Records(_) => &[],
+            Self::Paged(_) | Self::Records(_) | Self::Pairs(_) => &[],
         }
     }
 
     pub fn pager(&self) -> Option<&Arc<Pager>> {
         match self {
             Self::Paged(pager) => Some(pager),
-            Self::Loaded(_) | Self::Records(_) => None,
+            Self::Loaded(_) | Self::Records(_) | Self::Pairs(_) => None,
         }
     }
 
@@ -99,6 +103,7 @@ impl Rows {
             }
             Self::Paged(pager) => pager.each(range, cut, cancel, visit),
             Self::Records(records) => records.each(range, cancel, visit),
+            Self::Pairs(pairs) => pairs.each(range, cancel, visit),
         }
     }
 }
@@ -178,7 +183,7 @@ impl Pager {
     /// The same table with only the rows that meet an SQL condition, or in
     /// the order of a column.
     pub fn view(&self, fields: &[Field], filter: Option<&str>, order: Option<Order>) -> Self {
-        let order = order.map(|o| (quote(&fields[usize::from(o.col)].name), o.descending));
+        let order = order.map(|o| (quote(&fields[o.col as usize].name), o.descending));
         // Sorting doesn't change how many rows there are.
         let len = self.total().filter(|_| filter.is_none() && order.is_some());
         Self {

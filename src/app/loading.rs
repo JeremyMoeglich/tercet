@@ -498,7 +498,7 @@ impl App {
         if let (None, Document::Table(new), Some(Document::Table(old))) =
             (jump, &mut doc, &mut self.session.doc)
         {
-            new.keep_draft(old);
+            new.keep(old);
         }
         self.session.doc = Some(doc);
         if let Some(text) = above {

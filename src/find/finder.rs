@@ -16,8 +16,10 @@ pub struct Found<H> {
     pub first: usize,
     /// The reader isn't on that one.
     pub ahead: bool,
-    /// There are too many to list.
-    pub more: bool,
+    /// How many more there are than can be listed, and what finds them.
+    pub rest: Option<(usize, regex::Regex)>,
+    /// Why some of the contents weren't searched.
+    pub partly: Option<String>,
     pub error: Option<String>,
 }
 
@@ -59,8 +61,9 @@ impl<T: Copy + Default + Send + Sync + 'static> Finder<T> {
             let found = self.found.get();
             let error = found.and_then(|f| f.error.as_deref());
             let error = error.or(self.found.error());
-            let more = found.is_some_and(|f| f.more);
-            input.status(ui, self.position(), more, error);
+            let rest = found.and_then(|f| f.rest.as_ref()).map(|(rest, _)| *rest);
+            let partly = found.and_then(|f| f.partly.as_deref());
+            input.status(ui, self.position(), rest, partly, error);
         }
         hit
     }
@@ -121,6 +124,13 @@ impl<T: Copy + Default + Send + Sync + 'static> Finder<T> {
     pub fn marks(&self) -> &[T] {
         let found = self.found.get().filter(|_| self.shown);
         found.map_or(&[], |f| &f.hits)
+    }
+
+    /// Whether to paint something that may be one of those that aren't listed.
+    pub fn unlisted(&self, text: &str) -> bool {
+        let found = self.found.get().filter(|_| self.shown);
+        let rest = found.and_then(|f| f.rest.as_ref());
+        rest.is_some_and(|(_, expression)| expression.is_match(text))
     }
 }
 

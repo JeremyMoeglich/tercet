@@ -18,7 +18,7 @@ use std::{collections::HashSet, sync::Arc};
 pub struct Filter<'a> {
     fill: Statement<'a>,
     query: Statement<'a>,
-    columns: Vec<(u16, Reading)>,
+    columns: Vec<(u32, Reading)>,
     row: Vec<Sql>,
 }
 
@@ -26,13 +26,12 @@ impl<'a> Filter<'a> {
     /// The connection gets a table with a single row, which each one takes in
     /// turn.
     fn new(conn: &'a Connection, s: &Sheet, condition: &str) -> Result<Self> {
-        let rows = s.sample()?;
         let mentioned = condition.to_lowercase();
         let (mut columns, mut fields, mut cells) = (vec![], vec![], vec![]);
         for (c, name) in s.columns.iter().zip(s.names(1)) {
             // Reading the other columns would only take time.
             if name.contains('"') || mentioned.contains(&name.to_lowercase()) {
-                let (name, reading) = (quote(&name), s.reading(&rows, c.index));
+                let (name, reading) = (quote(&name), s.reading(c.index));
                 fields.push(format!("{name} {}", reading.affinity()));
                 cells.push(format!("{name} = ?"));
                 columns.push((c.index, reading));
@@ -68,9 +67,9 @@ impl<'a> Filter<'a> {
     }
 
     /// Fill in a cell of the next row.
-    pub fn set(&mut self, col: u16, text: &str) {
+    pub fn set(&mut self, col: u32, text: &[u8]) {
         if let Ok(i) = self.columns.binary_search_by_key(&col, |(index, _)| *index) {
-            self.row[i] = self.columns[i].1.value(text);
+            self.row[i] = self.columns[i].1.value(&String::from_utf8_lossy(text));
         }
     }
 
@@ -101,17 +100,13 @@ impl Sheet {
         names.collect()
     }
 
-    /// The first rows, or all if they are in memory anyway.
-    fn sample(&self) -> Result<Vec<Arc<Row>>> {
-        let rows = match &self.rows {
-            Rows::Records(records) => records.sample()?,
-            rows => rows.loaded().to_vec(),
-        };
-        Ok(rows.into_iter().skip(self.pinned.end).collect())
-    }
-
-    fn reading(&self, rows: &[Arc<Row>], col: u16) -> Reading {
-        let cells = rows.iter().filter_map(|r| Some(r.cell(col)?.display()));
+    /// How the cells of a column read, as far as they are known.
+    fn reading(&self, col: u32) -> Reading {
+        if let Rows::Records(records) = &self.rows {
+            return records.survey().reading(col);
+        }
+        let rows = self.rows.loaded().iter().skip(self.pinned.end);
+        let cells = rows.filter_map(|r| Some(r.cell(col)?.display()));
         Reading::of(&cells.collect::<Vec<_>>())
     }
 
@@ -124,11 +119,21 @@ impl Sheet {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<Self>> {
         let top = self.pinned.end;
+        let mut whole = self.clone();
+        if let Rows::Records(records) = &self.rows {
+            // A condition can be about a column that only comes late, and any
+            // value can be the one that isn't a number.
+            records.surveyed(cancel, |_| false)?;
+            whole = Arc::new(self.surveyed());
+        }
         let conn = Connection::open_in_memory()?;
-        let filter = condition.map(|c| Filter::new(&conn, self, c));
+        let filter = condition.map(|c| Filter::new(&conn, &whole, c));
         let mut filter = filter.transpose()?;
         let rows = match &self.rows {
-            Rows::Records(records) => Rows::Records(records.arrange(filter, order, top, cancel)?),
+            Rows::Records(records) => {
+                let order = order.map(|order| (order, whole.reading(order.col)));
+                Rows::Records(records.arrange(filter, order, top, cancel)?.into())
+            }
             rows => {
                 let (heading, rows) = rows.loaded().split_at(top);
                 let mut shown = Vec::with_capacity(rows.len());
@@ -137,7 +142,7 @@ impl Sheet {
                     if let Some(filter) = &mut filter {
                         row.cells
                             .iter()
-                            .for_each(|c| filter.set(c.col, c.display()));
+                            .for_each(|c| filter.set(c.col, c.display().as_bytes()));
                         if !filter.passes()? {
                             continue;
                         }
@@ -152,12 +157,12 @@ impl Sheet {
                 Rows::Loaded(heading.iter().cloned().chain(shown).collect())
             }
         };
-        Ok(self.view(rows, condition, order))
+        Ok(whole.view(rows, condition, order))
     }
 }
 
 /// A worksheet knows which of its cells are numbers.
-fn key(row: &Row, col: u16) -> Key {
+fn key(row: &Row, col: u32) -> Key {
     match row.cell(col).map(|c| (&c.value, c.display())) {
         None | Some((_, "")) => Key::Empty,
         Some((value, text)) if value.kind == Kind::Number => {
@@ -181,8 +186,7 @@ impl Table {
         // There is none if only the start of the value is known.
         let mut value = cell.map_or(Some(Sql::Null), |c| database::sql(&c.value))?;
         if s.rows.pager().is_none() {
-            let reading = s.reading(&s.all().sample().ok()?, col);
-            value = reading.value(cell.map_or("", Cell::display));
+            value = s.all().reading(col).value(cell.map_or("", Cell::display));
         }
         database::condition(&s.names(1)[self.selection.col], &value)
     }

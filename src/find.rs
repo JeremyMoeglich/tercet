@@ -386,7 +386,8 @@ impl Input {
         &self,
         ui: &mut Ui,
         position: Option<(usize, usize)>,
-        more: bool,
+        rest: Option<usize>,
+        partly: Option<&str>,
         error: Option<&str>,
     ) {
         if self.counter.width() == 0. {
@@ -395,15 +396,28 @@ impl Input {
         let status = match position {
             _ if error.is_some() => "Search failed".into(),
             None => "Searching…".into(),
+            Some((_, 0)) if partly.is_some() => "Partly searched".into(),
             Some((_, 0)) => "No results".into(),
-            Some((i, count)) => format!("{} of {count}{}", i + 1, if more { "+" } else { "" }),
+            Some((i, count)) => {
+                let more = if partly.is_some() { "+" } else { "" };
+                format!("{} of {}{more}", i + 1, count + rest.unwrap_or_default())
+            }
         };
         let info = ui.place(
             self.counter,
             Label::new(label(status, if error.is_some() { MINUS } else { DIM })).truncate(),
         );
-        if let Some(error) = error {
-            info.on_hover_text(error);
+        let limit = rest.and_then(|rest| {
+            let (_, count) = position?;
+            Some(format!(
+                "Steps through the first {count} matches. {rest} more are marked but not listed. A longer query finds fewer."
+            ))
+        });
+        let more: Vec<_> = (error.or(partly).into_iter())
+            .chain(limit.as_deref())
+            .collect();
+        if !more.is_empty() {
+            info.on_hover_text(more.join("\n"));
         }
     }
 }

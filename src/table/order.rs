@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Order {
-    pub col: u16,
+    pub col: u32,
     pub descending: bool,
 }
 
@@ -61,6 +61,23 @@ impl Key {
         }
     }
 
+    /// The same order between the bytes of two keys. See `compare_bytes`.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.rank());
+        match self {
+            Self::Number(n, whole) => {
+                let bits = n.to_bits() as i64;
+                // The smaller of two negative numbers has the larger bits.
+                let bits = bits ^ ((bits >> 63) as u64 >> 1) as i64;
+                for part in [bits, *whole] {
+                    out.extend((part ^ i64::MIN).to_be_bytes());
+                }
+            }
+            Self::Text(data) | Self::Blob(data) => out.extend(data),
+            Self::Empty => (),
+        }
+    }
+
     fn compare(&self, other: &Self, descending: bool) -> Ordering {
         let order = match (self, other) {
             (Self::Number(a, i), Self::Number(b, j)) => a.total_cmp(b).then(i.cmp(j)),
@@ -69,6 +86,12 @@ impl Key {
         };
         if descending { order.reverse() } else { order }
     }
+}
+
+pub fn compare_bytes(a: &[u8], b: &[u8], descending: bool) -> Ordering {
+    let order = a[1..].cmp(&b[1..]);
+    let order = if descending { order.reverse() } else { order };
+    a[0].cmp(&b[0]).then(order)
 }
 
 /// Which value comes where. Equal ones stay as they were.
@@ -89,40 +112,99 @@ pub struct Reading {
     decimal: char,
 }
 
+/// What the cells of a column look like, counted one after the other.
+#[derive(Clone, Default)]
+pub struct Tally {
+    all: u64,
+    numbers: u64,
+    addresses: u64,
+    /// Some are codes or versions.
+    names: bool,
+    /// Some addresses read as nothing else.
+    letters: bool,
+    /// These are more than a number.
+    words: u64,
+    unit: Option<Box<str>>,
+    decimal: Option<char>,
+}
+
+impl Tally {
+    pub fn add(&mut self, cell: &str) {
+        let text = cell.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.all += 1;
+        let (number, unit) = amount(text);
+        let mut numeric = self::numeric(number);
+        let word = match unit {
+            "" => !numeric,
+            // Nothing else can follow a number that is still one, and only a
+            // word such as `inf` is one without digits.
+            "%" | "." => !self::numeric(text),
+            _ => !number.is_empty() || !self::numeric(text),
+        };
+        self.words += u64::from(word);
+        if numeric {
+            let common = self.unit.get_or_insert_with(|| unit.into());
+            numeric = scale(unit).is_some() || unit == &**common;
+        }
+        if numeric {
+            self.numbers += 1;
+            self.decimal = self.decimal.or_else(|| decimal(number));
+        }
+        let address = address(text).is_some();
+        self.addresses += u64::from(address);
+        // A code such as 007 isn't the number 7, but sorts like it.
+        let code = text.len() > 1 && text.starts_with('0');
+        self.names |= code && text.bytes().all(|b| b.is_ascii_digit());
+        self.names |= !numeric && version(text);
+        // A word such as "bad" is no address.
+        self.letters |= !numeric && address && text.starts_with(|c: char| c.is_ascii_digit());
+    }
+
+    /// For cells further down. What the first number counts decides for all.
+    pub fn after(&self) -> Self {
+        Self {
+            unit: self.unit.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.all += other.all;
+        self.numbers += other.numbers;
+        self.addresses += other.addresses;
+        self.names |= other.names;
+        self.letters |= other.letters;
+        self.words += other.words;
+        self.unit = self.unit.take().or_else(|| other.unit.clone());
+        self.decimal = self.decimal.or(other.decimal);
+    }
+
+    /// Whether most of them are numbers. One `n/a` in a large file doesn't
+    /// move all others.
+    pub fn numeric(&self) -> Option<bool> {
+        (self.all > 0).then_some(self.words * 2 < self.all)
+    }
+
+    pub fn reading(&self) -> Reading {
+        let addresses =
+            self.letters && self.addresses > self.numbers && self.addresses * 2 >= self.all;
+        Reading {
+            numbers: !addresses && !self.names && self.numbers * 2 >= self.all,
+            addresses,
+            unit: self.unit.clone().unwrap_or_default(),
+            decimal: self.decimal.unwrap_or('.'),
+        }
+    }
+}
+
 impl Reading {
     pub fn of(cells: &[impl AsRef<str>]) -> Self {
-        let filled = || {
-            let cells = cells.iter().map(|c| c.as_ref().trim());
-            cells.filter(|c| !c.is_empty())
-        };
-        let common = filled().map(amount).find(|(number, _)| numeric(number));
-        let mut reading = Self {
-            numbers: true,
-            addresses: false,
-            unit: common.map_or("", |(_, unit)| unit).into(),
-            decimal: '.',
-        };
-        let (mut all, mut numbers, mut addresses) = (0, 0, 0);
-        let (mut names, mut letters) = (false, false);
-        for text in filled() {
-            let numeric = reading.number(text);
-            let address = address(text);
-            all += 1;
-            numbers += usize::from(numeric);
-            addresses += usize::from(address.is_some());
-            // A code such as 007 isn't the number 7, but sorts like it.
-            let code = text.len() > 1 && text.starts_with('0');
-            names |= code && text.bytes().all(|b| b.is_ascii_digit());
-            names |= !numeric && version(text);
-            // A word such as "bad" is no address.
-            letters |=
-                !numeric && address.is_some() && text.starts_with(|c: char| c.is_ascii_digit());
-        }
-        reading.addresses = letters && addresses > numbers && addresses * 2 >= all;
-        let amounts = filled().filter(|c| reading.number(c));
-        reading.decimal = decimal(amounts.map(|c| amount(c).0));
-        reading.numbers = !reading.addresses && !names && numbers * 2 >= all;
-        reading
+        let mut tally = Tally::default();
+        cells.iter().for_each(|cell| tally.add(cell.as_ref()));
+        tally.reading()
     }
 
     fn number(&self, text: &str) -> bool {
@@ -237,6 +319,9 @@ pub fn numeric(text: &str) -> bool {
         return true;
     }
     let digits = text.strip_prefix(['+', '-', '−']).unwrap_or(text);
+    if !(digits.bytes()).all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',')) {
+        return false;
+    }
     let groups: Vec<_> = digits.split(['.', ',']).collect();
     let plain = |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let [_, thousands @ .., _] = &groups[..] else {
@@ -245,20 +330,17 @@ pub fn numeric(text: &str) -> bool {
     groups.iter().all(plain) && thousands.iter().all(|s| s.len() == 3)
 }
 
-/// The decimal separator of a column. A group of three digits alone could
-/// follow either.
-fn decimal<'a>(numbers: impl Iterator<Item = &'a str>) -> char {
-    let mut signs = numbers.filter_map(|text| {
-        let (whole, rest) = text.rsplit_once(['.', ','])?;
-        let last = char::from(text.as_bytes()[whole.len()]);
-        let other = if last == '.' { ',' } else { '.' };
-        if whole.contains(last) {
-            Some(other)
-        } else {
-            (whole.contains(other) || rest.len() != 3).then_some(last)
-        }
-    });
-    signs.next().unwrap_or('.')
+/// The decimal separator, if this number tells. A group of three digits alone
+/// could follow either.
+fn decimal(number: &str) -> Option<char> {
+    let (whole, rest) = number.rsplit_once(['.', ','])?;
+    let last = char::from(number.as_bytes()[whole.len()]);
+    let other = if last == '.' { ',' } else { '.' };
+    if whole.contains(last) {
+        Some(other)
+    } else {
+        (whole.contains(other) || rest.len() != 3).then_some(last)
+    }
 }
 
 fn parse(text: &str, decimal: char) -> f64 {

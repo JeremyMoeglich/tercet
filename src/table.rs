@@ -1,5 +1,6 @@
 //! A read-only view over records. Keep original row and column coordinates,
 //! even across embedded newlines or large gaps in a sparse worksheet.
+mod chosen;
 mod compare;
 mod database;
 mod delimited;
@@ -9,13 +10,15 @@ mod links;
 mod next;
 mod order;
 mod pager;
+mod pairs;
 mod read;
+mod survey;
 mod view;
 
 use crate::work::Work;
 use crate::{
     document::{Jump, Side},
-    find::{self, Finder, Found, Pattern},
+    find::{Finder, Found, Pattern},
     format::{FileInfo, Format},
     pages::Source,
 };
@@ -29,8 +32,10 @@ use links::{Link, Uses};
 use next::Next;
 use order::Order;
 use pager::{Pager, Reader, Rows};
+use pairs::Pairs;
 use rusqlite::types::Value as Sql;
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
+use survey::{Extents, Survey};
 use unicode_width::UnicodeWidthStr;
 
 pub use database::{MAGIC, Stop};
@@ -99,9 +104,9 @@ impl Value {
         }
     }
 }
-#[derive(Hash, Eq, PartialEq)]
+#[derive(Clone, Hash, Eq, PartialEq)]
 struct Cell {
-    col: u16,
+    col: u32,
     value: Value,
     change: Option<Change>,
 }
@@ -118,9 +123,11 @@ impl Cell {
     }
 }
 
+#[derive(Clone)]
 struct Row {
     number: u32,
-    source: [Box<[(u32, u32)]>; 2],
+    /// Where the fields of delimited text start.
+    source: Box<[(u32, u32)]>,
     cells: Vec<Cell>,
     side: usize,
     changed: bool,
@@ -142,14 +149,14 @@ impl Row {
     }
     fn push(&mut self, col: usize, value: Value) {
         self.cells.push(Cell {
-            col: col as u16,
+            col: col as u32,
             value,
             change: None,
         });
     }
     /// The line in a text file, or else the number of the row.
     fn line(&self) -> u32 {
-        let start = self.source[self.side].first();
+        let start = self.source.first();
         start.map_or(self.number, |(line, _)| line + 1)
     }
     fn hashed(&self) -> bool {
@@ -164,12 +171,12 @@ impl Row {
 
     // Short, literal identifiers only. Long cell contents and formulas
     // never need to be retained in navigation history.
-    fn label(&self, col: u16) -> Option<&str> {
+    fn label(&self, col: u32) -> Option<&str> {
         let v = &self.cell(col)?.value;
         (v.formula.is_none() && !v.text.is_empty() && v.text.len() <= 128).then_some(&v.text)
     }
 
-    fn cell(&self, col: u16) -> Option<&Cell> {
+    fn cell(&self, col: u32) -> Option<&Cell> {
         self.cells
             .binary_search_by_key(&col, |c| c.col)
             .ok()
@@ -189,7 +196,7 @@ pub struct Point {
 /// A column, by its heading if others come or go before it.
 #[derive(PartialEq)]
 struct Spot {
-    col: u16,
+    col: u32,
     field: Option<Box<str>>,
 }
 
@@ -269,13 +276,15 @@ fn pixels(chars: usize) -> f32 {
 
 #[derive(Clone)]
 struct Column {
-    index: u16,
+    index: u32,
     /// Space for the columns left out before this one.
     gap: f32,
     width: f32,
     /// Enough to read every value and all of the heading.
     wanted: f32,
     numeric: bool,
+    /// Came after the others were on screen, which don't make room for it.
+    late: bool,
 }
 
 struct Sheet {
@@ -306,7 +315,7 @@ impl Sheet {
     fn plain(name: String, rows: Rows, fields: Vec<Field>) -> Self {
         let first = rows.pager().map(|pager| pager.first());
         let shown = first.as_deref().unwrap_or(rows.loaded());
-        let mut columns = Self::layout(shown, &fields, 0..0, None, true);
+        let mut columns = Self::layout(shown, &fields, 0..0);
         // The values of a slow view are not known yet. They can use spare room.
         if shown.is_empty() && rows.pager().is_some_and(|pager| pager.total().is_none()) {
             for c in &mut columns {
@@ -332,16 +341,63 @@ impl Sheet {
     }
 
     /// A delimited file on its own.
-    fn delimited(records: Records) -> Result<Self> {
-        let sample = records.sample()?;
-        let (usual, pinned) = shape(&sample);
-        let columns = Self::layout(&sample, &[], pinned.clone(), usual, false);
-        Ok(Self {
+    fn delimited(records: Records) -> Self {
+        let sheet = Self {
+            pinned: records.heading(),
+            ..Self::plain(String::new(), Rows::Records(records.into()), vec![])
+        };
+        sheet.surveyed()
+    }
+
+    /// The same rows with what is known about the columns by now.
+    fn surveyed(&self) -> Self {
+        let Rows::Records(records) = &self.rows else {
+            unreachable!("only a file is surveyed while it is read");
+        };
+        let survey = records.survey();
+        self.with(survey.extents().layout(), survey.counts.usual())
+    }
+
+    /// The same rows in other columns.
+    fn with(&self, columns: Vec<Column>, usual: Option<usize>) -> Self {
+        let Rows::Records(records) = &self.rows else {
+            unreachable!("only a file is surveyed while it is read");
+        };
+        Self {
+            columns,
+            usual,
+            pinned: self.pinned.clone(),
+            filter: self.filter.clone(),
+            order: self.order,
+            whole: self.whole.clone(),
+            ..Self::plain(String::new(), Rows::Records(records.clone()), vec![])
+        }
+    }
+
+    /// Two versions of a delimited file, and the changed cells.
+    fn pairs(
+        sides: [Records; 2],
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Self, Vec<Point>)> {
+        let (pairs, edits) = Pairs::new(sides, cancel)?;
+        let (usual, pinned, extents) = pairs.survey();
+        let mut columns = extents.layout();
+        let headers = pairs.headers.clone();
+        // The name of an added or removed column has a sign.
+        if let Some(h) = &headers {
+            for c in columns.iter_mut().filter(|c| h.extra(c.index)) {
+                c.width += 2. * CHAR;
+                c.wanted += 2. * CHAR;
+            }
+        }
+        let sheet = Self {
             columns,
             pinned,
-            usual,
-            ..Self::plain(String::new(), Rows::Records(records), vec![])
-        })
+            usual: usual.filter(|_| headers.is_none()),
+            headers,
+            ..Self::plain(String::new(), Rows::Pairs(pairs.into()), vec![])
+        };
+        Ok((sheet, edits))
     }
 
     /// The same table with all rows in their own order.
@@ -369,13 +425,13 @@ impl Sheet {
         })
     }
 
-    fn key(&self) -> u16 {
+    fn key(&self) -> u32 {
         let key = self.fields.iter().position(|f| f.key == 1);
-        key.map_or(0, |i| i as u16)
+        key.map_or(0, |i| i as u32)
             .max(self.headers.as_ref().map_or(0, |h| h.slots[0]))
     }
 
-    fn spot(&self, side: usize, col: u16) -> Spot {
+    fn spot(&self, side: usize, col: u32) -> Spot {
         let field = self.heading(side, col);
         Spot { col, field }
     }
@@ -384,8 +440,8 @@ impl Sheet {
         order.map(|order| (self.spot(1, order.col), order.descending))
     }
 
-    fn heading(&self, side: usize, col: u16) -> Option<Box<str>> {
-        if let Some(field) = self.fields.get(usize::from(col)) {
+    fn heading(&self, side: usize, col: u32) -> Option<Box<str>> {
+        if let Some(field) = self.fields.get(col as usize) {
             return Some((&*field.name).into());
         }
         let mut rows = self.pinned.clone().filter_map(|i| self.rows.get(i));
@@ -395,8 +451,11 @@ impl Sheet {
 
     /// Where a row is that is known by its number.
     fn position(&self, number: u32) -> Option<usize> {
-        if let Rows::Records(records) = &self.rows {
-            return records.row_of((number as usize).saturating_sub(1));
+        let record = (number as usize).saturating_sub(1);
+        match &self.rows {
+            Rows::Records(records) => return records.row_of(record),
+            Rows::Pairs(pairs) => return pairs.position(1, record),
+            _ => (),
         }
         let mut rows = self.rows.loaded().iter();
         rows.position(|r| r.number == number)
@@ -405,23 +464,32 @@ impl Sheet {
     /// The row at the old address, unless its record has moved.
     fn locate(&self, location: &Location, stop: &dyn Fn() -> bool) -> usize {
         let near = location.place.min(self.rows.len().saturating_sub(1));
-        if let Rows::Records(records) = &self.rows {
-            let row = self.position(location.row).unwrap_or(near);
+        let record = (location.row as usize).saturating_sub(1);
+        let row = match &self.rows {
+            Rows::Records(records) => Some(records.row_of(record)),
+            Rows::Pairs(pairs) => Some(pairs.position(location.side, record)),
+            _ => None,
+        };
+        if let Some(row) = row {
+            let row = row.unwrap_or(near);
             let Some(name) = location.record.as_deref() else {
                 return row;
             };
             if self.rows.get(row).is_some_and(|r| self.holds(&r, location)) {
                 return row;
             }
-            let mut found = vec![];
-            let _ = records.cells(None, stop, &mut |field| {
-                if field.col == 0 && field.text == name.as_bytes() {
-                    found.push(field.place.record);
+            let found = match &self.rows {
+                Rows::Pairs(pairs) => {
+                    let found = unique(pairs.named(location.side, name, stop).into_iter());
+                    found.and_then(|record| pairs.position(location.side, record))
                 }
-                Ok(())
-            });
-            let record = unique(found.into_iter());
-            return record.and_then(|r| records.row_of(r)).unwrap_or(row);
+                Rows::Records(records) => {
+                    let found = unique(records.named(0, name, stop).into_iter());
+                    found.and_then(|record| records.row_of(record))
+                }
+                _ => None,
+            };
+            return found.unwrap_or(row);
         }
         let rows = self.rows.loaded();
         let row = rows
@@ -447,111 +515,45 @@ impl Sheet {
         unique(columns.filter_map(|(i, c)| same(c).then_some(i))).or(place)
     }
 
-    /// Text of a typed sheet is text even if it looks like a number.
-    fn layout(
-        rows: &[Arc<Row>],
-        fields: &[Field],
-        pinned: Range<usize>,
-        usual: Option<usize>,
-        typed: bool,
-    ) -> Vec<Column> {
-        #[derive(Default)]
-        struct Extent {
-            width: usize,
-            heading: usize,
-            numeric: Option<bool>,
-        }
-        let mut extents = BTreeMap::<u16, Extent>::new();
+    fn layout(rows: &[Arc<Row>], fields: &[Field], pinned: Range<usize>) -> Vec<Column> {
+        let mut extents = Extents::default();
         for (i, f) in fields.iter().enumerate() {
             let width = f.name.width() + if f.side.is_some() { 2 } else { 0 };
             let link = f.link.as_ref().map_or(0, |link| link.table.width() + 4);
-            let extent = Extent {
-                width,
-                heading: width + f.kind.width() + 2 + link,
-                numeric: None,
-            };
-            extents.insert(i as u16, extent);
+            let extent = extents.column(i as u32);
+            extent.width = width;
+            extent.heading = width + f.kind.width() + 2 + link;
         }
         for (i, row) in rows.iter().enumerate() {
             for c in &row.cells {
-                let text = c.display();
-                let mut width = text[..text.floor_char_boundary(text.len().min(160))].width();
-                if c.change.is_some_and(|change| change.kind) {
-                    width += 10;
-                }
-                let extent = extents.entry(c.col).or_default();
-                // A comment runs past its column anyway.
-                if i < pinned.start || row.comment(usual) {
-                    continue;
-                }
+                let changed = c.change.is_some_and(|change| change.kind);
+                let width = survey::width(c.display()) + if changed { 10 } else { 0 };
+                let extent = extents.column(c.col);
                 extent.width = extent.width.max(width);
-                if i >= pinned.end && extent.numeric != Some(false) && !c.value.text.is_empty() {
-                    let kind = c.value.kind;
-                    let text = || kind == Kind::Text && !typed && order::numeric(&c.value.text);
-                    extent.numeric = Some(kind == Kind::Number || text());
+                if i >= pinned.end && !c.value.text.is_empty() {
+                    let number = c.value.kind == Kind::Number;
+                    extent.numeric = Some(number && extent.numeric != Some(false));
                 }
             }
         }
-        let mut next = 0;
-        let columns = extents.into_iter().map(|(index, extent)| {
-            let gap = if index > next { 10. } else { 0. };
-            next = index + 1;
-            Column {
-                index,
-                gap,
-                width: pixels(extent.width.clamp(7, LONG)),
-                wanted: pixels(extent.width.max(extent.heading).max(7)),
-                numeric: extent.numeric == Some(true),
-            }
-        });
-        columns.collect()
+        extents.layout()
     }
 
     /// Where each column goes. Spare room is for those that are cut short.
     fn place(&self, room: f32) -> Vec<Rangef> {
-        let used: f32 = self.columns.iter().map(|c| c.gap + c.width).sum();
-        let lacking: f32 = self.columns.iter().map(|c| c.wanted - c.width).sum();
+        let settled = || self.columns.iter().filter(|c| !c.late);
+        let used: f32 = settled().map(|c| c.gap + c.width).sum();
+        let lacking: f32 = settled().map(|c| c.wanted - c.width).sum();
         let share = ((room - used) / lacking.max(1.)).clamp(0., 1.);
         let mut x = 0.;
         let places = self.columns.iter().map(|c| {
             let start = x + c.gap;
+            let share = if c.late { 0. } else { share };
             x = start + c.width + ((c.wanted - c.width) * share).floor();
             Rangef::new(start, x)
         });
         places.collect()
     }
-}
-
-/// How many fields most records have, and the rows that name them. A title and
-/// comments can come before those. Data on the first line is no heading.
-fn shape(rows: &[Arc<Row>]) -> (Option<usize>, Range<usize>) {
-    // Rows that can be comments only matter if there are no others.
-    let mut counts = BTreeMap::<usize, (usize, usize)>::new();
-    for row in rows {
-        let (sure, all) = counts.entry(row.cells.len()).or_default();
-        *sure += usize::from(!row.hashed());
-        *all += 1;
-    }
-    let usual = counts.iter().max_by_key(|(_, count)| **count);
-    let usual = usual.map(|(width, _)| *width);
-    let width = |r: &Arc<Row>| Some(r.cells.len());
-    let above = |r: &&Arc<Row>| width(r) != usual && (r.cells.len() == 1 || r.comment(usual));
-    let above = rows.iter().take_while(above).count();
-    let start = if rows.get(above).map(width) == Some(usual) {
-        above
-    } else {
-        0
-    };
-    let first = rows.get(start).map(|r| r.number);
-    let names = rows[start..].iter().take_while(|r| Some(r.number) == first);
-    // Years are numbers too, and name columns.
-    let data = |c: &Cell| {
-        let text = c.value.text.trim();
-        order::numeric(text) && !text.bytes().all(|b| b.is_ascii_digit())
-    };
-    let named = !names.clone().any(|r| r.cells.iter().any(data));
-    let end = start + if named { names.count() } else { 0 };
-    (usual, start..end)
 }
 
 fn unique(mut positions: impl Iterator<Item = usize>) -> Option<usize> {
@@ -572,6 +574,13 @@ struct Draft {
     error: Option<String>,
 }
 
+/// What the columns on screen were laid out for.
+struct Laid {
+    /// The rows that were in view.
+    rows: Range<usize>,
+    survey: Arc<Survey>,
+}
+
 pub struct Table {
     pub info: FileInfo,
     pub encoding: &'static str,
@@ -586,6 +595,9 @@ pub struct Table {
     reader: Option<Reader>,
     selection: Point,
     anchor: Point,
+    /// All cells are selected, also those that are still being read.
+    all: bool,
+    laid: Option<Laid>,
     reveal: bool,
     finder: Finder<Point>,
     draft: Draft,
@@ -596,6 +608,15 @@ pub struct Table {
     seen: bool,
     paging: crate::scroll::Paging,
     menu: Option<view::Target>,
+}
+
+/// The changes in all sheets, in order.
+fn changes(compare: bool, sheets: &[Sheet]) -> Vec<Point> {
+    let mut edits = vec![];
+    for (i, s) in sheets.iter().enumerate().filter(|_| compare) {
+        s.edits(i, &mut edits);
+    }
+    edits
 }
 
 impl crate::document::Navigation for Table {
@@ -629,61 +650,67 @@ impl Table {
         inputs: &mut [Option<Source>; 2],
         info: FileInfo,
         encoding: usize,
-        cancel: &dyn Fn() -> bool,
+        cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<Self> {
         let kind = Input::of(info);
-        let workbook = kind == Input::Workbook;
         let compare = inputs.iter().all(Option::is_some);
-        if kind.delimited() && !compare {
-            let side = usize::from(inputs[1].is_some());
-            let source = inputs[side].take().context("No versions to show")?;
-            let encoding = source.encoding(encoding);
-            let tab = kind == Input::Tsv;
-            let records = Records::open(source, encoding, tab, side, cancel)?;
+        if kind.delimited() {
+            let mut name = "";
+            let mut open = |side: usize| -> Result<Option<Records>> {
+                let Some(source) = inputs[side].take() else {
+                    return Ok(None);
+                };
+                let encoding = source.encoding(encoding);
+                name = encoding.name();
+                let tab = kind == Input::Tsv;
+                let records = Records::open(source, encoding, tab, side, cancel);
+                Ok(Some(records.context(Side(side))?))
+            };
+            let (sheet, edits) = match [open(0)?, open(1)?] {
+                [Some(old), Some(new)] => Sheet::pairs([old, new], cancel)?,
+                [old, new] => {
+                    let records = new.or(old).context("No versions to show")?;
+                    (Sheet::delimited(records), vec![])
+                }
+            };
             return Ok(Self {
-                encoding: encoding.name(),
-                ..Self::new(info, kind, compare, vec![Sheet::delimited(records)?])
+                encoding: name,
+                ..Self::new(info, kind, compare, vec![sheet], edits)
             });
         }
-        let mut encoding_name = "";
         let mut sheets = IndexMap::<String, [Option<Vec<Row>>; 2]>::new();
         let mut parts = read::Parts::default();
         if kind == Input::Database {
             let contents = database::load(inputs, cancel)?;
+            let edits = changes(compare, &contents.sheets);
             return Ok(Self {
                 hidden: contents.hidden,
                 reader: Some(Reader::new()),
-                ..Self::new(info, kind, compare, contents.sheets)
+                ..Self::new(info, kind, compare, contents.sheets, edits)
             });
         }
         for side in [1, 0] {
             let Some(s) = &mut inputs[side] else { continue };
             // Differences and formulas need everything.
             ensure!(s.size <= read::SIZE, "Input exceeds 32 MiB");
-            let enc = s.encoding(encoding);
             // A stream has no known end. Read one byte past the table
             // budget at most, leaving the rest available to the pager.
             s.buffer_up_to(read::SIZE).context(Side(side))?;
             let bytes = &s.prefix;
             ensure!(bytes.len() as u64 <= read::SIZE, "Input exceeds 32 MiB");
-            let data = if workbook {
-                if bytes.is_empty() && compare {
-                    continue;
-                }
-                read::workbook(bytes, cancel, &mut parts, side).context(Side(side))?
-            } else {
-                encoding_name = enc.name();
-                let rows = delimited::all(bytes, enc, kind == Input::Tsv, side, cancel);
-                IndexMap::from([(String::new(), rows.context(Side(side))?)])
-            };
+            if bytes.is_empty() && compare {
+                continue;
+            }
+            let data = read::workbook(bytes, cancel, &mut parts, side).context(Side(side))?;
             for (name, rows) in data {
                 sheets.entry(name).or_default()[side] = Some(rows);
             }
         }
         ensure!(!sheets.is_empty(), "No worksheets found");
         let sheets = sheets.into_iter();
-        let sheets = sheets.map(|(name, data)| Sheet::new(name, data, compare, workbook));
-        let sheets = sheets.collect();
+        let sheets = sheets.map(|(name, data)| Sheet::new(name, data, compare));
+        let sheets: Vec<_> = sheets.collect();
+        let edits = changes(compare, &sheets);
         parts.retain(|_, [a, b]| a != b);
         Ok(Self {
             macros: parts.keys().any(|name| {
@@ -692,19 +719,18 @@ impl Table {
                     .is_some_and(|s| s.eq_ignore_ascii_case("vbaProject.bin"))
             }),
             parts: parts.len(),
-            encoding: encoding_name,
-            ..Self::new(info, kind, compare, sheets)
+            ..Self::new(info, kind, compare, sheets, edits)
         })
     }
 
-    fn new(info: FileInfo, kind: Input, compare: bool, sheets: Vec<Sheet>) -> Self {
-        let mut edits = Vec::new();
-        if compare {
-            for (i, s) in sheets.iter().enumerate() {
-                s.edits(i, &mut edits);
-            }
-            edits.dedup();
-        }
+    fn new(
+        info: FileInfo,
+        kind: Input,
+        compare: bool,
+        sheets: Vec<Sheet>,
+        mut edits: Vec<Point>,
+    ) -> Self {
+        edits.dedup();
         let mut table = Self {
             macros: false,
             parts: 0,
@@ -718,6 +744,8 @@ impl Table {
             reader: None,
             selection: Point::default(),
             anchor: Point::default(),
+            all: false,
+            laid: None,
             reveal: true,
             finder: Finder::default(),
             draft: Draft::default(),
@@ -791,8 +819,21 @@ impl Table {
         }
     }
 
-    /// The table was read again while a condition is being typed.
-    pub fn keep_draft(&mut self, old: &mut Self) {
+    /// The table was read again. Columns stay as they are until more is known
+    /// about the new ones, and so does a condition that is being typed.
+    pub fn keep(&mut self, old: &mut Self) {
+        let (s, before) = (&self.sheets[0], &old.sheets[0]);
+        if let (Rows::Records(records), Some(laid)) = (&s.rows, old.laid.take())
+            && let survey = records.survey()
+            && !survey.complete
+            && s.columns.len() <= before.columns.len()
+            && s.spot(1, 0) == before.spot(1, 0)
+        {
+            let kept = s.with(before.columns.clone(), survey.counts.usual());
+            self.sheets = [Arc::new(kept)].into();
+            let rows = laid.rows;
+            self.laid = Some(Laid { rows, survey });
+        }
         let sheet = self.selection.sheet;
         let before = &old.sheets[old.selection.sheet];
         // The condition that the old one was still working on has been applied.
@@ -833,6 +874,7 @@ impl Table {
             self.offset = Default::default()
         }
         self.selection = p;
+        self.all = false;
         self.uses = None;
         if !extend || self.anchor.sheet != p.sheet {
             self.anchor = p;
@@ -893,10 +935,8 @@ impl Table {
         let row = self.sheets[0].rows.get(self.selection.row)?;
         let at = row
             .cells
-            .partition_point(|c| usize::from(c.col) < self.selection.col);
-        let &(line, col) = row.source[row.side]
-            .get(at)
-            .or_else(|| row.source[row.side].last())?;
+            .partition_point(|c| (c.col as usize) < self.selection.col);
+        let &(line, col) = row.source.get(at).or_else(|| row.source.last())?;
         Some((row.side, line as usize, col as usize))
     }
 
@@ -914,26 +954,13 @@ impl Table {
                 },
             ) if self.kind.delimited() => {
                 let at = (line as u32, column as u32);
-                if let Rows::Records(records) = &self.sheets[0].rows {
-                    let found = records.at(at, &|| stale.as_ref().is_none_or(|stale| stale()));
-                    if let Some((row, col)) = found {
-                        let col = col.min(self.sheets[0].columns.len() - 1);
-                        self.select(Point { sheet: 0, row, col }, false);
-                    }
-                } else if let Some((row, r)) = self.sheets[0]
-                    .rows
-                    .loaded()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.source[side].first().is_some_and(|start| *start <= at))
-                    .max_by_key(|(_, r)| r.source[side][0])
-                {
-                    let mut col = r.source[side].partition_point(|p| *p <= at) - 1;
-                    if let Some(h) = &self.sheets[0].headers
-                        && side == h.narrow
-                    {
-                        col = h.slots[col] as usize;
-                    }
+                let stop = || stale.as_ref().is_none_or(|stale| stale());
+                let found = match &self.sheets[0].rows {
+                    Rows::Records(records) => records.at(at, &stop),
+                    Rows::Pairs(pairs) => pairs.at(side, at, &stop),
+                    _ => None,
+                };
+                if let Some((row, col)) = found {
                     self.select(Point { sheet: 0, row, col }, false);
                 }
             }
@@ -954,33 +981,44 @@ pub struct Cells {
     sheets: Arc<[Arc<Sheet>]>,
     a: Point,
     b: Point,
+    /// Up to the last of them, also if it is still being read.
+    all: bool,
 }
 
 impl Cells {
     fn sheet(&self) -> &Sheet {
         &self.sheets[self.a.sheet]
     }
-    fn value<'a>(&self, row: &'a Row, col: usize) -> &'a str {
-        let col = self.sheet().columns[col].index;
-        row.cell(col).map_or("", Cell::display)
-    }
     /// One cell that is ready to copy. Database rows on screen are cut short.
     pub fn single(&self) -> Option<&str> {
         let row = self.sheet().rows.loaded().get(self.a.row)?;
-        (self.a == self.b).then(|| self.value(row, self.a.col))
+        let col = self.sheet().columns[self.a.col].index;
+        (self.a == self.b).then(|| row.cell(col).map_or("", Cell::display))
     }
     pub fn write(&self, out: &mut impl std::io::Write, cancel: impl Fn() -> bool) -> Result<()> {
-        let rows = between(self.a.row, self.b.row);
-        let cols = between(self.a.col, self.b.col);
-        ensure!(
-            rows.clone().count().saturating_mul(cols.clone().count()) <= 1_000_000,
-            "Select at most a million cells to copy"
-        );
-        let s = self.sheet();
-        let alone = self.a == self.b;
+        let mut rows = between(self.a.row, self.b.row);
+        let mut cols = between(self.a.col, self.b.col);
+        let mut s = self.sheet();
+        let mut whole = s.columns.len() > 1 && cols.clone().count() == s.columns.len();
+        let surveyed;
+        if self.all || whole {
+            if let Rows::Records(records) = &s.rows {
+                // These rows can have columns that nobody has seen yet.
+                let last = if self.all { usize::MAX } else { *rows.end() };
+                records.surveyed(&cancel, |survey| survey.records > last)?;
+                surveyed = s.surveyed();
+                s = &surveyed;
+                if self.all {
+                    rows = *rows.start()..=usize::MAX;
+                }
+            }
+            cols = 0..=s.columns.len() - 1;
+            whole = s.columns.len() > 1;
+        }
+        let alone = self.a == self.b && !self.all;
         // Whole rows say what is in them.
         let mut names = vec![];
-        if s.columns.len() > 1 && cols.clone().count() == s.columns.len() {
+        if whole {
             let below = (s.columns.iter()).filter(|_| *rows.start() >= s.pinned.end);
             names.extend(below.map(|c| s.heading(1, c.index).unwrap_or_default()));
         }
@@ -992,7 +1030,8 @@ impl Cells {
             if !std::mem::take(&mut first) {
                 out.write_all(b"\n")?;
             }
-            write_line(out, cols.clone().map(|c| self.value(row, c)), alone)
+            let cells = s.columns[cols.clone()].iter().map(|c| row.cell(c.index));
+            write_line(out, cells.map(|c| c.map_or("", Cell::display)), alone)
         })
     }
 }
@@ -1019,46 +1058,12 @@ fn between(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
     a.min(b)..=a.max(b)
 }
 
-// Any more are not worth stepping through.
+/// The matches to step through and mark. Others are only counted.
 const HITS: usize = 1_000_000;
 
+/// Look through the cells that aren't in memory, and those of a comparison
+/// like them.
 fn search(
-    ctx: &eframe::egui::Context,
-    sheets: Arc<[Arc<Sheet>]>,
-    pattern: &Pattern,
-    from: Point,
-) -> Work<Found<Vec<Point>>> {
-    let (mut sheet, mut row, mut index) = (0, 0, 0);
-    find::scan::<Vec<_>>(ctx, pattern, move |found, re, slice| {
-        while let Some(s) = sheets.get(sheet) {
-            while let Some(r) = s.rows.loaded().get(row) {
-                while let Some(cell) = r.cells.get(index) {
-                    let v = &cell.value;
-                    if slice.checkpoint(index, || {
-                        v.text.len() > 4096 || v.formula.as_ref().is_some_and(|f| f.len() > 4096)
-                    }) {
-                        return false;
-                    }
-                    if re.is_match(&v.text) || v.formula.as_ref().is_some_and(|v| re.is_match(v)) {
-                        let col = s.columns.partition_point(|c| c.index < cell.col);
-                        found.hits.push(Point { sheet, row, col });
-                    }
-                    index += 1;
-                }
-                index = 0;
-                row += 1;
-            }
-            row = 0;
-            sheet += 1;
-        }
-        found.first = found.hits.partition_point(|hit| *hit < from);
-        found.ahead = found.hits.get(found.first) != Some(&from);
-        true
-    })
-}
-
-// Rows that aren't in memory are read as they are searched.
-fn search_stored(
     ctx: &eframe::egui::Context,
     sheets: Arc<[Arc<Sheet>]>,
     pattern: &Pattern,
@@ -1074,58 +1079,71 @@ fn search_stored(
                 return found;
             }
         };
-        let hits = &mut found.hits;
+        // Only quotes read differently in a file.
+        let near = !pattern.regex && !pattern.query.contains('"');
+        let near = near.then_some(&re);
         for (sheet, s) in sheets.iter().enumerate() {
-            let mut look = |row: usize, col: usize, text: &str| {
-                if re.is_match(text) {
-                    ensure!(hits.len() < HITS, "Too many matches");
-                    let col = s.columns.partition_point(|c| usize::from(c.index) < col);
-                    // Later rows can have more fields than there are columns.
-                    let col = col.min(s.columns.len() - 1);
-                    hits.push(Point { sheet, row, col });
-                }
-                Ok(())
-            };
-            let mut visit = |row: usize, r: &Row| {
-                let mut cells = r.cells.iter();
-                cells.try_for_each(|c| look(row, c.col.into(), &c.value.text))
-            };
-            let result = match &s.rows {
-                Rows::Paged(pager) => pager.all(Cut::Text, cancel, &mut visit),
-                Rows::Loaded(_) => (s.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut visit),
-                Rows::Records(records) => {
-                    let places = records.places();
-                    // Only quotes read differently in the file.
-                    let near = !pattern.regex && !pattern.query.contains('"');
-                    let near = near.then_some(&re);
-                    records.cells(near, cancel, &mut |field| {
-                        let record = field.place.record;
-                        let row = match places.as_ref().map(|places| places[record]) {
-                            None => record,
-                            Some(Some(row)) => row.get() as usize - 1,
-                            // This one isn't shown.
-                            Some(None) => return Ok(()),
-                        };
-                        look(row, field.col, &String::from_utf8_lossy(field.text))
-                    })
-                }
-            };
-            hits.sort_unstable();
-            hits.dedup();
-            found.more = hits.len() == HITS;
-            if found.more || cancel() {
-                break;
+            let result = s.search(sheet, &re, near, cancel, &mut found);
+            if cancel() {
+                return found;
             }
-            // A table that can't be read says so in place.
-            if let (Rows::Records(_), Err(error)) = (&s.rows, result) {
-                found.more = !hits.is_empty();
-                found.error = hits.is_empty().then(|| format!("{error:#}"));
+            if let (None, Err(error)) = (s.rows.pager(), result) {
+                found.partly = Some(format!("{error:#}"));
             }
         }
-        found.first = hits.partition_point(|hit| *hit < from);
-        found.ahead = hits.get(found.first) != Some(&from);
+        found.hits.sort_unstable();
+        found.hits.dedup();
+        found.first = found.hits.partition_point(|hit| *hit < from);
+        found.ahead = found.hits.get(found.first) != Some(&from);
         found
     })
+}
+
+impl Found<Vec<Point>> {
+    fn add(&mut self, hit: Point, re: &regex::Regex) {
+        if self.hits.len() < HITS {
+            self.hits.push(hit);
+        } else {
+            self.rest.get_or_insert_with(|| (0, re.clone())).0 += 1;
+        }
+    }
+}
+
+impl Sheet {
+    fn search(
+        &self,
+        sheet: usize,
+        re: &regex::Regex,
+        near: Option<&regex::Regex>,
+        cancel: &dyn Fn() -> bool,
+        found: &mut Found<Vec<Point>>,
+    ) -> Result<()> {
+        // In a file, the place of a column is its index.
+        let place = |col: u32| match &self.rows {
+            Rows::Records(_) | Rows::Pairs(_) => col as usize,
+            _ => self.columns.partition_point(|c| c.index < col),
+        };
+        let mut look = |row: usize, r: &Row| {
+            for cell in &r.cells {
+                let formula = cell.value.formula.as_ref();
+                if re.is_match(&cell.value.text) || formula.is_some_and(|f| re.is_match(f)) {
+                    let col = place(cell.col);
+                    found.add(Point { sheet, row, col }, re);
+                }
+            }
+            Ok(())
+        };
+        match &self.rows {
+            Rows::Paged(pager) => pager.all(Cut::Text, cancel, &mut look),
+            Rows::Loaded(_) => (self.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut look),
+            Rows::Pairs(pairs) => pairs.find(re, near, cancel, &mut |row, col| {
+                found.add(Point { sheet, row, col }, re);
+            }),
+            Rows::Records(records) => records.find(re, near, cancel, &mut |row, col| {
+                found.add(Point { sheet, row, col }, re);
+            }),
+        }
+    }
 }
 
 #[test]
