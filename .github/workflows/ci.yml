@@ -19,6 +19,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A dependency has paths that are longer than Windows allows by default.
+      - if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - run: cargo test --workspace --locked --no-fail-fast

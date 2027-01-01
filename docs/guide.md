@@ -423,7 +423,7 @@ Without a file dialog, or over SSH, **File…** and **Folder…** list the curre
 
 ## Build from source
 
-Install rustup and your platform's build tools. The repository pins Rust. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev`.
+Install rustup and your platform's build tools. The repository pins Rust. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev`. On Windows, run `git config --global core.longpaths true` first, as a dependency has long paths.
 
 ```sh
 cargo run --locked --release -- /path/to/project

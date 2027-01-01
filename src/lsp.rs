@@ -538,12 +538,14 @@ impl Server {
             sandbox: kept,
         };
         let uri = Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("Invalid root"))?;
+        // Windows keeps a program in a sandbox from watching files itself.
+        let watched = name == TS || s.sandbox.is_some();
         s.request("initialize", &json!({
             "processId":std::process::id(), "rootUri":uri.as_str(),
             "capabilities":{
                 "window":{"workDoneProgress":true},
                 "workspace":{
-                    "didChangeWatchedFiles":{"dynamicRegistration":name==TS},
+                    "didChangeWatchedFiles":{"dynamicRegistration":watched},
                     "configuration":name==PYTHON
                 },
                 "experimental":{"serverStatusNotification":true},
@@ -958,8 +960,8 @@ impl Session {
 
     pub fn changed(&mut self, root: &Path, changes: Changes) -> Result<()> {
         // tsrs relies on the client for file events on some platforms, and a
-        // sandbox on Windows holds them back for half a minute. Reuse the
-        // worktree watcher so imported types stay live too.
+        // server in a sandbox always does. Reuse the worktree watcher so
+        // imported types stay live too.
         if self.root != root {
             return Ok(());
         }
@@ -973,7 +975,8 @@ impl Session {
             // watches its own workspace. clangd can reparse on demand.
             // One that is still starting hasn't read anything yet.
             self.servers.retain_mut(|s| {
-                s.name == RA || s.starting.is_some() || s.name == "clangd" && s.close_file().is_ok()
+                let own = s.name == RA && s.sandbox.is_none();
+                own || s.starting.is_some() || s.name == "clangd" && s.close_file().is_ok()
             });
             return Ok(());
         };
