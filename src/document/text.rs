@@ -61,6 +61,8 @@ pub struct Text {
     pub page: usize,
     pub book: Option<Arc<Book>>,
     pub positions: [Vec<(usize, usize)>; 2],
+    /// What the rows of a hex view show.
+    pub bytes: [Vec<u8>; 2],
     pub endings: [&'static str; 2],
     pub encoding: &'static str,
     pub file_info: FileInfo,

@@ -90,15 +90,7 @@ impl View {
         implicit: bool,
     ) -> Option<(&'a Text, usize, Option<usize>, usize)> {
         if let Some(sel) = self.selection {
-            let text = if sel.head_page == t.page {
-                t
-            } else {
-                self.paging
-                    .neighbors
-                    .iter()
-                    .flatten()
-                    .find(|other| other.page == sel.head_page)?
-            };
+            let text = self.page(t, sel.head_page)?;
             Some((text, sel.head.0, sel.pane, sel.head.1))
         } else if self.find.open
             && let Some((row, side, col)) = self.find.active(t, self.rows(t))
@@ -256,7 +248,11 @@ impl View {
         let side = usize::from(self.mode != Mode::Previous && !base);
         let target = self.point(t, side, line, column);
         self.focus = target.map(|(i, _)| i);
-        self.selection = target.map(|point| {
+        self.selection = target.map(|mut point| {
+            if t.is_hex() && point.1 == 0 {
+                let row = (t.page * crate::pages::HEX_BYTES) as u64;
+                [point.1, _] = crate::pages::hex_columns(row);
+            }
             Selection::caret(
                 t.page,
                 (self.split && self.mode == Mode::Compare).then_some(side),
@@ -349,6 +345,7 @@ impl View {
         if let Some(line) = line {
             self.place(t, line, base, column);
             if column == 0
+                && !t.is_hex()
                 && let Some((text, side, n, _)) = self.source_cell(t, false)
             {
                 let start = indentation(&text.lines[side][n].raw);

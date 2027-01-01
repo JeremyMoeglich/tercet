@@ -35,7 +35,7 @@ fn dump_row(text: &mut String, row: &[u8], offset: u64) {
     );
 }
 
-fn printable(byte: u8) -> bool {
+pub fn printable(byte: u8) -> bool {
     byte.is_ascii_graphic() || byte == b' '
 }
 
@@ -46,14 +46,26 @@ pub fn hex_columns(offset: u64) -> [usize; 2] {
     [start + byte * 3 + usize::from(byte >= 8), start + 50 + byte]
 }
 
-/// A row shows its bytes twice.
-#[derive(Clone, Copy)]
-enum Cells {
+/// A row shows its bytes twice. What is selected in one of these leaves out the
+/// other and the offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cells {
     Digits,
     Characters,
 }
 
 impl Cells {
+    /// None at the very start and end, which stand for the row as a whole.
+    /// The row can be any on the same page.
+    pub fn of(row: u64, column: usize) -> Option<Self> {
+        let [_, characters] = hex_columns(row / 16 * 16);
+        match column {
+            0 | usize::MAX => None,
+            _ if column < characters => Some(Self::Digits),
+            _ => Some(Self::Characters),
+        }
+    }
+
     /// The columns of these bytes of a row, with the gaps between them.
     pub fn span(self, row: u64, bytes: &Range<usize>) -> Range<usize> {
         self.column(row, bytes.start)..self.column(row, bytes.end - 1) + self.width()
@@ -72,6 +84,31 @@ impl Cells {
             _ => at(15) + self.width(),
         }
     }
+
+    /// The byte at or after a column, up to 16 for the end of the row.
+    pub fn byte(self, row: u64, column: usize) -> usize {
+        (0..16)
+            .find(|&i| column < self.column(row, i) + self.width())
+            .unwrap_or(16)
+    }
+
+    /// The byte that is nearest to a place, in halves of a letter. Without
+    /// either of both, take the one that the place is in.
+    pub fn nearest(cells: Option<Self>, row: u64, half: usize) -> (Self, usize) {
+        let [_, characters] = hex_columns(row);
+        let cells = cells.unwrap_or(match half / 2 + 1 < characters {
+            true => Self::Digits,
+            false => Self::Characters,
+        });
+        let middle = |i| 4 * cells.column(row, i) + 2 * cells.width();
+        let byte = (0..16).min_by_key(|&i| middle(i).abs_diff(2 * half + 1));
+        (cells, byte.unwrap())
+    }
+}
+
+/// The byte at or after a column of the row that starts at this offset.
+pub fn byte_at(row: u64, column: usize) -> usize {
+    (Cells::of(row, column).unwrap_or(Cells::Digits)).byte(row, column)
 }
 
 /// Bytes at the same offset belong together, so nothing has to be aligned.
@@ -151,7 +188,7 @@ pub fn page(book: &Arc<Book>, page: usize) -> Result<Text> {
     text.encoding = book.encoding;
     text.book = Some(book.clone());
     text.page = page;
-    text.lines = lines;
+    (text.lines, text.bytes) = (lines, bytes);
     (text.unified, text.split) = (unified, split);
     text.ink(inks);
     Ok(text)
@@ -294,5 +331,23 @@ mod tests {
             assert_eq!(book.differs(rows, &|| false)?, expected);
         }
         Ok(())
+    }
+
+    #[test]
+    fn columns_lead_back_to_their_byte() {
+        for row in [0, 0x1230, 1 << 32] {
+            let mut raw = String::new();
+            dump_row(&mut raw, &[b'x'; 16], row);
+            for cells in [Cells::Digits, Cells::Characters] {
+                for byte in 0..=16 {
+                    let column = cells.column(row, byte);
+                    assert_eq!(cells.byte(row, column), byte);
+                    assert_eq!(Cells::of(row, column), Some(cells));
+                }
+                let all = cells.span(row, &(0..16));
+                assert_eq!(raw[all.clone()].trim(), &raw[all]);
+            }
+            assert_eq!(Cells::Characters.column(row, 16), raw.len());
+        }
     }
 }

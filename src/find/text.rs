@@ -4,7 +4,7 @@ use super::{Cursor, Find, Found, Pattern, hex, scan};
 use crate::{
     document::{Row, Text},
     icons::Icons,
-    pages::Book,
+    pages::{Book, HEX_BYTES},
     selection::{byte_at, columns},
     work::Work,
 };
@@ -366,7 +366,9 @@ impl Listed {
         let first = matches.first_from(t, rows, from);
         let place = matches.place(t, rows, first);
         // A byte is shown twice, as digits and as a character.
-        let same = |a, b| a == b || t.is_hex() && hex::byte_at(0, a) == hex::byte_at(0, b);
+        let row = (t.page * HEX_BYTES) as u64;
+        let byte = |column| crate::pages::byte_at(row, column);
+        let same = |a, b| a == b || t.is_hex() && byte(a) == byte(b);
         Self {
             first,
             ahead: !place

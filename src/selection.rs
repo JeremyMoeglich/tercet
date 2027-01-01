@@ -1,3 +1,4 @@
+mod bytes;
 use crate::{
     document::{Row, Text, size},
     language::Language,
@@ -93,14 +94,22 @@ impl Clicks {
     pub fn press(
         &mut self,
         hit: &Response,
+        t: &Text,
         position: Pos2,
         number: bool,
         previous: Option<Selection>,
         mut start: Selection,
     ) -> Selection {
         let now = hit.ctx.input(|s| s.time);
+        let cells = start.cells().filter(|_| t.is_hex() && !number);
+        if let Some(cells) = cells {
+            let byte = start.byte(t, start.head, cells, false).anchor;
+            (start.anchor, start.head) = (byte, byte);
+        }
         let shift = crate::keys::held(&hit.ctx).shift;
+        self.unit = None;
         if shift && let Some(sel) = previous.filter(|s| s.pane == start.pane) {
+            self.unit = cells.map(|_| sel.first_byte(t));
             start.anchor_page = sel.anchor_page;
             start.anchor = sel.anchor;
             if number {
@@ -125,8 +134,10 @@ impl Clicks {
         self.last = Some((hit.id, position, now, count));
         // A line-number click is a triple click. Shift extends from the
         // original row, including all of it even when dragging backwards.
-        self.unit = (number && shift)
-            .then(|| Selection::caret(start.anchor_page, start.pane, start.anchor).line());
+        if number && shift {
+            let row = Selection::caret(start.anchor_page, start.pane, start.anchor);
+            self.unit = Some(row.line());
+        }
         start
     }
 
@@ -138,11 +149,17 @@ impl Clicks {
         raw: &str,
         glyph: usize,
     ) {
-        let Some((_, _, _, count @ (2 | 3))) = self.last else {
+        let Some((_, _, _, count)) = self.last else {
             return;
         };
+        let cells = sel.cells().filter(|_| t.is_hex());
+        if count == 1 && cells.is_none() {
+            return;
+        }
         let mut unit = Selection::caret(sel.head_page, sel.pane, (sel.head.0, glyph));
-        if count == 2 {
+        if let Some(cells) = cells.filter(|_| count < 3) {
+            unit = unit.byte(t, unit.head, cells, count == 2);
+        } else if count == 2 {
             unit.word(language, raw);
         } else {
             unit = unit.line();
@@ -157,6 +174,9 @@ impl Clicks {
         }
         if count == 3 {
             sel.include_segments(t);
+        } else if count == 1 && unit == start {
+            // Only the caret is on a byte until the pointer leaves it.
+            sel.head = unit.anchor;
         }
     }
 }
@@ -269,6 +289,15 @@ impl Selection {
         }
         self.whole = None;
         self.fragments = [None; 2];
+        let vertical = matches!(
+            key,
+            Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown
+        );
+        if t.is_hex() && !vertical {
+            *preferred = None;
+            return self.move_byte(t, key, mods);
+        }
+        let cells = t.is_hex().then(|| self.enter_bytes());
         let side_at = |row: usize| self.pane.unwrap_or(rows[row].side());
         let line = |row: usize| {
             let r = rows.get(row)?;
@@ -282,10 +311,6 @@ impl Selection {
         let mut next = (row, col);
         let mut turn = false;
         let mut extra = 0;
-        let vertical = matches!(
-            key,
-            Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown
-        );
         if !vertical {
             *preferred = None;
         }
@@ -387,8 +412,11 @@ impl Selection {
             _ => {}
         }
         self.head = next;
+        if let Some(cells) = cells {
+            self.snap(t, cells, mods.shift);
+        }
         if !mods.shift {
-            self.anchor = next;
+            self.anchor = self.head;
             self.anchor_page = self.head_page;
         }
         turn.then(|| PageMove {
@@ -474,8 +502,12 @@ impl Selection {
         let part = if bottom { flow.pieces(i, side) - 1 } else { 0 };
         let piece = flow.piece(i, side, part, raw.len());
         let target = piece.target(column);
+        let cells = t.is_hex().then(|| self.enter_bytes());
         self.head_page = t.page;
         self.head = (i, columns(&raw[..byte_at(raw, target)]));
+        if let Some(cells) = cells {
+            self.snap(t, cells, extend);
+        }
         self.whole = None;
         self.fragments = [None; 2];
         if !extend {
@@ -715,6 +747,11 @@ impl Selection {
                 out.write_all(l.ending.as_bytes())?;
             }
             return Ok(());
+        }
+        if t.is_hex()
+            && let Some(cells) = self.cells()
+        {
+            return self.write_bytes(t, cells, out);
         }
         let a = (self.anchor_page, self.anchor.0);
         let b = (self.head_page, self.head.0);

@@ -5,6 +5,8 @@ use commands::Action;
 fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usize)> {
     let input = input.trim();
     if let Some(size) = bytes {
+        let (back, distance) = (input.strip_prefix('-'), input.strip_prefix('+'));
+        let input = back.or(distance).unwrap_or(input);
         let hex = input
             .strip_prefix("0x")
             .or_else(|| input.strip_prefix("0X"));
@@ -13,6 +15,11 @@ fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usi
         let offset = match hex.or(shown.then_some(input)) {
             Some(hex) => usize::from_str_radix(hex, 16).ok()?,
             None => input.parse().ok()?,
+        };
+        let offset = match (back, distance) {
+            (Some(_), _) => current.checked_sub(offset)?,
+            (_, Some(_)) => current.checked_add(offset)?,
+            _ => offset,
         };
         if offset as u64 >= size {
             return None;
@@ -299,7 +306,7 @@ impl App {
                 self.picker.focus = true;
             }
             let edit = query_field(&mut self.picker.list.query).hint_text(if hex.is_some() {
-                "Byte offset, e.g. 512 or 0x200"
+                "Offset (0x200 or 512) or relative distance (+0x10, -5)"
             } else {
                 "Line, line:column or relative distance (+10, -5)"
             });
@@ -316,9 +323,10 @@ impl App {
                 let sizes = t.file_info.bytes;
                 sizes[side].or(sizes[1]).unwrap_or_default()
             });
-            let dest = target(&self.picker.list.query, here, bytes);
+            let from = bytes.map_or(here, |_| r.view.byte_here(t, side) as usize);
+            let dest = target(&self.picker.list.query, from, bytes);
             let info = if let Some(n) = bytes {
-                format!("{n} bytes   ·   offsets start at 0")
+                format!("Byte 0x{from:X} of 0x{n:X}   ·   {n} bytes")
             } else if t.book.is_none() {
                 format!(
                     "Line {} of {}",
@@ -435,5 +443,27 @@ impl App {
         } else {
             r.view.jump(t, Some(line), base, column);
         }
+    }
+}
+
+#[test]
+fn offsets_count_from_the_start_or_from_here() {
+    let to = |input| {
+        let (row, column) = target(input, 0x20, Some(0x100))?;
+        Some(16 * row + crate::pages::byte_at(0, column))
+    };
+    for (input, expected) in [
+        ("0x1F", Some(0x1f)),
+        ("000000F0", Some(0xf0)),
+        ("31", Some(31)),
+        ("+0x10", Some(0x30)),
+        ("+10", Some(42)),
+        ("-20", Some(12)),
+        ("-0x20", Some(0)),
+        ("-0x21", None),
+        ("+0xE0", None),
+        ("0x100", None),
+    ] {
+        assert_eq!(to(input), expected, "{input}");
     }
 }

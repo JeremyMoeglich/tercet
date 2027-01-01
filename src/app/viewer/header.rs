@@ -254,6 +254,17 @@ impl App {
     // The function or type around the reading position. It only takes room
     // that the path leaves empty.
     fn within_label(&self, ui: &mut Ui) -> bool {
+        let chosen = match &self.session.doc {
+            Some(Document::Text(t)) => self.session.view.bytes_label(t),
+            _ => None,
+        };
+        if let Some(chosen) = chosen {
+            if ui.available_width() > measure(ui, &chosen) + 11. {
+                ui.add_space(8.);
+                ui.label(label(chosen, DIM));
+            }
+            return false;
+        }
         let Some((side, symbol)) = self.session.within() else {
             return false;
         };

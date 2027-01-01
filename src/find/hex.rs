@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     document::{Row, Text},
-    pages::{Book, HEX_BYTES, hex_columns},
+    pages::{Book, HEX_BYTES, byte_at, hex_columns},
 };
 use regex::bytes::{Regex, RegexBuilder};
 use std::{ops::Range, sync::Arc};
@@ -309,49 +309,6 @@ fn offset(t: &Text, side: usize, n: usize) -> u64 {
     t.number(side, n) as u64 * 16
 }
 
-// The byte at or after a column of the row that starts at this offset.
-pub(super) fn byte_at(row: u64, column: usize) -> usize {
-    let [_, characters] = hex_columns(row);
-    if column >= characters {
-        return column - characters;
-    }
-    (0..16)
-        .find(|&i| column < hex_columns(row + i)[0] + 2)
-        .unwrap_or(16) as usize
-}
-
-/// What to look for when part of a row is selected. Characters stand for
-/// themselves unless some of them only have a dot. Digits complete their byte.
-pub fn seed(t: &Text, side: usize, n: usize, columns: Range<usize>) -> Option<String> {
-    let row = offset(t, side, n);
-    let raw = &t.lines[side][n].raw;
-    let [_, characters] = hex_columns(row);
-    let first = byte_at(row, columns.start);
-    let last = (first..raw.len() - characters)
-        .take_while(|&i| {
-            let [digit, character] = hex_columns(row + i as u64);
-            columns.end
-                > if columns.start < characters {
-                    digit
-                } else {
-                    character
-                }
-        })
-        .last()?;
-    let cells = |i| hex_columns(row + i as u64);
-    let hidden = |i: usize| {
-        let [digit, character] = cells(i);
-        raw.as_bytes()[character] == b'.' && &raw[digit..digit + 2] != "2E"
-    };
-    Some(
-        if columns.start < characters || (first..=last).any(hidden) {
-            raw[cells(first)[0]..cells(last)[0] + 2].replace("  ", " ")
-        } else {
-            raw[cells(first)[1]..=cells(last)[1]].to_owned()
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,22 +436,6 @@ mod tests {
         assert_eq!(text(0, 1), Some(("cd".into(), true)));
         assert_eq!(text(1, 1), None);
         assert_eq!(text(1, 3), Some(("abcd".into(), false)));
-        Ok(())
-    }
-
-    #[test]
-    fn a_selection_is_looked_up_as_the_bytes_it_shows() -> anyhow::Result<()> {
-        let book = open(None, b"\x7fELF v1.0 loader")?;
-        let t = book.page(0, || false)?;
-        let raw = &t.lines[1][0].raw;
-        let select = |text: &str| {
-            let start = raw.rfind(text).unwrap();
-            seed(&t, 1, 0, start..start + text.len())
-        };
-        assert_eq!(select("v1.0").as_deref(), Some("v1.0"));
-        assert_eq!(select(".ELF").as_deref(), Some("7F 45 4C 46"));
-        assert_eq!(select("6 20 76 31 2").as_deref(), Some("46 20 76 31 2E"));
-        assert_eq!(select("00000000"), None);
         Ok(())
     }
 }

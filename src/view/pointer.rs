@@ -1,6 +1,6 @@
 //! What the pointer is on and what it does there.
 use super::{paint::Piece, *};
-use crate::{language::Language, lsp::Target};
+use crate::{language::Language, lsp::Target, pages::Cells};
 
 /// What one place in the text leads to. Resting on it, Ctrl+click and the menu
 /// all take it from here, so none of them promises what another doesn't do.
@@ -110,10 +110,16 @@ impl View {
         }
         if right && let Some(p) = at {
             let (caret, glyph) = piece.columns(p.x);
-            let range = self
-                .selection
-                .and_then(|s| s.range(piece.t, piece.i, piece.side));
-            if !range.is_some_and(|range| range.contains(&glyph)) {
+            let within = self.selection.is_some_and(|s| {
+                let (t, i, side) = (piece.t, piece.i, piece.side);
+                if t.is_hex() {
+                    let bytes = s.bytes_in(t, i, side);
+                    return bytes.is_some_and(|bytes| bytes.contains(&piece.byte(p.x, None).1));
+                }
+                s.range(t, i, side)
+                    .is_some_and(|range| range.contains(&glyph))
+            });
+            if !within {
                 self.stand(piece.reading(frame, caret), frame.extent.page);
             }
         }
@@ -132,6 +138,10 @@ impl View {
         }
         match gesture {
             Gesture::Rest => {
+                if let Some(p) = at.filter(|p| piece.t.is_hex() && piece.strip.contains(p.x)) {
+                    let (_, byte) = piece.byte(p.x, None);
+                    self.values(response, piece.t, piece.side, piece.i, byte);
+                }
                 if let Some(hover) = self.known(&explained) {
                     hover.explain(response);
                 }
@@ -181,7 +191,7 @@ impl View {
             let number = piece.on_number(p.x);
             let selection = self
                 .clicks
-                .press(response, p, number, self.selection, start);
+                .press(response, piece.t, p, number, self.selection, start);
             self.stand(selection, frame.extent.page);
         }
     }
@@ -216,6 +226,18 @@ impl View {
             if past_end || (r.top() <= y && y < r.bottom()) {
                 let (caret, glyph) = piece.columns(x);
                 let raw = &piece.line.raw;
+                let (caret, glyph) = match s.cells().filter(|_| t.is_hex()) {
+                    Some(cells) if past_end => {
+                        let end = cells.column(piece.offset(), 15);
+                        (end, end)
+                    }
+                    Some(cells) => {
+                        let (_, byte) = piece.byte(x, Some(cells));
+                        let column = cells.column(piece.offset(), byte);
+                        (column, column)
+                    }
+                    None => (caret, glyph),
+                };
                 let column = if past_end {
                     crate::selection::columns(raw)
                 } else {
@@ -284,12 +306,32 @@ impl Piece<'_> {
     }
 
     pub fn on_number(&self, x: f32) -> bool {
-        !self.t.is_hex() && x < self.left() - 15.
+        if self.t.is_hex() {
+            let [digits, _] = crate::pages::hex_columns(self.offset());
+            return self.strip.hit(x).1 + 2 <= digits;
+        }
+        x < self.left() - 15.
+    }
+
+    fn offset(&self) -> u64 {
+        (self.t.page * crate::pages::HEX_BYTES) as u64
+    }
+
+    // The byte of a hex view that is nearest.
+    fn byte(&self, x: f32, cells: Option<Cells>) -> (Cells, usize) {
+        let (caret, glyph) = self.strip.hit(x);
+        let half = 2 * glyph + usize::from(caret > glyph);
+        Cells::nearest(cells, self.offset(), half)
     }
 
     // Where a caret goes and which letter is there.
     fn columns(&self, x: f32) -> (usize, usize) {
         let (caret, glyph) = self.strip.hit(x);
+        if self.t.is_hex() && !self.on_number(x) {
+            let (cells, byte) = self.byte(x, None);
+            let column = cells.column(self.offset(), byte);
+            return (column, column);
+        }
         (self.cut.start + caret, self.cut.start + glyph)
     }
 }

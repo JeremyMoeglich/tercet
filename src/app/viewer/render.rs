@@ -332,6 +332,10 @@ impl App {
             }
             TextAction::Origin(side, line) => self.line_origin(side, line),
             TextAction::Revert(row) => self.revert(ctx, row),
+            TextAction::Byte(side, at) => {
+                let [column, _] = crate::pages::hex_columns(at);
+                self.seek(side == 0, (at / 16) as usize, column);
+            }
             TextAction::Explore => self.explore_json(),
             TextAction::Navigate(pos, target) => self.navigate_symbol(pos, target),
             TextAction::Follow(link, line) => self.follow(link, line),

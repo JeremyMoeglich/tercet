@@ -12,6 +12,8 @@ pub enum Action {
     Paste,
     CopyLine,
     Revert,
+    /// What bytes in a hex view lead to, and whether the first counts most.
+    Byte(u64, bool),
     CopyLocation,
     Permalink,
     Origin,
@@ -29,6 +31,10 @@ pub enum Action {
 impl From<Action> for Item<Action> {
     fn from(action: Action) -> Self {
         let (title, key) = match action {
+            Action::Byte(at, big) => {
+                let order = if big { "big endian" } else { "little endian" };
+                return Self::new(format!("Go to 0x{at:X} ({order})"), None, action);
+            }
             Action::Copy => ("Copy", Some(keys::COPY)),
             Action::Cut => ("Cut", Some(keys::CUT)),
             Action::Paste => ("Paste", Some(keys::PASTE)),

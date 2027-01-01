@@ -135,7 +135,7 @@ This works in Rust, TypeScript and JavaScript. Other languages with a [server](#
 | Ctrl+Shift+F / F4 / Shift+F4 | Search in files / next result / previous result |
 | Ctrl+F / F3 / Shift+F3 | Find in the file / next match / previous match |
 | Alt+C / Alt+W / Alt+R | Match case / whole words / a regular expression, while typing what to find |
-| Ctrl+G | Go to a line, `line:column`, a relative line like `+10` or a hex offset |
+| Ctrl+G | Go to a line, `line:column`, a relative line like `+10` or an offset in Hex |
 | Ctrl+L | Filter the sidebar. Try `src/ .rs !tests` or a rooted folder like `./src/` |
 | Ctrl+Shift+E / Ctrl+B | Reveal the current file / toggle the sidebar |
 | Ctrl+Shift+C | Copy the path and line, with any selected code |
@@ -308,6 +308,15 @@ An entry of any size opens as text or Hex, and you can read its start while the 
 Disc images open the same way, with the files of ISO 9660, UDF and GameCube discs. If those are less than half of a large image, a line above the list says so. Hex shows everything.
 
 From **GameCube and Wii games**, Tercet also reads Yaz0 compression, RARC archives, BTI and TPL textures and the banner of a disc, and with FFmpeg THP videos and AST, BRSTM and BFSTM sound. Models and the formats of a single game show as Hex.
+
+### Bytes
+
+Any file can be shown as **Hex**, whatever its size. A comparison puts the same offsets next to each other and marks each byte that changed, so after an inserted byte everything counts as changed.
+
+- **Select bytes** by dragging over their digits or characters. **Ctrl+C** copies the side you dragged over, and dragging over the offsets copies whole rows. Double-clicking a character takes the text around it. The header says where the selection is and how long.
+- **Read a number** by resting the pointer on the byte you clicked or on up to eight selected bytes. It shows the values in both byte orders, and for a change the old and the new one.
+- **Follow an offset** by right-clicking it. If four bytes, or those selected, lead to a place in the file, the menu goes there. Alt+Left returns.
+- **Ctrl+G** takes `0x200`, `512` or a distance such as `+0x10`. **Ctrl+F** finds text or bytes such as `7F 45`.
 
 ### Encrypted files
 

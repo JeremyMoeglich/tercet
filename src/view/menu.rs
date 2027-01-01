@@ -9,6 +9,8 @@ pub enum TextAction {
     Edit(Event),
     Origin(usize, usize),
     Revert(usize),
+    /// A byte of one version.
+    Byte(usize, u64),
     Explore,
     Navigate(Position, Target),
     Follow(Link, usize),
@@ -115,6 +117,11 @@ impl View {
         let writable = side == 1 && self.selection.is_some_and(|s| s.edit_points(t).is_some());
         let origin = git && snapshot.is_some_and(Snapshot::in_git);
         let json = self.json_text(t);
+        let places = self.leads_to(t);
+        let single = match hex {
+            true => self.sought_bytes(t).is_some(),
+            false => selection.is_some_and(|s| s.single_line()),
+        };
         let action = text_menu::show(
             response,
             &[
@@ -126,15 +133,14 @@ impl View {
                 ],
                 &text_menu::link(link.as_ref()),
                 &[
-                    selection
-                        .is_some_and(|s| s.single_line())
-                        .then_some(Action::Find),
+                    single.then_some(Action::Find),
                     json.then_some(Action::Explore),
                     (symbol.is_some() && !json).then_some(Action::Navigate(Target::Definition)),
                     symbol
                         .is_some()
                         .then_some(Action::Navigate(Target::References)),
                 ],
+                &places.map(|place| place.map(|(at, big)| Action::Byte(at, big))),
                 &[
                     source.then_some(Action::CopyLocation),
                     (git && hosted.is_some()).then_some(Action::Permalink),
@@ -169,6 +175,7 @@ impl View {
             Action::Copy | Action::CopyLine => return self.copy(t),
             Action::Explore => return Some(TextAction::Explore),
             Action::Origin => return Some(TextAction::Origin(side, line)),
+            Action::Byte(at, _) => return Some(TextAction::Byte(side, at)),
             Action::Revert => return Some(TextAction::Revert(i)),
             Action::CopyLocation | Action::Permalink => {
                 let path = hit.path_on_side(snapshot, side == 0);

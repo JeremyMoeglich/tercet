@@ -1,4 +1,5 @@
 mod audio;
+mod bytes;
 mod frame;
 use frame::{Frame, Grid, Page, Pages};
 use paint::Drawn;
@@ -227,8 +228,11 @@ impl View {
         }
         let from = (selected.is_some() || !self.find.open).then_some(from);
         let seed = selected
-            .filter(|s| s.single_line() && s.head_page == t.page)
-            .and_then(|s| self.sought(t, &s));
+            .filter(|s| t.is_hex() || s.single_line() && s.head_page == t.page)
+            .and_then(|s| match t.is_hex() {
+                true => self.sought_bytes(t),
+                false => Some(s.text(t)),
+            });
         self.selection = None;
         self.find.show(seed, from);
     }
@@ -260,15 +264,6 @@ impl View {
         }
     }
 
-    fn sought(&self, t: &Text, s: &Selection) -> Option<String> {
-        if !t.is_hex() {
-            return Some(s.text(t));
-        }
-        let row = self.rows(t).get(s.head.0)?;
-        let side = s.pane.unwrap_or(row.side());
-        let columns = s.range(t, s.head.0, side)?;
-        crate::find::seed(t, side, row.line(side)?, columns)
-    }
     /// Whether this has a formatted view or is one.
     pub fn formattable(&self, t: &Text) -> bool {
         !t.is_hex() && crate::formatted::offered(self.options.language_of(t.file_info))
@@ -413,12 +408,11 @@ impl View {
         if frame.keys && ui.input(text_menu::select_all) {
             self.select_all(ui.ctx());
         }
-        if self
-            .occurrences
-            .update(self.selection, frame.language, |p| {
-                pages.at(p).map(|page| &*page.text)
-            })
-        {
+        if self.occurrences.update(
+            self.selection.filter(|_| !t.is_hex()),
+            frame.language,
+            |p| pages.at(p).map(|page| &*page.text),
+        ) {
             ui.ctx().request_repaint();
         }
         if frame.keys && ui.input(|i| i.events.contains(&Event::Copy)) {

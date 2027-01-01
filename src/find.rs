@@ -4,7 +4,6 @@ mod finder;
 mod hex;
 mod text;
 pub use finder::{Finder, Found, scan};
-pub use hex::seed;
 pub use text::Place;
 
 use crate::{

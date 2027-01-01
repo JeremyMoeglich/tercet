@@ -44,7 +44,7 @@ impl Piece<'_> {
         Selection::reading(self.t.page, Some(self.side), (self.i, column))
     }
 
-    fn span(&self, columns: Range<usize>) -> Option<Rangef> {
+    pub fn span(&self, columns: Range<usize>) -> Option<Rangef> {
         let (a, b) = self.strip.span(&self.cut.local(columns)?);
         Some(Rangef::new(a, b))
     }
@@ -503,8 +503,11 @@ impl View {
         let (code, r) = (&piece.code, piece.rect);
         let clip = code.clip_rect();
         let reading = s.kind == SelectionKind::Reading;
-        if let Some(x) = s.range(t, i, side).and_then(|range| piece.span(range)) {
-            let fill = SELECTION.gamma_multiply(if reading { 0.65 } else { 1. });
+        let fill = SELECTION.gamma_multiply(if reading { 0.65 } else { 1. });
+        let bytes = t.is_hex() && s.whole.is_none() && s.cells().is_some();
+        if bytes {
+            self.selected_bytes(&s, piece, fill);
+        } else if let Some(x) = s.range(t, i, side).and_then(|range| piece.span(range)) {
             code.rect_filled(Rect::from_x_y_ranges(x, r.y_range()), 0, fill);
         }
         let column = s.head.1;
@@ -525,7 +528,11 @@ impl View {
         // Only promise typing where it works. The picker can still own
         // keyboard focus on the frame that positions the caret at a distant
         // column.
-        if frame.keys && (reading || s.edit_points(t).is_none()) {
+        if t.is_hex() {
+            if frame.keys && s.empty() {
+                self.byte_caret(&s, piece);
+            }
+        } else if frame.keys && (reading || s.edit_points(t).is_none()) {
             let under = x..=x + frame.grid.advance;
             code.hline(under, r.bottom() - 3., Stroke::new(1.5, DIM));
         } else if frame.keys {
