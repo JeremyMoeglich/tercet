@@ -84,8 +84,10 @@ impl App {
                 action = self.review_controls(ui, hit, button);
             }
             // Switching back and forth leaves the button under the pointer. The
-            // menu can grow toward the path without moving its own text.
-            if !missing
+            // menu can grow toward the path without moving its own text. A file
+            // that failed to open offers the other view in place of its contents.
+            let failed = matches!(self.session.doc, Some(Document::Error { .. }));
+            if !(missing || failed)
                 && ui.available_width() > 220.
                 && let Some((title, new_format, language)) =
                     super::alternative(&self.session, info, options)
@@ -534,9 +536,13 @@ impl App {
             _ if paired => second,
             _ => first,
         };
-        // Pictures and plain source speak for themselves.
+        // Pictures and plain source speak for themselves, if there are any.
         let format = match info.format {
-            Format::Text | Format::Image | Format::Pdf | Format::Video => None,
+            Format::Text => None,
+            format @ (Format::Image | Format::Pdf | Format::Video) => {
+                let failed = matches!(r.doc, Some(Document::Error { .. }));
+                failed.then_some(format.about().title)
+            }
             format => Some(format.about().short),
         };
         let (prefix, version) = match format {

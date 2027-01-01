@@ -441,7 +441,7 @@ pub fn open(
             request.options.format = Format::Text;
             return open(request, media, cancelled);
         }
-        return result.context("Cannot preview file");
+        return result;
     }
     if format == Format::JsonExplorer {
         return explorer(
