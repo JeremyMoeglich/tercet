@@ -545,6 +545,19 @@ impl<'a> Watch<'a> {
     }
 }
 
+// The system tells about a change when it likes, which puts off the answer.
+#[cfg(test)]
+fn next(observer: &mut Observer) -> Changes {
+    let start = Instant::now();
+    loop {
+        if let Some(changes) = observer.due() {
+            return changes;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_folder_that_was_deleted_is_watched_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -555,8 +568,7 @@ fn a_folder_that_was_deleted_is_watched_again() {
     std::fs::create_dir(&folder).unwrap();
     // Nothing is read before whoever creates it had time to fill it.
     assert!(observer.due().is_none());
-    std::thread::sleep(Duration::from_millis(250));
-    assert!(matches!(observer.due(), Some(Changes::All)));
+    assert!(matches!(next(&mut observer), Changes::All));
     assert!(observer.dirs.contains(&folder) && observer.missing.is_empty());
 }
 
@@ -567,13 +579,14 @@ fn an_edit_between_reading_and_watching_a_folder_is_noticed() {
     std::fs::write(&file, "first").unwrap();
     std::thread::sleep(2 * TICK);
     let read = SystemTime::now();
-    let noticed = || {
+    let follow = || {
         let mut observer = Observer::new().unwrap();
         observer.follow([dir.path().into()].into(), read).unwrap();
-        std::thread::sleep(Duration::from_millis(250));
-        matches!(observer.due(), Some(Changes::All))
+        observer
     };
-    assert!(!noticed());
+    let mut observer = follow();
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!matches!(observer.due(), Some(Changes::All)));
     std::fs::write(&file, "second").unwrap();
-    assert!(noticed());
+    assert!(matches!(next(&mut follow()), Changes::All));
 }
