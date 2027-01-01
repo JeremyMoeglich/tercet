@@ -242,7 +242,14 @@ impl App {
         if let Some((verb, since)) = self.transfer.progress()
             && overdue(ctx, since, 400)
         {
-            return Some(working(format!("{verb}   ·   Esc to cancel"), DIM));
+            let mut task = verb.to_owned();
+            if let Some(save) = self.transfer.saving() {
+                task = format!("{task} {}   ·   {}", save.name, size_label(save.done()));
+                if let Some(size) = save.size {
+                    task = format!("{task} of {}", size_label(size));
+                }
+            }
+            return Some(working(format!("{task}   ·   Esc to cancel"), DIM));
         }
         let mut servers = self.progress.iter();
         let server = servers.find(|(_, (since, _))| overdue(ctx, *since, 750));

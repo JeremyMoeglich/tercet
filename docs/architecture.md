@@ -45,6 +45,7 @@ session owns what belongs to a comparison and `App` what belongs to the window.
 | [results](../src/app/results.rs), [uses](../src/app/uses.rs) | The text search and the uses of a name, which outlive their picker for F4 |
 | [edit](../src/app/edit.rs) | Typing, undo and [saving](../src/app/edit/save.rs) |
 | [status](../src/app/status.rs) | Messages, warnings and progress |
+| [closing](../src/app/closing.rs) | What the window waits for before it closes |
 | [fullscreen](../src/app/fullscreen.rs) | How long a picture stays in full screen and when its controls show |
 
 [Preferences](../src/preferences.rs) are how the reader likes to read. The app

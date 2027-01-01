@@ -147,7 +147,7 @@ impl App {
     }
 
     fn active(&self) -> bool {
-        self.dialog.is_none() && !self.transfer.modal()
+        self.dialog.is_none() && !self.covered()
     }
 
     fn pointer(&self, ui: &Ui) -> Option<Pos2> {

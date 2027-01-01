@@ -745,7 +745,7 @@ impl App {
     // No field, menu or dialog takes the keys.
     fn reads_keys(&self, ctx: &Context) -> bool {
         self.dialog.is_none()
-            && !self.transfer.modal()
+            && !self.covered()
             && !ctx.egui_wants_keyboard_input()
             && !Popup::is_any_open(ctx)
     }

@@ -164,7 +164,7 @@ A vertical caret means you can type. An underline marks a place you are only rea
 
 Files can be edited up to 2 MiB, 50,000 lines and 128 KiB per line. Links, Git metadata, previews and files in another encoding than UTF-8 are read-only. So is a UTF-8 file with damaged bytes, which show as �.
 
-Right-click a path for **Show in file manager** and **Open with default app**. For an older version, an archive entry or a database value, use **Save a copy…** in **F1**.
+Right-click a path for **Show in file manager** and **Open with default app**. For an older version, an archive entry or a database value, use **Save a copy…** in **F1**. If you close the window before a copy is complete, it stays open until then.
 
 ## Open a file
 

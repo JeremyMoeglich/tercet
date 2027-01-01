@@ -1,6 +1,7 @@
 mod archive;
 mod checkout;
 mod chooser;
+mod closing;
 mod commands;
 mod edit;
 mod events;
@@ -220,6 +221,8 @@ pub struct App {
     busy: bool,
     notice: Option<(Instant, status::Notice)>,
     transfer: crate::transfer::Transfer,
+    // Since when the window only waits for the last writes.
+    closing: Option<Instant>,
     viewer_button: Rect,
     lookup: Option<(Instant, Lookup)>,
     progress: BTreeMap<String, (Instant, String)>,
@@ -284,6 +287,7 @@ impl App {
             busy: false,
             notice: None,
             transfer: Default::default(),
+            closing: None,
             viewer_button: Rect::NOTHING,
             lookup: None,
             progress: BTreeMap::new(),
@@ -601,6 +605,9 @@ impl eframe::App for App {
             raw.events.push(PointerGone);
         }
     }
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.wait_to_close(ctx);
+    }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if !self.pending_input.is_empty() {
@@ -624,7 +631,7 @@ impl eframe::App for App {
             self.step_changes(count);
         }
         let dropped = self.drops.take(&ctx);
-        if !self.transfer.modal() && !self.picker.destination.applying && !dropped.is_empty() {
+        if !self.covered() && !self.picker.destination.applying && !dropped.is_empty() {
             // The welcome screen shows progress in its own picker.
             if !self.session.location.empty() {
                 self.close();
@@ -639,7 +646,7 @@ impl eframe::App for App {
         let full = self.fullscreen.is_some();
         // The modal supplies its own backdrop. Keep a tooltip that was
         // open before a keyboard shortcut from floating over the dialog.
-        if self.transfer.modal()
+        if self.covered()
             || !matches!(
                 self.dialog,
                 None | Some(Dialog::Viewer | Dialog::Places | Dialog::Revisions(_))
@@ -704,7 +711,9 @@ impl eframe::App for App {
             self.preferences.sidebar = (x - panel.left()).clamp(220., 560.);
         }
         self.activity(ui, corner);
-        if self.transfer.modal() {
+        if self.closing.is_some() {
+            self.closing_note(&ctx);
+        } else if self.transfer.modal() {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {
             self.modal(&ctx, d);

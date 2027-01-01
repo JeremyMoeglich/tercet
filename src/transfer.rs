@@ -15,7 +15,10 @@ use eframe::egui::*;
 use std::{
     fs::File,
     io::{self, Write},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -127,11 +130,57 @@ impl Write for Preview {
     }
 }
 
+/// A file that is being written.
+pub struct Save {
+    pub name: String,
+    pub size: Option<u64>,
+    done: AtomicU64,
+}
+
+impl Save {
+    pub fn done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+}
+
+type Saves = Arc<Mutex<Vec<Arc<Save>>>>;
+
+/// Counts what is written, and is in the list until the file is complete or
+/// gone again.
+struct Saving {
+    temp: Option<tempfile::NamedTempFile>,
+    save: Arc<Save>,
+    list: Saves,
+}
+
+impl Write for Saving {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let file = self.temp.as_mut().expect("kept until the end");
+        let n = file.write(bytes)?;
+        self.save.done.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        // The window may close as soon as the list is empty.
+        self.temp = None;
+        let mut list = self.list.lock().unwrap();
+        list.retain(|save| !Arc::ptr_eq(save, &self.save));
+    }
+}
+
 // Nothing is written until the reader has chosen where.
 fn write_file(
     name: &str,
+    size: Option<u64>,
+    list: Saves,
     cancel: Cancel,
-    write: impl FnOnce(&mut io::BufWriter<&mut File>) -> Result<()>,
+    write: impl FnOnce(&mut io::BufWriter<Saving>) -> Result<()>,
 ) -> Result<Prepared> {
     let path = crate::desktop::ask(|dialog| dialog.set_file_name(name).save_file())
         .context("There is no file dialog to choose a place with")?;
@@ -141,12 +190,23 @@ fn write_file(
     let temp = &mut tempfile::Builder::new();
     #[cfg(unix)]
     temp.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut temp = temp.tempfile_in(path.parent().context("No folder")?)?;
-    let mut out = io::BufWriter::new(temp.as_file_mut());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let save = Arc::new(Save {
+        name: name.into(),
+        size,
+        done: Default::default(),
+    });
+    let temp = temp.tempfile_in(path.parent().context("No folder")?)?;
+    list.lock().unwrap().push(save.clone());
+    let mut out = io::BufWriter::new(Saving {
+        temp: Some(temp),
+        save,
+        list,
+    });
     write(&mut out)?;
-    out.flush()?;
-    drop(out);
+    let mut saving = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     ensure!(!cancel(), "Cancelled");
+    let temp = saving.temp.take().expect("kept until now");
     temp.persist(path)?;
     Ok(Prepared::Saved)
 }
@@ -205,6 +265,7 @@ pub struct Transfer {
     // Only the last one can be a copy. The next task replaces it, but never a
     // file that is still being saved.
     tasks: Vec<Task>,
+    saves: Saves,
     confirm: Option<(Request, Option<u64>)>,
     error: Option<String>,
     #[cfg(target_os = "linux")]
@@ -293,9 +354,11 @@ impl Transfer {
     /// Save one version of what is open where the reader chooses.
     pub fn file(&mut self, ctx: &Context, mut request: crate::document::Request, side: usize) {
         request.download = true;
+        let saves = self.saves.clone();
         self.spawn(ctx, SAVING, move |cancel| {
             let (source, name) = crate::document::stored(request, side, cancel)?;
-            write_file(&name, cancel, |out| source.write(out, cancel))
+            let size = Some(source.size);
+            write_file(&name, size, saves, cancel, |out| source.write(out, cancel))
         });
     }
     /// Encode a picture and offer it without a file.
@@ -331,6 +394,24 @@ impl Transfer {
     /// What is going on, and since when.
     pub fn progress(&self) -> Option<(&'static str, Instant)> {
         self.tasks.last().map(|task| (task.verb, task.since))
+    }
+    /// The file that is being written, once the reader has chosen where.
+    pub fn saving(&self) -> Option<Arc<Save>> {
+        self.saves.lock().unwrap().last().cloned()
+    }
+    /// Whether a file isn't complete yet, or what is left of it isn't gone.
+    pub fn unsaved(&self) -> bool {
+        self.saves() || self.saving().is_some()
+    }
+    /// Whether there is something for `stop_saving` to stop.
+    pub fn saves(&self) -> bool {
+        self.tasks.iter().any(|task| task.verb == SAVING)
+    }
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+    pub fn stop_saving(&mut self) {
+        self.tasks.retain(|task| task.verb != SAVING);
     }
     pub fn modal(&self) -> bool {
         self.confirm.is_some() || self.error.is_some()
@@ -439,8 +520,9 @@ impl Transfer {
                 });
             });
         if let Some(save) = action
-            && let Some((req, _)) = self.confirm.take()
+            && let Some((req, size)) = self.confirm.take()
         {
+            let saves = self.saves.clone();
             self.spawn(ctx, if save { SAVING } else { COPYING }, move |cancel| {
                 if save {
                     let name = if matches!(req, Request::Patch(..)) {
@@ -448,7 +530,7 @@ impl Transfer {
                     } else {
                         "selection.txt"
                     };
-                    write_file(name, cancel, |out| req.write(out, cancel))
+                    write_file(name, size, saves, cancel, |out| req.write(out, cancel))
                 } else {
                     let mut out = io::BufWriter::new(Spool::default());
                     req.write(&mut out, cancel)?;

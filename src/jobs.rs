@@ -183,6 +183,8 @@ pub struct Jobs {
     highlight: Sender<(Ticket, Arc<Text>, Syntax)>,
     language_worker: Option<thread::JoinHandle<()>>,
     checkout: Option<thread::JoinHandle<()>>,
+    // Every thread that still writes review marks has one of these.
+    marking: Arc<()>,
     hovers: Generation,
 
     active_file: Generation,
@@ -308,6 +310,7 @@ impl Jobs {
             highlight,
             language_worker: Some(language_worker),
             checkout: None,
+            marking: Default::default(),
             hovers,
             active_file,
             query,
@@ -369,6 +372,11 @@ impl Jobs {
         })
     }
 
+    /// Whether review marks are still being written, here or over there.
+    pub fn keeping_marks(&self) -> bool {
+        Arc::strong_count(&self.marking) > 1
+    }
+
     /// Mark files on another computer. What holds then comes back as an event.
     /// Only some of them may be new.
     pub fn mark(
@@ -379,8 +387,9 @@ impl Jobs {
         on: bool,
         read: Option<(String, u64)>,
     ) {
-        let emit = self.send.clone();
+        let (emit, marking) = (self.send.clone(), self.marking.clone());
         thread::spawn(move || {
+            let _marking = marking;
             if let Err(e) = ssh::mark(&s, paths, on, read, &|| false) {
                 let e = format!("Review marks not saved · {e:#}");
                 emit(None, Event::NotMarked(s, new, on, e));
@@ -401,8 +410,9 @@ impl Jobs {
         if host::away(&root) {
             return;
         }
-        let emit = self.send.clone();
+        let (emit, marking) = (self.send.clone(), self.marking.clone());
         thread::spawn(move || {
+            let _marking = marking;
             if let Err(e) = marks.follow_all(&marks::dir(), &location, &root, &commits) {
                 emit(None, Event::Error(format!("{e:#}")));
             }

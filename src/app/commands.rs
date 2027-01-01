@@ -1136,8 +1136,7 @@ impl App {
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {
         let pressed = |shortcut| ctx.input_mut(|i| keys::consume(i, shortcut));
-        if self.transfer.modal()
-            || (Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)))
+        if self.covered() || (Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)))
         {
             return;
         }
