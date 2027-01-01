@@ -303,7 +303,7 @@ Each password is tried on everything encrypted in the same folder or review, and
 
 The list of a ZIP can tell which entries changed from their checksums. Newer encryption hides those. Then `?` marks the entries that need the password first.
 
-These can't be opened, and Tercet names them: PKWARE's strong encryption and PDFs for the owners of certificates. An encrypted video or sound, and an image that needs FFmpeg, only open on Linux. Elsewhere they would have to be written to disk, so use **Save a copy…** there.
+These can't be opened, and Tercet names them: PKWARE's strong encryption, PDFs for the owners of certificates, password-protected Office documents, and 7z and RAR archives. An encrypted video or sound, and an image that needs FFmpeg, only open on Linux. Elsewhere they would have to be written to disk, so use **Save a copy…** there.
 
 ### Tables
 

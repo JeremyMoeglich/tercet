@@ -1,6 +1,7 @@
 //! What is encrypted, and the passwords that the reader has entered for it.
 //! Neither a password nor what it opens ever reaches the disk. An error names
 //! the encryption and never the password.
+use super::{FileExt, Input, Source};
 use anyhow::{Result, bail};
 use encoding_rs::WINDOWS_1252;
 use std::{
@@ -163,6 +164,85 @@ pub fn spellings(password: &str) -> Vec<Vec<u8>> {
     all
 }
 
+impl Source {
+    /// A kind of file that would otherwise only be a heap of bytes.
+    pub fn closed(&mut self) -> Result<Option<Closed>> {
+        let closed = |what: &str, why| {
+            Ok(Some(Closed {
+                what: what.into(),
+                why,
+            }))
+        };
+        const ARCHIVE: &str = "Tercet can only look into ZIP and tar archives";
+        if self.prefix.starts_with(b"7z\xbc\xaf\x27\x1c") {
+            return closed("7z archive", ARCHIVE);
+        }
+        if self.prefix.starts_with(b"Rar!\x1a\x07") {
+            return closed("RAR archive", ARCHIVE);
+        }
+        if self.office()? {
+            return closed(
+                "Password-protected Office document",
+                "Tercet can’t decrypt this format",
+            );
+        }
+        Ok(None)
+    }
+
+    // Office puts an encrypted document into a container like those of its
+    // older formats, where it is called EncryptedPackage.
+    fn office(&mut self) -> Result<bool> {
+        const SIZE: u64 = 64 << 20;
+        if !self.prefix.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+            return Ok(false);
+        }
+        if !matches!(self.input, Input::File(..)) && self.size <= SIZE {
+            self.buffer_up_to(SIZE)?;
+        }
+        // A part that is missing only means that this is something else.
+        let read = |at: u64, len: usize| {
+            let mut buf = vec![0; len];
+            match &self.input {
+                Input::File(file, _) => file.read_exact_at(&mut buf, at).ok()?,
+                _ => buf.copy_from_slice(self.prefix.get(at as usize..)?.get(..len)?),
+            }
+            Some(buf)
+        };
+        let number = |at: u64| Some(u32::from_le_bytes(read(at, 4)?.try_into().ok()?));
+        let listed = || {
+            let shift = *self.prefix.get(30)?;
+            if !matches!(shift, 9 | 12) {
+                return None;
+            }
+            let start = |sector: u32| (u64::from(sector) + 1) << shift;
+            let mut name = [0; 34];
+            for (at, unit) in name
+                .as_chunks_mut()
+                .0
+                .iter_mut()
+                .zip("EncryptedPackage".encode_utf16())
+            {
+                *at = unit.to_le_bytes();
+            }
+            // Each sector of the directory names the next in a table, the parts
+            // of which are listed in the header.
+            let mut sector = number(48)?;
+            for _ in 0..1024 {
+                let entries = read(start(sector), 1 << shift)?;
+                if entries.chunks(128).any(|entry| entry.starts_with(&name)) {
+                    return Some(());
+                }
+                let part = sector >> (shift - 2);
+                let table = number(76 + 4 * u64::from(part)).filter(|_| part < 109)?;
+                let place = sector & ((1 << (shift - 2)) - 1);
+                sector = number(start(table) + 4 * u64::from(place))?;
+            }
+            None
+        };
+        Ok(listed().is_some())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +289,35 @@ mod tests {
             [&b"F\xc3\xbc\xc3\x9fe"[..], b"F\xfc\xdfe", b"F\x81\xe1e"]
         );
         assert_eq!(spellings("ключ").len(), 1);
+    }
+
+    #[test]
+    fn closed_formats_are_named() -> Result<()> {
+        let name = |data: &[u8]| {
+            let closed = Source::bytes(data.to_vec()).closed();
+            anyhow::Ok(closed?.map(|closed| closed.what))
+        };
+        // A table of sectors and two sectors of a directory, which the second
+        // entry of the table links.
+        let office = |last: &str| {
+            let mut file = vec![0; 512 * 4];
+            file[..8].copy_from_slice(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+            file[30] = 9;
+            file[48] = 1;
+            file[512 + 4] = 2;
+            file[512 + 8..][..4].fill(0xff);
+            for (at, text) in [(1024, "Root Entry"), (1536 + 128, last)] {
+                let text: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                file[at..][..text.len()].copy_from_slice(&text);
+            }
+            file
+        };
+        let protected = Some("Password-protected Office document".to_owned());
+        assert_eq!(name(&office("EncryptedPackage"))?, protected);
+        assert_eq!(name(&office("WordDocument"))?, None);
+        assert_eq!(name(&office("EncryptedPackage")[..1024])?, None);
+        assert_eq!(name(b"7z\xbc\xaf\x27\x1c\0\x04")?.unwrap(), "7z archive");
+        assert_eq!(name(b"7z is a program")?, None);
+        Ok(())
     }
 }

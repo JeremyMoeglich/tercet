@@ -314,6 +314,15 @@ pub fn open(
             Err(e) => return Err(e.context("Cannot show table")),
         }
     }
+    if options.format == Format::Auto && format == Format::Hex {
+        for (side, source) in sources.iter_mut().enumerate() {
+            if let Some(source) = source
+                && let Some(closed) = source.closed()?
+            {
+                return Err(closed).context(Side(side));
+            }
+        }
+    }
     let nested = matches!(format, Format::Video | Format::Audio | Format::Archive);
     ensure!(
         entry.is_none() || !nested,
