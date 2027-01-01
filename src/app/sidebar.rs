@@ -378,12 +378,15 @@ impl App {
         {
             self.session.leave_text();
         }
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 43.),
-            Layout::left_to_right(Align::Center),
-            |ui| self.tree_header(ui),
-        );
-        if self.session.has_comparison() {
+        // What stands in it changes while files load. The list stays in place.
+        let tabs = self.session.has_comparison();
+        let size = vec2(ui.available_width(), if tabs { 43. } else { 48. });
+        let (_, rect) = ui.allocate_space(size);
+        let header = UiBuilder::new()
+            .max_rect(rect.with_max_y(rect.top() + 43.))
+            .layout(Layout::left_to_right(Align::Center));
+        self.tree_header(&mut ui.new_child(header));
+        if tabs {
             self.filter_field(ui);
         }
         self.list_notes(ui);
