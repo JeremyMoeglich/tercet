@@ -45,7 +45,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
 };
 use wire::{Receiver, START, Sender};
 
@@ -306,10 +305,14 @@ impl Server {
         let mut jobs = self.jobs.lock().unwrap();
         let Some(job) = jobs.get_mut(&id) else { return };
         job.stopped.store(true, Ordering::Relaxed);
+        let way = job.way.clone();
         // Whoever works on it says the last word once they notice.
-        if !job.working {
-            let job = jobs.remove(&id);
-            drop(jobs);
+        let ended = (!job.working).then(|| jobs.remove(&id));
+        drop(jobs);
+        // Nobody can be about to wait between these two.
+        drop(way.parts.lock().unwrap());
+        way.arrived.notify_all();
+        if let Some(job) = ended {
             let reply = Reply::new(id, false, Say::Cancelled);
             send(&mut self.out.lock().unwrap(), reply, &[]);
             drop(job);
@@ -389,8 +392,7 @@ impl Caller {
             }
             let mut way = self.way.parts.lock().unwrap();
             while way.iter().sum::<usize>() >= AHEAD && !self.stopped() {
-                let pause = Duration::from_millis(50);
-                way = self.way.arrived.wait_timeout(way, pause).unwrap().0;
+                way = self.way.arrived.wait(way).unwrap();
             }
             let mut out = self.server.out.lock().unwrap();
             if self.stopped() {

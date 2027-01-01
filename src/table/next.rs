@@ -288,7 +288,7 @@ impl Table {
         };
         if !ready {
             if let Some(wait) = SOON.checked_sub(next.start.elapsed()) {
-                ctx.request_repaint_after(wait + Duration::from_millis(10));
+                ctx.request_repaint_after(wait);
             }
             return None;
         }
