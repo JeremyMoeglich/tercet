@@ -567,7 +567,7 @@ impl Jobs {
     ) {
         self.background(self.scan.generation.current(), move |_| {
             let e = open().err()?;
-            Some(Event::Error(format!("Could not open {name} · {e}")))
+            Some(Event::Error(format!("Could not open {name} · {e:#}")))
         });
     }
     pub fn cancel(&self) {
@@ -727,7 +727,7 @@ impl Jobs {
                 Ok(message) => message.map(Event::Message),
                 Err(e) => {
                     let (label, path) = (action.label(), path.display());
-                    Some(Event::Error(format!("{label} · {path} · {e}")))
+                    Some(Event::Error(format!("{label} · {path} · {e:#}")))
                 }
             }
         });

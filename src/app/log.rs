@@ -247,7 +247,7 @@ impl Log {
                 })
             };
             let (mut rows, reviewed) =
-                found.map_err(|e| format!("Could not search the changes · {e}"))?;
+                found.map_err(|e| format!("Could not search the changes · {e:#}"))?;
             for row in &mut rows {
                 row.paths.sort_by_cached_key(|p| Purpose::of(p));
             }

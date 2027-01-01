@@ -166,7 +166,7 @@ impl Plan {
                     let blocked = available(&tree, &common)
                         .and_then(|_| can_switch(&tree, previous_review))
                         .err()
-                        .map(|e| e.to_string());
+                        .map(|e| format!("{e:#}"));
                     choices.push(Choice {
                         tree,
                         blocked,
@@ -196,7 +196,7 @@ impl Plan {
             if choice.blocked.is_some() && at_target(&goal, comparison, &choice.tree) {
                 choice.blocked = available(&choice.tree, &common)
                     .err()
-                    .map(|e| e.to_string());
+                    .map(|e| format!("{e:#}"));
             }
         }
         Ok(Self {

@@ -328,7 +328,7 @@ impl App {
         if self.preferences != self.saved && !ctx.input(|i| i.pointer.any_down()) {
             // Forgetting one is no reason to interrupt.
             if let Err(e) = self.preferences.save(&self.saved) {
-                eprintln!("Could not save preferences · {e}");
+                eprintln!("Could not save preferences · {e:#}");
             }
             self.saved = self.preferences.clone();
         }

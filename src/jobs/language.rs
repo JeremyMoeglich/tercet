@@ -87,7 +87,7 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
                     let stale = || ticket.stale();
                     let event = caught(|| navigate(&mut session, files, pos, target, stale));
                     let failed =
-                        |e: anyhow::Error| Event::Results(Err(e.to_string()), Origin::Words);
+                        |e: anyhow::Error| Event::Results(Err(format!("{e:#}")), Origin::Words);
                     emit(Some(&ticket), event.unwrap_or_else(failed));
                 }
             }

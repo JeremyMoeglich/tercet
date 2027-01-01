@@ -91,7 +91,7 @@ impl Scanner {
                     };
                     let id = scan.id.clone();
                     if let Err(e) = caught(|| worker.run(scan, cancel)) {
-                        let issue = (Issue::Scan, e.to_string());
+                        let issue = (Issue::Scan, format!("{e:#}"));
                         (worker.emit)(Some(&id), Event::Done(Some(issue)));
                     }
                 }

@@ -45,7 +45,6 @@ fn unreadable(path: &Path, error: &io::Error) -> anyhow::Error {
             Ok(target) => format!("Broken link to {}", target.display()),
             Err(_) => "No such file or folder".into(),
         },
-        io::ErrorKind::PermissionDenied => "Permission denied".into(),
         _ => error.to_string(),
     };
     problem(path, reason)
@@ -156,7 +155,7 @@ impl Name {
         let root = match git::repository(&folder) {
             Ok(root) => root,
             Err(_) if let Err(e) = path.metadata() => return Err(unreadable(&path, &e)),
-            Err(e) => bail!("Git revisions unavailable · {e}"),
+            Err(e) => bail!("Git revisions unavailable · {e:#}"),
         };
         let inside = path.strip_prefix(near).ok();
         let position = inside

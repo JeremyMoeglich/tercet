@@ -317,7 +317,7 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    ui.label(label(e.to_string(), DIM));
+                    ui.label(label(format!("{e:#}"), DIM));
                 }
             }
             return pick;

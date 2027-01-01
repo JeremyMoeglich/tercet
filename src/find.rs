@@ -42,17 +42,32 @@ impl Pattern {
         RegexBuilder::new(&self.expression())
             .case_insensitive(!self.case)
             .build()
-            .map_err(|e| fault(&e))
+            .map_err(|e| {
+                // On its own, it has nothing around it to blame.
+                let own = self.regex.then(|| regex::Regex::new(&self.query).err());
+                fault(&own.flatten().unwrap_or(e))
+            })
     }
 }
 
-/// What is wrong with an expression. The report around it repeats the
-/// pattern, along with what searching for whole words adds to it.
+/// What is wrong with an expression, and from where on. The report marks that
+/// on a line below the pattern.
 pub fn fault(error: &regex::Error) -> String {
     let report = error.to_string();
     let reason = report.rsplit("error: ").next().unwrap_or(&report);
     let (first, rest) = reason.split_at(reason.chars().next().map_or(0, char::len_utf8));
-    first.to_uppercase() + rest
+    let reason = first.to_uppercase() + rest;
+    let lines: Vec<_> = report.lines().collect();
+    let marked = lines.windows(2).find_map(|pair| {
+        let marks = pair[1].trim_end();
+        let only = marks.ends_with('^') && marks.trim_start_matches([' ', '^']).is_empty();
+        let at = marks.find('^').filter(|_| only)?;
+        Some(pair[0].chars().skip(at).collect::<String>())
+    });
+    match marked {
+        Some(text) if !text.is_empty() => format!("{reason} · {text}"),
+        _ => reason,
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -396,10 +411,10 @@ impl Input {
 #[test]
 fn a_wrong_expression_is_named_without_the_report() {
     let pattern = Pattern {
-        query: "(a|b".into(),
+        query: "a|(b".into(),
         word: true,
         regex: true,
         ..Default::default()
     };
-    assert_eq!(pattern.compile().unwrap_err(), "Unclosed group");
+    assert_eq!(pattern.compile().unwrap_err(), "Unclosed group · (b");
 }

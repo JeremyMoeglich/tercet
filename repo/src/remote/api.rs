@@ -7,16 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-// None if the command failed or took too long.
 fn answer(
     command: &mut Command,
     input: Option<Vec<u8>>,
     cancel: &impl Fn() -> bool,
-) -> Result<Option<Vec<u8>>> {
-    match request(command, input, cancel) {
-        Ok(out) => Ok(out.status.success().then_some(out.stdout)),
-        Err(e) if e.is::<NotStarted>() => Err(e),
-        Err(_) => Ok(None),
+) -> Result<Vec<u8>> {
+    let out = request(command, input, cancel)?;
+    ensure!(out.status.success(), "{}", complaint(&out));
+    Ok(out.stdout)
+}
+
+fn complaint(out: &Output) -> String {
+    match String::from_utf8_lossy(&out.stderr).trim() {
+        "" => out.status.to_string(),
+        text => text.to_owned(),
     }
 }
 
@@ -93,7 +97,7 @@ fn field<'a>(v: &'a Value, path: &str) -> Result<&'a str> {
 
 fn object(v: &Value, path: &str) -> Result<String> {
     let s = field(v, path)?;
-    ensure!(oid(s), "Invalid commit ID from server");
+    ensure!(oid(s), "The server sent “{s}” instead of a commit ID");
     Ok(s.into())
 }
 
@@ -281,11 +285,14 @@ impl Project {
                     }
                     if !main {
                         bail!(
-                            "Could not reach {host} with {cli} · Check {cli} auth login --hostname {host}"
+                            "Could not reach {host} with {cli} · {} · Check {cli} auth login --hostname {host}",
+                            complaint(&out)
                         );
                     }
                 }
-                _ if !main => bail!("Could not run {cli} for {host}"),
+                Err(e) if !main => {
+                    return Err(e.context(format!("Could not reach {host} with {cli}")));
+                }
                 _ => {}
             }
         }
@@ -320,8 +327,8 @@ impl Project {
             } else {
                 None
             };
-            let bytes = answer(&mut cmd, input, cancel)?
-                .with_context(|| format!("Could not reach {host} · Check the connection"))?;
+            let bytes = answer(&mut cmd, input, cancel)
+                .with_context(|| format!("Could not reach {host}"))?;
             let (body, status) = bytes.split_at(bytes.len().saturating_sub(3));
             let code = std::str::from_utf8(status)?.parse()?;
             match code {
@@ -338,15 +345,15 @@ impl Project {
         let mut helper = self.git(&std::env::temp_dir());
         helper.args(["-c", "credential.interactive=false", "credential", "fill"]);
         let input = format!("url={}.git\n\n", self.url());
-        let credentials =
-            answer(&mut helper, Some(input.into_bytes()), cancel)?.unwrap_or_default();
-        let password = std::str::from_utf8(&credentials)
-            .ok()
+        let credentials = answer(&mut helper, Some(input.into_bytes()), cancel);
+        let password = (credentials.as_deref().ok())
+            .and_then(|s| std::str::from_utf8(s).ok())
             .and_then(|s| s.lines().find_map(|s| s.strip_prefix("password=")))
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()));
         let Some(token) = password else {
+            let reason = (credentials.err()).map_or_else(String::new, |e| format!(" · {e:#}"));
             bail!(
-                "No HTTPS Git login for {host} · Configure a credential helper with a read token. An SSH key alone cannot list reviews"
+                "No HTTPS Git login for {host} · Configure a credential helper with a read token. An SSH key alone cannot list reviews{reason}"
             );
         };
         let header = if self.provider == GitLab {

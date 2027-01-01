@@ -150,7 +150,7 @@ pub fn reach() -> anyhow::Result<()> {
         } else {
             x11rb::connect(None).map(drop).map_err(anyhow::Error::from)
         };
-        result.map_err(|e| anyhow::anyhow!("{NO_DISPLAY}\n\n{e}"))?;
+        result.map_err(|e| anyhow::anyhow!("{NO_DISPLAY}\n\n{e:#}"))?;
     }
     Ok(())
 }

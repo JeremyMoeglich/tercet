@@ -177,7 +177,7 @@ impl App {
                     );
                 }
                 Err(e) => {
-                    self.picker.error = e.to_string();
+                    self.picker.error = format!("{e:#}");
                     return;
                 }
                 Ok(None) => {}
@@ -189,7 +189,7 @@ impl App {
 
     fn open_hosted(&mut self, ctx: &Context, remote: Remote, source: Option<Source>) {
         if let Err(e) = remote.validate() {
-            self.picker.error = e.to_string();
+            self.picker.error = format!("{e:#}");
         } else if let Some(source) = source {
             self.open_source(ctx, remote, source);
         } else {
@@ -487,7 +487,7 @@ impl App {
         let project = match project {
             Ok(p) => p,
             Err(e) => {
-                ui.label(label(e.to_string(), MINUS));
+                ui.label(label(format!("{e:#}"), MINUS));
                 return None;
             }
         };

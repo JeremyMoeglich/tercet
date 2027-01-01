@@ -285,7 +285,7 @@ pub fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
     let outputs = [a.output(), b.output()];
     std::thread::spawn(move || {
         let result = caught(|| publish_aligned(&input, &outputs, comparison)).flatten();
-        let result = result.map_err(|e| e.to_string());
+        let result = result.map_err(|e| format!("{e:#}"));
         for output in outputs {
             output.end(result.clone());
         }

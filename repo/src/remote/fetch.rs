@@ -168,9 +168,10 @@ impl Project {
         Ok(refs)
     }
 
-    // The first complaint names the cause and later ones follow from it.
+    // The first complaint names the cause and later ones follow from it. The
+    // rest of what Git says comes below.
     fn failure(&self, what: &str, error: &anyhow::Error) -> anyhow::Error {
-        let text = error.to_string();
+        let text = format!("{error:#}");
         let reason = text
             .lines()
             .find_map(|line| {
@@ -183,11 +184,16 @@ impl Project {
             });
         let reason = reason.strip_prefix("remote error: ").unwrap_or(reason);
         let login = ["could not read", "Authentication failed", "error: 403"];
+        let mut message = format!("{what} · {reason}");
         if login.iter().any(|part| reason.contains(part)) {
-            anyhow::anyhow!("{what} · Check HTTPS Git access to {}", self.url())
-        } else {
-            anyhow::anyhow!("{what} · {reason}")
+            message = format!("{message} · Check HTTPS Git access to {}", self.url());
         }
+        for line in text.lines().filter(|line| !line.ends_with(reason)) {
+            if !["", "remote:"].contains(&line.trim()) {
+                message = format!("{message}\n{line}");
+            }
+        }
+        anyhow::anyhow!("{message}")
     }
 
     pub(super) fn branches(&self, cancel: impl Fn() -> bool) -> Result<Listing> {
@@ -495,11 +501,11 @@ fn a_failed_fetch_gives_the_reason_of_the_server() -> Result<()> {
         ),
         (
             "error: RPC failed; curl 28 Operation too slow\nfatal: expected flush after ref listing",
-            "RPC failed; curl 28 Operation too slow",
+            "RPC failed; curl 28 Operation too slow\nfatal: expected flush after ref listing",
         ),
         (
             "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled",
-            "Check HTTPS Git access to https://gitlab.com/group/project",
+            "could not read Username for 'https://gitlab.com': terminal prompts disabled · Check HTTPS Git access to https://gitlab.com/group/project",
         ),
     ] {
         let error = project.failure("Could not fetch", &anyhow::anyhow!(stderr));

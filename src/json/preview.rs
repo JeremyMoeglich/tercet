@@ -377,7 +377,7 @@ impl Preview {
                         json: false,
                     });
                 }
-                Code::json(text, records, cancel).map_err(|e| e.to_string())
+                Code::json(text, records, cancel).map_err(|e| format!("{e:#}"))
             };
             self.output[side] = if raw.len() > SMALL
                 || other.len() > SMALL

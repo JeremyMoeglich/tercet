@@ -199,10 +199,11 @@ impl Location {
                 let result = crate::process::collect(&mut cmd, None, LIMIT, cancel)?;
                 match result.status.code() {
                     Some(0) => (),
-                    Some(22) => bail!("Schema not available at this address"),
-                    Some(28) => bail!("Schema request timed out"),
                     Some(63) => bail!("Schema exceeds 4 MiB"),
-                    _ => bail!("Could not load schema · Check address and connection"),
+                    _ => bail!(
+                        "Could not load {url} · {}",
+                        String::from_utf8_lossy(&result.stderr).trim()
+                    ),
                 }
                 result.stdout
             }

@@ -75,7 +75,7 @@ impl Kept {
     /// What to say about them, if that is news.
     fn news(&mut self, s: &Snapshot) -> Vec<Say> {
         if let Err(e) = self.marks.save() {
-            let e = format!("Could not save review marks · {e}");
+            let e = format!("Could not save review marks · {e:#}");
             return vec![Say::Failed(e)];
         }
         // They would be gone for a moment.
@@ -130,7 +130,7 @@ pub fn start(call: &Caller, location: Location, marks: bool) -> Result<Answer> {
     });
     call.keep(Open::Follow(follow.clone()));
     if marks && let Err(e) = follow.own() {
-        call.say(Say::Failed(format!("Review marks won’t be saved · {e}")));
+        call.say(Say::Failed(format!("Review marks won’t be saved · {e:#}")));
     }
     let preview = Preview {
         worktrees: Places::load().worktrees(),
@@ -282,7 +282,7 @@ impl Follow {
             .marks
             .read(&self.call.server.here.marks, &self.location)
         {
-            let e = format!("Review marks won’t be saved · {e}");
+            let e = format!("Review marks won’t be saved · {e:#}");
             self.call.say(Say::Failed(e));
         }
         if !arrived.is_empty() {

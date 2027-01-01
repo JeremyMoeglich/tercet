@@ -281,7 +281,7 @@ impl Marks {
             };
             crate::git::index(root, &Compare::commit(commit.id.clone()))
                 .and_then(|s| self.follow(dir, &to, &s))
-                .map_err(|e| anyhow!("Could not keep review marks for a commit · {e}"))?;
+                .map_err(|e| anyhow!("Could not keep review marks for a commit · {e:#}"))?;
         }
         Ok(())
     }

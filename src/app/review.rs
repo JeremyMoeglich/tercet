@@ -276,7 +276,7 @@ impl App {
             return;
         }
         if let Err(e) = r.marks.read(&crate::marks::dir(), &r.location) {
-            self.warn(format!("Review marks won’t be saved · {e}"));
+            self.warn(format!("Review marks won’t be saved · {e:#}"));
         }
     }
 
@@ -291,7 +291,7 @@ impl App {
 
     pub(super) fn save_marks(&mut self) {
         if let Err(e) = self.session.marks.save() {
-            self.warn(format!("Could not save review marks · {e}"));
+            self.warn(format!("Could not save review marks · {e:#}"));
         }
     }
 

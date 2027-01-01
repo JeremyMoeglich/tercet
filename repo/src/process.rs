@@ -142,7 +142,10 @@ pub fn all(limit: u64) -> impl FnOnce(ChildStdout) -> Result<(Vec<u8>, bool)> {
     move |out| {
         let mut bytes = vec![];
         out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= limit, "Response too large");
+        ensure!(
+            bytes.len() as u64 <= limit,
+            "Response larger than {limit} bytes"
+        );
         Ok((bytes, false))
     }
 }

@@ -51,14 +51,19 @@ fn preserve_attributes(current: &fs::File, temp: &fs::File) -> Result<()> {
     };
     for (key, value) in attributes(current)? {
         if inherited.remove(&key).as_ref() != Some(&value) {
-            ensure!(editable(&key), "Cannot preserve protected file metadata");
+            ensure!(
+                editable(&key),
+                "Cannot preserve the protected attribute {}",
+                String::from_utf8_lossy(&key)
+            );
             fsetxattr(temp, key.as_slice(), &value, XattrFlags::empty())?;
         }
     }
     for key in inherited.keys() {
         ensure!(
             editable(key),
-            "Cannot replace a file with different protected metadata"
+            "Cannot replace a file without the protected attribute {}",
+            String::from_utf8_lossy(key)
         );
         fremovexattr(temp, key.as_slice())?;
     }

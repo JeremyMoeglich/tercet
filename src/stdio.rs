@@ -59,7 +59,7 @@ pub fn run() -> Result<()> {
     let here = Here {
         marks: marks::dir(),
         windows: windows
-            .inspect_err(|e| eprintln!("Could not look for windows · {e}"))
+            .inspect_err(|e| eprintln!("Could not look for windows · {e:#}"))
             .ok(),
     };
     serve(std::io::stdin().lock(), output()?, here)

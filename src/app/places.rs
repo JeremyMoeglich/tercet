@@ -279,7 +279,7 @@ impl App {
         }
         let location = self.session.origin().clone();
         if let Err(e) = self.places.update(|list| Places::activate(list, location)) {
-            self.warn(format!("Could not save recent places · {e}"));
+            self.warn(format!("Could not save recent places · {e:#}"));
         }
     }
 
@@ -426,7 +426,7 @@ impl App {
                     self.hand_over(location, file);
                     return false;
                 }
-                Err(e) => self.warn(format!("Could not reserve this place · {e}")),
+                Err(e) => self.warn(format!("Could not reserve this place · {e:#}")),
             }
         }
         self.close();
@@ -584,7 +584,7 @@ impl App {
                 entry.saved.push(view);
             }
         }) {
-            self.warn(format!("Could not save comparison · {e}"));
+            self.warn(format!("Could not save comparison · {e:#}"));
         }
     }
 
@@ -612,14 +612,14 @@ impl App {
                 Places::trim(list);
             }
         }) {
-            self.warn(format!("Could not update pin · {e}"));
+            self.warn(format!("Could not update pin · {e:#}"));
         }
     }
 
     fn forget(&mut self, ctx: &Context, entry: Entry) {
         let place = entry.location.place();
         if let Err(e) = self.places.update(|list| list.retain(|e| !e.is(&place))) {
-            self.picker.error = e.to_string();
+            self.picker.error = format!("{e:#}");
             return;
         }
         self.recent.forget(&place);
@@ -654,7 +654,7 @@ impl App {
                 list.push(entry.clone());
             }
         }) {
-            self.warn(e.to_string());
+            self.warn(format!("{e:#}"));
             self.forgotten = Some(entry);
             return;
         }

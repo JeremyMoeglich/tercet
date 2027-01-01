@@ -220,7 +220,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     let list = caught(|| list(&f, cancel, visit));
                     let (tree, rows, groups) = list.unwrap_or_else(|e| {
                         let mut tree = Tree::default();
-                        tree.warning = Some(e.to_string());
+                        tree.warning = Some(format!("{e:#}"));
                         (tree, vec![], vec![])
                     });
                     if cancel() {
@@ -252,7 +252,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
             }
             let error = subscribe(&mut observer, &dirs, &open, since)
                 .err()
-                .map(|e| e.to_string())
+                .map(|e| format!("{e:#}"))
                 .or_else(|| limited.then(|| format!("Watching up to {MAX_DIRS} folders")));
             emit(Some(&id), Event::DiskWatch(error));
         }

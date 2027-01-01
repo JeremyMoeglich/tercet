@@ -146,7 +146,7 @@ impl Side {
                 }
                 (_, None) => unreachable!("only files are read in place"),
             });
-            index.end(result.flatten().map_err(|e| e.to_string()));
+            index.end(result.flatten().map_err(|e| format!("{e:#}")));
         });
         Ok(side)
     }

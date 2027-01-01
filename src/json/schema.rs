@@ -343,7 +343,7 @@ impl Reader {
             Ok(())
         })();
         if let Err(e) = result {
-            help.note = short(&e.to_string(), 220);
+            help.note = format!("{e:#}");
         }
         Some(help)
     }

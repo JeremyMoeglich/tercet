@@ -124,7 +124,7 @@ fn reserve(
         Ok(registry) => registry,
         // Reading files is still useful without finding other windows.
         Err(e) => {
-            eprintln!("Could not look for other windows · {e}");
+            eprintln!("Could not look for other windows · {e:#}");
             return Ok(Some((None, None)));
         }
     };

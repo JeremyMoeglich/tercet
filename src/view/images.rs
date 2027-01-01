@@ -339,7 +339,7 @@ pub fn paint_picture(
             let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
             painter.image(id, crop, whole, Color32::WHITE);
         }
-        Err(err) => problem(painter, image.intersect(cell), &err.to_string()),
+        Err(err) => problem(painter, image.intersect(cell), &format!("{err:#}")),
     }
 }
 

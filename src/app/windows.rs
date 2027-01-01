@@ -198,7 +198,7 @@ impl App {
             match self.owner.ask(&mut handover.request) {
                 Ok(sent) => handover.sent = Some(sent),
                 Err(e) => {
-                    self.warn(format!("Could not reach the other window · {e}"));
+                    self.warn(format!("Could not reach the other window · {e:#}"));
                     return;
                 }
             }

@@ -864,7 +864,7 @@ impl App {
                 .filter(|h| !h.external)
                 .and_then(|h| save::open(r.location.root()?, &h.relative()).err());
             if let Some(e) = refused {
-                return e.to_string();
+                return format!("{e:#}");
             }
             if t.lines[1].iter().any(|l| l.raw.contains('�')) {
                 "Files with invalid UTF-8, shown as �, are read-only"
