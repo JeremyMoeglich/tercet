@@ -199,8 +199,8 @@ impl Cell {
 
 impl Field {
     /// The type and the table it refers to are shown only if they fit.
-    /// Returns where the text begins.
-    fn paint(&self, painter: &Painter, rect: Rect, numeric: bool, selected: bool) -> f32 {
+    /// Returns where the text begins, and whether the name itself is cut short.
+    fn paint(&self, painter: &Painter, rect: Rect, numeric: bool, selected: bool) -> (f32, bool) {
         let (sign, color) = match self.side {
             Some(0) => ("− ", MINUS),
             Some(_) => ("+ ", PLUS),
@@ -211,6 +211,7 @@ impl Field {
         job.append(&format!("{sign}{}", self.name), 0., format(color));
         job.wrap = text::TextWrapping::truncate_at_width(rect.width());
         let mut galley = painter.layout_job(job.clone());
+        let cut = galley.elided;
         let link = self.link.as_ref().map(|link| format!("→ {}", link.table));
         for text in [Some(&self.kind), link.as_ref()].into_iter().flatten() {
             job.append(text, 10., format(GUTTER));
@@ -223,7 +224,7 @@ impl Field {
         let align = [Align2::LEFT_CENTER, Align2::RIGHT_CENTER][usize::from(numeric)];
         let at = align.align_size_within_rect(galley.size(), rect).min;
         painter.galley(at, galley, color);
-        at.x
+        (at.x, cut)
     }
 
     fn describe(&self, referrers: &[&str]) -> String {
@@ -414,7 +415,8 @@ impl Table {
                 let title = fit(ui, &s.name, (ui.available_width() / 3.).min(193.));
                 if self.sheets.len() > 1 {
                     let below = ui.ctx().content_rect().bottom() - ui.max_rect().bottom();
-                    ComboBox::from_id_salt("sheet")
+                    let cut = title != *s.name;
+                    let sheets = ComboBox::from_id_salt("sheet")
                         .selected_text(title)
                         .height(below - 30.)
                         .show_ui(ui, |ui| {
@@ -437,6 +439,9 @@ impl Table {
                                 menu_value(ui, &mut current, i, label(title, color));
                             }
                         });
+                    if cut {
+                        sheets.response.on_hover_text(s.name.as_ref());
+                    }
                 } else {
                     ui.label(label(title, FG)).on_hover_text(s.name.as_ref());
                     ui.separator();
@@ -505,7 +510,17 @@ impl Table {
                     texts.push(format!("{count} changes"));
                 }
                 let width = widest(ui, &texts);
+                let pager = s.rows.pager().filter(|pager| pager.capped());
                 steady(ui, label(status, DIM), width).on_hover_text(match self.kind {
+                    _ if pager.is_some_and(|pager| !pager.keyed()) => {
+                        "A view has no key to go on from, so it ends here. Filter it to see other rows."
+                    }
+                    _ if pager.is_some() => {
+                        "The values of this column are too large to sort. Filter the rows first, or click the heading again for their own order."
+                    }
+                    Input::Database if self.compare && s.note.is_some() => {
+                        "Show only one version to see all of its rows."
+                    }
                     Input::Workbook => {
                         "Cells and saved formulas only. See Archive for other workbook changes."
                     }
@@ -1269,17 +1284,14 @@ impl Table {
                 let seen = rect.intersect(cells.clip_rect());
                 let id = ui.scope_id().with(("field", c.index));
                 let hovered = ui.rect_contains_pointer(seen);
-                if seen.is_positive() {
-                    let heading = ui.interact(seen, id, Sense::click());
-                    if sorts && heading.clicked() {
-                        clicked = Some(c.index);
-                    }
-                    if text_menu::opened(&heading).is_some() {
-                        chosen = self.heading_menu(&heading, c.index).or(chosen);
-                    }
-                    if let Some(field) = field.filter(|f| hovered && !f.kind.is_empty()) {
-                        heading.on_hover_text(field.describe(&self.referrers(pos.sheet, c.index)));
-                    }
+                let heading = (seen.is_positive()).then(|| ui.interact(seen, id, Sense::click()));
+                if sorts && heading.as_ref().is_some_and(Response::clicked) {
+                    clicked = Some(c.index);
+                }
+                if let Some(heading) = &heading
+                    && text_menu::opened(heading).is_some()
+                {
+                    chosen = self.heading_menu(heading, c.index).or(chosen);
                 }
                 if selected || hovered && sorts {
                     cells.rect_filled(rect, 0, HOVER);
@@ -1287,8 +1299,14 @@ impl Table {
                 let mut start = None;
                 if let Some(field) = field {
                     let room = rect.shrink2(vec2(9., 0.));
-                    let at = field.paint(&cells, room, c.numeric, selected);
+                    let (at, cut) = field.paint(&cells, room, c.numeric, selected);
                     start = c.numeric.then_some(at);
+                    if let Some(heading) = heading
+                        && hovered
+                        && (cut || !field.kind.is_empty())
+                    {
+                        heading.on_hover_text(field.describe(&self.referrers(pos.sheet, c.index)));
+                    }
                 } else {
                     cells.text(
                         rect.center(),

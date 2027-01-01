@@ -8,7 +8,7 @@ use super::{
     pairs::Pairs,
 };
 use crate::work::caught;
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use eframe::egui::Context;
 use rusqlite::{
     params_from_iter,
@@ -763,11 +763,14 @@ impl Pager {
     ) -> Result<()> {
         let (start, end) = range.into_inner();
         if !self.keyed() {
-            let count = UNKEYED.min(end.saturating_add(1)).saturating_sub(start);
+            // One more tells whether these are all.
+            let count = (UNKEYED + 1).min(end.saturating_add(1));
+            let count = count.saturating_sub(start);
             let tail = format!("LIMIT {count} OFFSET {start}");
             let sql = self.select(&self.columns, &[], true, &tail);
             return self.query(&sql, &[], &self.patience(None), &mut |i, r| {
                 ensure!(!cancel(), "Cancelled");
+                ensure!(start + i < UNKEYED, "A view is read up to row {UNKEYED}");
                 visit(start + i, &row(start + i, r, cut, 0)?)
             });
         }
@@ -800,7 +803,8 @@ impl Pager {
         }
         self.reach(0, &Limit::default(), cancel)?;
         let Some(sorted) = self.state.lock().unwrap().sorted.clone() else {
-            return self.each(0..=PAGE - 1, cut, cancel, visit);
+            self.each(0..=PAGE - 1, cut, cancel, visit)?;
+            bail!("Too large to sort");
         };
         let mut rows = vec![0; sorted.places.len()];
         for (row, place) in sorted.places.iter().enumerate() {

@@ -692,12 +692,12 @@ impl Table {
         for side in [1, 0] {
             let Some(s) = &mut inputs[side] else { continue };
             // Differences and formulas need everything.
-            ensure!(s.size <= read::SIZE, "Input exceeds 32 MiB");
+            ensure!(s.size <= read::SIZE, "Workbook exceeds 256 MiB");
             // A stream has no known end. Read one byte past the table
             // budget at most, leaving the rest available to the pager.
             s.buffer_up_to(read::SIZE).context(Side(side))?;
             let bytes = &s.prefix;
-            ensure!(bytes.len() as u64 <= read::SIZE, "Input exceeds 32 MiB");
+            ensure!(bytes.len() as u64 <= read::SIZE, "Workbook exceeds 256 MiB");
             if bytes.is_empty() && compare {
                 continue;
             }
@@ -1002,15 +1002,16 @@ impl Cells {
         let mut whole = s.columns.len() > 1 && cols.clone().count() == s.columns.len();
         let surveyed;
         if self.all || whole {
+            // A view that isn't shown to its end isn't copied to its end.
+            if self.all && !s.rows.pager().is_some_and(|pager| pager.capped()) {
+                rows = *rows.start()..=usize::MAX;
+            }
             if let Rows::Records(records) = &s.rows {
                 // These rows can have columns that nobody has seen yet.
                 let last = if self.all { usize::MAX } else { *rows.end() };
                 records.surveyed(&cancel, |survey| survey.records > last)?;
                 surveyed = s.surveyed();
                 s = &surveyed;
-                if self.all {
-                    rows = *rows.start()..=usize::MAX;
-                }
             }
             cols = 0..=s.columns.len() - 1;
             whole = s.columns.len() > 1;
@@ -1087,8 +1088,11 @@ fn search(
             if cancel() {
                 return found;
             }
-            if let (None, Err(error)) = (s.rows.pager(), result) {
-                found.partly = Some(format!("{error:#}"));
+            if let Err(error) = result {
+                let name = [&*s.name, " · "].concat();
+                let name = if s.name.is_empty() { "" } else { &name };
+                let text = format!("Not all rows were searched · {name}{error:#}");
+                found.partly.get_or_insert(text);
             }
         }
         found.hits.sort_unstable();

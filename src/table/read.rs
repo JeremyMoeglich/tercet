@@ -1,12 +1,16 @@
 //! Bound memory by the data present, never by the coordinates of the last cell.
 use super::{Kind, Row, SheetData, Value};
+use crate::pages::EXPANDED_LIMIT;
 use anyhow::{Context, Result, ensure};
 use calamine::{Data, DataRef, Reader, SheetType, Xlsx};
 use std::io::{Cursor, Read};
 
-pub(super) const SIZE: u64 = 32 << 20;
-pub(super) const MAX_COLS: usize = 16_384;
-const MAX_CELLS: usize = 500_000;
+/// A workbook is held in memory as a whole, at about 100 bytes a cell.
+pub(super) const SIZE: u64 = 256 << 20;
+const TEXT: usize = 512 << 20;
+const MAX_CELLS: usize = 5_000_000;
+/// Excel has no more.
+const MAX_COLS: u32 = 16_384;
 
 #[derive(Default)]
 pub(super) struct Budget {
@@ -18,8 +22,8 @@ impl Budget {
         self.cells += 1;
         self.text += bytes;
         ensure!(
-            self.cells <= MAX_CELLS && self.text <= SIZE as usize,
-            "Table exceeds 500,000 cells or 32 MiB of text"
+            self.cells <= MAX_CELLS && self.text <= TEXT,
+            "Table exceeds 5,000,000 cells or 512 MiB of text"
         );
         Ok(())
     }
@@ -44,15 +48,12 @@ fn verify(data: &[u8], cancel: &dyn Fn() -> bool, parts: &mut Parts, side: usize
     if sheets.is_none_or(|i| zip.by_index_data(i).is_ok_and(|part| part.encrypted())) {
         return Err(NotWorkbook.into());
     }
-    ensure!(
-        zip.len() <= 4096 && !zip.has_duplicate_names(),
-        "Too many or duplicate workbook parts"
-    );
-    let mut remaining = 64 << 20;
+    ensure!(!zip.has_duplicate_names(), "Duplicate workbook parts");
+    let mut remaining = EXPANDED_LIMIT;
     let mut buf = vec![0u8; 65536];
     for i in 0..zip.len() {
         let mut part = zip.by_index(i)?;
-        ensure!(part.size() <= remaining, "Workbook expands beyond 64 MiB");
+        ensure!(part.size() <= remaining, "Workbook expands beyond 1 GiB");
         if !part.is_dir() {
             parts.entry(part.name()?.into()).or_default()[side] = Some((part.size(), part.crc32()));
         }
@@ -116,10 +117,7 @@ pub(super) fn workbook(
         .filter(|s| s.typ == SheetType::WorkSheet)
         .map(|s| s.name.clone())
         .collect::<Vec<_>>();
-    ensure!(
-        !sheets.is_empty() && sheets.len() <= 256,
-        "Expected 1 to 256 worksheets"
-    );
+    ensure!(!sheets.is_empty(), "No worksheets found");
     let mut result = SheetData::new();
     let mut budget = Budget::default();
     for name in sheets {
@@ -133,10 +131,7 @@ pub(super) fn workbook(
                 continue;
             }
             let (r, col) = c.pos;
-            ensure!(
-                r < 1_048_576 && (col as usize) < MAX_COLS,
-                "Invalid cell coordinates"
-            );
+            ensure!(r < 1_048_576 && col < MAX_COLS, "Invalid cell coordinates");
             let v = excel(c.value, c.formula);
             budget.add(v.text.len() + v.formula.as_ref().map_or(0, |f| f.len()))?;
             if rows.last().is_none_or(|last| last.number != r + 1) {
