@@ -2681,7 +2681,8 @@ fn two_folders_can_be_searched_and_patched_like_revisions() -> Result<()> {
     }
     run(&old, &["init"]);
     fs::write(dir.path().join("patch"), &patch)?;
-    run(&old, &["apply", "../patch"]);
+    // Git for Windows would also change the line endings.
+    run(&old, &["-c", "core.autocrlf=false", "apply", "../patch"]);
     assert_eq!(
         fs::read(old.join("src/a b.rs"))?,
         fs::read(new.join("src/a b.rs"))?

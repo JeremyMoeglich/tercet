@@ -705,7 +705,8 @@ fn live_notifications_coalesce_writes() -> Result<()> {
 #[test]
 fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result<()> {
     let dir = sample();
-    let root = dir.path();
+    // The temporary folder of macOS is behind a link.
+    let root = &dunce::canonicalize(dir.path())?;
     let cmp = Compare {
         base: "refs/heads/main".into(),
         target: "refs/heads/feature".into(),
