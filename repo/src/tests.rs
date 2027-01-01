@@ -454,7 +454,7 @@ fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> R
     // Commits still arrive from other worktrees.
     let mut watch = None;
     Watch::sync(&mut watch, &s, &branch, SystemTime::now(), &|| false)?;
-    let feat = main.join(".git/refs/heads/feat").canonicalize()?;
+    let feat = dunce::canonicalize(main.join(".git/refs/heads/feat"))?;
     let moved = Changes::Paths([(feat, false)].into());
     assert!(watch.unwrap().relevant(&s, moved).is_some());
 
