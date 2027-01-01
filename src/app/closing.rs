@@ -75,7 +75,7 @@ impl App {
             ui.label(label("Tercet closes when this is done", DIM));
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                stay = button(ui, "Keep open", true).clicked();
+                stay = button(ui, "Keep open", false).clicked();
                 stop =
                     self.transfer.saves() && button(ui, "Stop saving and close", false).clicked();
             });
