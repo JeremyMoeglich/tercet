@@ -552,8 +552,7 @@ impl Server {
 
     fn call(&mut self, method: &str, params: Value, cancel: &impl Fn() -> bool) -> Result<Value> {
         let end = Instant::now() + patience(method);
-        for attempt in 0..3 {
-            ensure!(!cancel(), "Cancelled");
+        loop {
             self.request(method, &params)?;
             let v = match self.reply(end, cancel) {
                 Ok(v) => v,
@@ -562,15 +561,14 @@ impl Server {
                     return Err(e);
                 }
             };
-            // Rust's initial project reload can invalidate a request
-            // already in flight, even when the file itself didn't change.
-            if attempt < 2 && matches!(v["error"]["code"].as_i64(), Some(-32801 | -32802)) {
+            // These two ask for the same request again. Something else than this
+            // file changed meanwhile, as when the project is still loading.
+            if matches!(v["error"]["code"].as_i64(), Some(-32801 | -32802)) {
                 continue;
             }
             ensure!(v["error"].is_null(), "{}", v["error"]);
             return Ok(v["result"].clone());
         }
-        bail!("Language server busy")
     }
 
     fn settle(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<()> {
@@ -1066,7 +1064,11 @@ mod tests {
             progress("begin"),
             json!({"id":2,"result":[]}),
             progress("end"),
-            json!({"id":3,"result":["found"]}),
+            json!({"id":3,"error":{"code":-32801}}),
+            json!({"id":4,"error":{"code":-32801}}),
+            json!({"id":5,"error":{"code":-32802}}),
+            json!({"id":6,"error":{"code":-32801}}),
+            json!({"id":7,"result":["found"]}),
         ] {
             let text = message.to_string();
             let len = text.len();
