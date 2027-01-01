@@ -149,11 +149,8 @@ fn probe(file: &mut File, ffprobe: &std::path::Path, cancel: &dyn Fn() -> bool) 
         "-i",
         "fd:",
     ]);
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let response = process::collect(&mut cmd, None, 1 << 20, || {
-        cancel() || Instant::now() > deadline
-    })
-    .context("Could not read the tracks")?;
+    let response =
+        process::collect(&mut cmd, None, 1 << 20, cancel).context("Could not read the tracks")?;
     if !response.status.success() {
         return Err(failed(&response.stderr));
     }
