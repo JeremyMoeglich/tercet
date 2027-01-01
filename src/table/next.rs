@@ -175,13 +175,18 @@ impl Table {
     /// Ascending, then descending, then as the file has it.
     pub(super) fn sort(&mut self, ctx: &Context, col: u16) {
         let sheet = self.selection.sheet;
-        let (filter, order) = self.wanted(sheet);
+        let order = self.wanted(sheet).1;
         let order = match order.filter(|o| o.col == col) {
             None => Some(false),
             Some(order) => (!order.descending).then_some(true),
         };
         let order = order.map(|descending| Order { col, descending });
-        let filter = filter.map(str::to_owned);
+        self.arrange(ctx, order);
+    }
+
+    pub(super) fn arrange(&mut self, ctx: &Context, order: Option<Order>) {
+        let sheet = self.selection.sheet;
+        let filter = self.wanted(sheet).0.map(str::to_owned);
         let filter = filter.as_deref();
         self.request(Some(ctx), sheet, filter, order, Goal::Sort, None);
     }

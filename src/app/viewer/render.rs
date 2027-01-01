@@ -1,10 +1,7 @@
 //! Paint the active document and dispatch its actions. Each viewer owns
 //! its local interactions. Crossing files and scheduling I/O belong here.
 use super::*;
-use crate::{
-    document::{Text, media::Picture},
-    view::images::ImageAction,
-};
+use crate::{document::Text, view::images::ImageAction};
 
 impl App {
     pub(in crate::app) fn viewer(&mut self, ui: &mut Ui) {
@@ -25,12 +22,23 @@ impl App {
         }
         let active = self.active();
         let pointer = self.pointer(ui);
+        let files = self.file_items();
         if !matches!(
             self.session.doc,
             Some(Document::Images(_) | Document::Pdf(_) | Document::Markdown(_))
         ) {
             self.frames.keep(|_| false);
         }
+        let labels = session::file_labels(
+            &self.session.location,
+            Some(&hit),
+            self.session.s.as_deref(),
+        );
+        let text = if self.session.formatted_return() {
+            "Show in formatted JSON"
+        } else {
+            "Show in source"
+        };
         match &mut self.session.doc {
             Some(Document::Text(t)) => {
                 let t = t.clone();
@@ -44,12 +52,21 @@ impl App {
                 }
             }
             Some(Document::Archive(dir)) => {
-                if let Some(name) =
-                    self.session
-                        .archive
-                        .show(ui, dir, &self.icons, &self.foil, active)
-                {
-                    self.visit_member(Some(name), self.session.archive.path.len(), Jump::Start);
+                let place = &mut self.session.archive;
+                let chosen = place.show(ui, dir, &self.icons, &self.foil, labels, active);
+                use archive::Choice;
+                match chosen {
+                    Some((Choice::Open, name)) => {
+                        let depth = self.session.archive.path.len();
+                        self.visit_member(Some(name), depth, Jump::Start);
+                    }
+                    Some((Choice::CopyPath, name)) => {
+                        self.copy_path(ui.ctx(), name.to_string());
+                    }
+                    Some((Choice::Save(side), name)) => {
+                        self.save_copy(ui.ctx(), side, Some(name));
+                    }
+                    None => (),
                 }
             }
             Some(Document::Table(table)) => {
@@ -96,12 +113,13 @@ impl App {
             }
             Some(Document::Json(explorer)) => {
                 let find = &mut self.session.view.find;
-                explorer.show(
+                let source = explorer.show(
                     ui,
                     &self.icons,
                     &self.foil,
                     find,
                     &mut self.transfer,
+                    text,
                     active,
                 );
                 let field = explorer.schema_request();
@@ -109,25 +127,25 @@ impl App {
                 if let Some(request) = field {
                     self.request_schema(&hit, request);
                 }
+                if source {
+                    self.run(ui.ctx(), commands::Action::ExploreJson);
+                }
             }
             Some(Document::Images(_)) => self.draw_picture(ui, &hit, None),
             Some(Document::Pdf(pages)) => {
-                let copy = pages.show(
+                let action = pages.show(
                     ui,
                     &mut self.preferences,
                     &self.jobs.pictures,
                     &mut self.frames,
                     &self.icons,
-                    session::file_labels(
-                        &self.session.location,
-                        Some(&hit),
-                        self.session.s.as_deref(),
-                    ),
+                    labels,
                     active,
                     pointer,
+                    &files,
                 );
                 self.session.follow_viewer();
-                self.copy_picture(ui.ctx(), copy);
+                self.image_action(ui.ctx(), action);
             }
             Some(Document::Missing) => {
                 ui.vertical_centered(|ui| self.missing_file(ui));
@@ -157,6 +175,7 @@ impl App {
     /// In full screen, with how much there is to see of its controls.
     pub(in crate::app) fn draw_picture(&mut self, ui: &mut Ui, hit: &Hit, full: Option<f32>) {
         let (active, pointer) = (self.active(), self.pointer(ui));
+        let files = self.file_items();
         let Some(Document::Images(pics)) = &mut self.session.doc else {
             return;
         };
@@ -170,6 +189,7 @@ impl App {
             active,
             pointer,
             full,
+            files,
         }
         .show(
             ui,
@@ -182,13 +202,7 @@ impl App {
         match result {
             Ok(action) => {
                 self.session.block = pics.position();
-                match action {
-                    Some(ImageAction::Copy(picture)) => self.copy_picture(ui.ctx(), Some(picture)),
-                    Some(ImageAction::FullScreen) => {
-                        self.run(ui.ctx(), commands::Action::FullScreen)
-                    }
-                    None => (),
-                }
+                self.image_action(ui.ctx(), action);
             }
             Err(error) => {
                 self.session.doc = Some(Document::Error {
@@ -200,10 +214,15 @@ impl App {
         }
     }
 
-    fn copy_picture(&mut self, ctx: &Context, picture: Option<Arc<Picture>>) {
-        if let Some(picture) = picture {
-            let textures = self.frames.textures().clone();
-            self.transfer.picture(ctx, picture, textures);
+    fn image_action(&mut self, ctx: &Context, action: Option<ImageAction>) {
+        match action {
+            Some(ImageAction::Copy(picture)) => {
+                let textures = self.frames.textures().clone();
+                self.transfer.picture(ctx, picture, textures);
+            }
+            Some(ImageAction::FullScreen) => self.run(ctx, commands::Action::FullScreen),
+            Some(ImageAction::File(action, side)) => self.file_action(ctx, action, side),
+            None => (),
         }
     }
 

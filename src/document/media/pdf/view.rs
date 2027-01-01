@@ -1,24 +1,36 @@
 //! Scrolling through the pages and drawing those on screen.
 use super::{GAP, Preview};
 use crate::{
-    document::media::{Frames, Picture, worker::Worker},
+    document::media::{Frames, worker::Worker},
     icons::{Icon, Icons},
     keys,
     preferences::Preferences,
+    text_menu::{self, FileAction, Item},
     theme::{DIFF, DIM, MINUS, PLUS, label},
     view::{
         HEIGHT, Zoom,
         images::{
-            CONTROLS, MARGIN, Panes, caption, copy_requested, frame, outline, paint_picture,
-            problem,
+            CONTROLS, Files, ImageAction, MARGIN, Panes, caption, copy_requested, file_items,
+            frame, layout_item, outline, paint_picture, problem,
         },
     },
 };
 use eframe::egui::*;
-use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Copy,
+    Zoom,
+    Layout,
+    File(FileAction),
+}
+
+// Where the texture of a page is kept.
+fn slot(side: usize, page: usize) -> usize {
+    2 * page + side
+}
 
 impl Preview {
-    /// Returns a page that the reader wants to copy.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -30,7 +42,8 @@ impl Preview {
         names: [&str; 2],
         active: bool,
         pointer: Option<Pos2>,
-    ) -> Option<Arc<Picture>> {
+        files: &Files,
+    ) -> Option<ImageAction> {
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let (bar, r) = area.split_top_bottom_at_y(area.top() + CONTROLS);
         if r.width() < 1. || r.height() < 1. {
@@ -73,6 +86,7 @@ impl Preview {
         }
         self.settle(window, fit, ppp);
         let before = self.zoom;
+        let chosen = self.menu(&response, &panes, prefs, files, fit, ppp);
         self.bar(ui, icons, bar, fit, names);
         if self.zoom != before {
             self.leave();
@@ -84,34 +98,43 @@ impl Preview {
             CursorIcon::Grab
         });
 
-        let copying = copy_requested(ui, active);
-        let pointer = pointer.filter(|at| copying && r.contains(*at));
-        // How far the pointer is from the page to copy.
-        let mut copy: Option<(f32, usize, Arc<Picture>)> = None;
+        let mut action = None;
+        let copy = match chosen {
+            Some(Choice::Copy) => self.menu,
+            _ if copy_requested(ui, active) => {
+                self.page_at(&panes, pointer.filter(|at| r.contains(*at)), ppp)
+            }
+            _ => None,
+        };
+        if let Some((side, page)) = copy
+            && let Some(Ok(picture)) = self.drawings.picture(side, page)
+        {
+            self.copied.start(slot(side, page));
+            action = Some(ImageAction::Copy(picture));
+        }
+        if let (Some(Choice::File(file)), Some((side, _))) = (chosen, self.menu) {
+            action = Some(ImageAction::File(file, side));
+        }
         let shown = self.shown(window, scale);
         let mut slots = vec![];
         for i in shown.clone() {
             let row = &self.rows[i];
-            let middle = self.middle(i, scale) - self.middle(self.row, scale);
-            let pan = self.zoom.pan + vec2(0., middle as f32);
             for (side, page) in row.pages.into_iter().enumerate() {
                 let Some(page) = page else { continue };
-                let size = self.files.size(side, page);
-                let image = panes.place(side, size, scale, pan, ppp);
+                let image = self.place(&panes, i, side, page, ppp);
                 let (cell, clip) = (panes.cell(side), panes.clip(side));
                 if !image.intersects(clip) {
                     continue;
                 }
                 let layer = ui.painter().with_clip_rect(clip);
                 layer.rect_filled(image, 0, Color32::WHITE);
-                let slot = 2 * page + side;
+                let slot = slot(side, page);
                 slots.push(slot);
-                let picture = self.drawings.picture(side, page);
-                match &picture {
+                match self.drawings.picture(side, page) {
                     Some(Ok(picture)) => {
-                        paint_picture(&layer, frames, slot, picture, image, cell);
+                        paint_picture(&layer, frames, slot, &picture, image, cell);
                     }
-                    Some(Err(error)) => problem(&layer, image.intersect(clip), error),
+                    Some(Err(error)) => problem(&layer, image.intersect(clip), &error),
                     None => (),
                 }
                 if self.changed(i) == Some(true) {
@@ -126,17 +149,6 @@ impl Preview {
                         None | Some(Some(None)) => frame(&layer, image, 1., DIFF[side].sign),
                     }
                 }
-                let away = match pointer {
-                    Some(at) if clip.contains(at) => image.distance_to_pos(at),
-                    None if i == self.row => 0.,
-                    _ => f32::INFINITY,
-                };
-                if copying
-                    && away <= copy.as_ref().map_or(f32::MAX, |(least, ..)| *least)
-                    && let Some(Ok(picture)) = picture
-                {
-                    copy = Some((away, slot, picture));
-                }
                 self.copied.paint(&layer, slot, image);
             }
         }
@@ -144,10 +156,78 @@ impl Preview {
         self.draw_ahead(worker, shown, scale * ppp);
         self.scroll_bar(ui, r, window, scale);
         panes.controls(ui, prefs);
-        let (_, slot, picture) = copy?;
-        self.copied.start(slot);
-        ui.ctx().request_repaint();
-        Some(picture)
+        action
+    }
+
+    /// Offers what can be done with the page it was opened on.
+    fn menu(
+        &mut self,
+        response: &Response,
+        panes: &Panes,
+        prefs: &mut Preferences,
+        files: &Files,
+        fit: f32,
+        ppp: f32,
+    ) -> Option<Choice> {
+        let at = text_menu::opened(response)?;
+        if response.secondary_clicked() {
+            self.menu = self.page_at(panes, Some(at), ppp);
+        }
+        // The file has been read again since.
+        let (side, page) = self.menu?;
+        let drawn = matches!(self.drawings.picture(side, page), Some(Ok(_)));
+        let zoomed = self.zoom.scale.is_some() || fit != 1.;
+        let chosen = text_menu::show(
+            response,
+            &[
+                &[drawn.then(|| Item::new("Copy page", Some(keys::COPY), Choice::Copy))],
+                &[
+                    zoomed.then(|| Item::new(self.zoom.switched(), None, Choice::Zoom)),
+                    (self.compared()).then(|| layout_item(prefs, Choice::Layout)),
+                ],
+                &file_items(files, side, Choice::File),
+            ],
+        );
+        match chosen {
+            Some(Choice::Zoom) => {
+                let anchor = at - panes.cell(panes.side(at.x)).center();
+                self.zoom.switch(fit, anchor);
+            }
+            Some(Choice::Layout) => prefs.wipe ^= true,
+            Some(Choice::Copy | Choice::File(_)) | None => (),
+        }
+        chosen
+    }
+
+    /// The version and number of the page at this point or nearest to it, or
+    /// else of the one being read.
+    fn page_at(&self, panes: &Panes, at: Option<Pos2>, ppp: f32) -> Option<(usize, usize)> {
+        let mut found = None;
+        let mut least = f32::INFINITY;
+        for i in self.shown(self.window, self.scale) {
+            for (side, page) in self.rows[i].pages.into_iter().enumerate() {
+                let Some(page) = page else { continue };
+                let (image, clip) = (self.place(panes, i, side, page, ppp), panes.clip(side));
+                let away = match at {
+                    _ if !image.intersects(clip) => continue,
+                    Some(at) if clip.contains(at) => image.distance_to_pos(at),
+                    None if i == self.row => 0.,
+                    _ => continue,
+                };
+                if away <= least {
+                    least = away;
+                    found = Some((side, page));
+                }
+            }
+        }
+        found
+    }
+
+    /// Where a page is on screen.
+    fn place(&self, panes: &Panes, row: usize, side: usize, page: usize, ppp: f32) -> Rect {
+        let middle = self.middle(row, self.scale) - self.middle(self.row, self.scale);
+        let pan = self.zoom.pan + vec2(0., middle as f32);
+        panes.place(side, self.files.size(side, page), self.scale, pan, ppp)
     }
 
     fn leave(&mut self) {

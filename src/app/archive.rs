@@ -5,8 +5,17 @@ use super::*;
 use crate::{
     pages::archive::{Directory, Listing, MAX_DEPTH, Row},
     table::Entry,
+    text_menu::{self, Item},
     work::Work,
 };
+
+/// What the reader wants with an entry of the list.
+#[derive(Clone, Copy)]
+pub(super) enum Choice {
+    Open,
+    CopyPath,
+    Save(usize),
+}
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Place {
@@ -223,8 +232,9 @@ impl Place {
         listing: &mut Listing,
         icons: &Icons,
         foil: &Foil,
+        labels: [&str; 2],
         active: bool,
-    ) -> Option<Arc<str>> {
+    ) -> Option<(Choice, Arc<str>)> {
         const ROW: f32 = 28.;
         if self.lists.len() == self.path.len() {
             self.lists.push(Position::default());
@@ -364,6 +374,7 @@ impl Place {
             };
             scroll = scroll.vertical_scroll_offset(saved);
         }
+        let mut chosen = None;
         let result = scroll.show_rows(ui, ROW, visible.len(), |ui, range| {
             for i in range {
                 let entry = &dir.rows[visible[i]];
@@ -439,16 +450,55 @@ impl Place {
                 if truncated {
                     response.clone().on_hover_text(&*name);
                 }
-                if !pending && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                let right = response.secondary_clicked();
+                if !pending && (right || response.clicked()) {
                     cursor = i;
-                    open = true;
+                    open = !right;
                 }
+                // Other entries can take this place while the menu is open.
+                if i == cursor && text_menu::opened(&response).is_some() {
+                    chosen = menu(&response, entry, labels);
+                }
+                response.on_hover_cursor(CursorIcon::PointingHand);
             }
         });
         pos.offset = result.state.clamped_offset().y;
         pos.selected = Some(dir.rows[visible[cursor]].name.clone());
-        open.then(|| pos.selected.clone()).flatten()
+        let chosen = chosen.or(open.then_some(Choice::Open))?;
+        Some((chosen, pos.selected.clone()?))
     }
+}
+
+fn menu(response: &Response, entry: &Row, labels: [&str; 2]) -> Option<Choice> {
+    let save = |side: usize| {
+        entry.items[side].filter(|item| !item.locked && !item.link)?;
+        let title = if entry.change() == 'M' {
+            save_title(Some(labels[side]))
+        } else if side == 0 && entry.items[1].is_some() {
+            return None;
+        } else {
+            save_title(None)
+        };
+        Some(Item::new(title, None, Choice::Save(side)))
+    };
+    text_menu::show(
+        response,
+        &[
+            &[Some(Item::new("Open", Some(keys::OPEN), Choice::Open))],
+            &[
+                Some(Item::new("Copy entry path", None, Choice::CopyPath)),
+                save(0),
+                save(1),
+            ],
+        ],
+    )
+}
+
+/// What saving a version is called, by its name if there is another one.
+pub(super) fn save_title(version: Option<&str>) -> std::borrow::Cow<'static, str> {
+    version.map_or("Save a copy…".into(), |name| {
+        format!("Save a copy ({name})…").into()
+    })
 }
 
 fn detail(row: &Row) -> String {

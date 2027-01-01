@@ -1,9 +1,12 @@
 use super::{
     Action, CHAR, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Rows, Sheet, Table, between,
+    order::Order,
 };
 use crate::{
     find::{Find, Pattern},
     icons::{Icon, Icons},
+    keys,
+    text_menu::{self, Item},
     theme::*,
 };
 use eframe::egui::{scroll_area::ScrollSource, *};
@@ -12,6 +15,29 @@ pub(super) const LINE: f32 = 26.;
 const GUTTER_WIDTH: f32 = 74.;
 // Keep the last row and column clear of the scroll bars.
 const BAR: f32 = 14.;
+
+/// What the menu over the cells was opened on.
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    /// Whatever is selected, and whether it makes a condition.
+    Cells { filters: bool },
+    /// A heading among the rows, by the column of the file.
+    Heading(u16),
+}
+
+/// What the reader can do with cells or a heading.
+#[derive(Clone, Copy)]
+enum Choice {
+    Copy,
+    Enter,
+    Follow,
+    Uses,
+    Value,
+    Row,
+    Filter,
+    Arrange(Option<Order>),
+    Name(u16),
+}
 
 pub(super) fn letter(index: u16) -> String {
     let mut name = String::new();
@@ -624,7 +650,6 @@ impl Table {
         transfer: &mut crate::transfer::Transfer,
         active: bool,
     ) -> Option<Action> {
-        let mut enter = false;
         let action = self.advance(ui.ctx());
         self.bar(ui, icons, active);
         self.search(ui, icons, find);
@@ -636,28 +661,140 @@ impl Table {
             ui.centered_and_justified(|ui| ui.weak(text));
             return action;
         }
+        let mut pressed = None;
         if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
             self.keys(ui);
             if ui.input(|i| i.events.contains(&Event::Copy)) {
-                transfer.cells(
-                    ui.ctx(),
-                    Cells {
-                        sheets: self.sheets.clone(),
-                        a: self.anchor,
-                        b: self.selection,
-                    },
-                );
+                pressed = Some(Choice::Copy);
+            } else if ui.input(keys::enter) {
+                pressed = Some(Choice::Enter);
             }
-            enter = ui.input(crate::keys::enter);
         }
-        let (open, cell) = self.scroll_grid(ui);
-        enter |= open && active;
-        let action = if enter {
-            self.enter(ui.ctx()).or(action)
-        } else {
-            action
-        };
+        let (chosen, cell) = self.scroll_grid(ui);
+        let chosen = chosen.filter(|_| active).or(pressed);
+        let chosen = chosen.and_then(|choice| self.choose(ui.ctx(), transfer, choice));
+        let action = chosen.or(action);
         action.or_else(|| self.show_uses(ui, cell))
+    }
+
+    fn choose(
+        &mut self,
+        ctx: &Context,
+        transfer: &mut crate::transfer::Transfer,
+        choice: Choice,
+    ) -> Option<Action> {
+        match choice {
+            Choice::Copy => transfer.cells(
+                ctx,
+                Cells {
+                    sheets: self.sheets.clone(),
+                    a: self.anchor,
+                    b: self.selection,
+                },
+            ),
+            Choice::Enter => return self.enter(ctx),
+            Choice::Follow => return self.follow(ctx),
+            Choice::Uses => self.find_uses(ctx),
+            Choice::Value => return Some(Action::Entry),
+            Choice::Row => {
+                self.select_row(self.selection.row, false);
+                return Some(Action::Entry);
+            }
+            Choice::Filter => self.edit_filter(),
+            Choice::Arrange(order) => self.arrange(ctx, order),
+            Choice::Name(col) => {
+                let name = self.sheets[self.selection.sheet].heading(1, col);
+                ctx.copy_text(name.unwrap_or_default().into());
+            }
+        }
+        None
+    }
+
+    /// Select all cells of a row, or of all rows up to there.
+    fn select_row(&mut self, row: usize, extend: bool) {
+        let sheet = self.selection.sheet;
+        self.select(Point { sheet, row, col: 0 }, extend);
+        self.anchor.col = self.sheets[sheet].columns.len() - 1;
+    }
+
+    /// The menu of what is selected.
+    fn cell_menu(&self, cells: &Response, filters: bool) -> Option<Choice> {
+        let p = self.selection;
+        let item = |title, key, choice| Some(Item::new(title, key, choice));
+        let whole = self.whole_row();
+        let one = self.anchor.row == p.row && (whole || self.anchor.col == p.col);
+        let schema = self.schema(p.sheet);
+        let mut here = vec![];
+        if one && let Some(row) = self.current() {
+            let record = self.sheets[p.sheet].columns.len() > 1 && !schema;
+            let enter = Some(keys::OPEN);
+            if self.kind.delimited() && !whole {
+                here.push(item("Show in source".into(), enter, Choice::Enter));
+            }
+            if schema {
+                let defined = row.cell(0).is_some();
+                let title = if self.listed().is_some() {
+                    "Open table"
+                } else {
+                    "Open definition"
+                };
+                here.push(item(title.into(), enter, Choice::Enter).filter(|_| defined));
+            } else if !whole {
+                if let Some(link) = self.link(p) {
+                    let title = format!("Go to row in {}", link.table);
+                    here.push(item(title, Some(keys::DEFINITION), Choice::Follow));
+                }
+                if self.opens(p) {
+                    let key = enter.filter(|_| !self.leads(p));
+                    here.push(item("Open value".into(), key, Choice::Value));
+                }
+            }
+            if self.has_uses() {
+                let title = "Find rows that refer to this".into();
+                here.push(item(title, Some(keys::REFERENCES), Choice::Uses));
+            }
+            if record {
+                let key = enter.filter(|_| whole);
+                here.push(item("Open row as JSON".into(), key, Choice::Row));
+            }
+        }
+        let filter = if self.draft.text.is_empty() {
+            "Filter by this value…"
+        } else {
+            "Edit filter…"
+        };
+        let filter = item(filter.into(), Some(keys::ROWS), Choice::Filter);
+        text_menu::show(
+            cells,
+            &[
+                &[item("Copy".into(), Some(keys::COPY), Choice::Copy)],
+                &here,
+                &[filter.filter(|_| one && !whole && filters)],
+            ],
+        )
+    }
+
+    fn heading_menu(&self, heading: &Response, col: u16) -> Option<Choice> {
+        let s = &self.sheets[self.selection.sheet];
+        let order = self.wanted(self.selection.sheet).1;
+        let order = order.filter(|order| order.col == col);
+        let sort = |title: &'static str, descending: Option<bool>| {
+            let other = order.map(|order| order.descending) != descending;
+            let to = descending.map(|descending| Order { col, descending });
+            (self.can_arrange() && other).then(|| Item::new(title, None, Choice::Arrange(to)))
+        };
+        let named = s.heading(1, col).is_some();
+        text_menu::show(
+            heading,
+            &[
+                &[
+                    sort("Sort smallest first", Some(false)),
+                    sort("Sort largest first", Some(true)),
+                    sort("Original order", None),
+                ],
+                &[named.then(|| Item::new("Copy column name", None, Choice::Name(col)))],
+            ],
+        )
     }
 
     /// Go where the selected cell leads.
@@ -770,9 +907,14 @@ impl Table {
     /// Holding the pointer outside of the cells scrolls there. Returns
     /// whether to open the selected cell.
     fn point(&mut self, ui: &Ui, cells: &Response, s: &Sheet, places: &Places) -> bool {
+        let right = cells.secondary_clicked();
+        if right {
+            self.menu = None;
+        }
+        let held = || cells.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
         let Some(mut pos) = cells
             .interact_pointer_pos()
-            .filter(|_| cells.clicked() || cells.is_pointer_button_down_on())
+            .filter(|_| right || cells.clicked() || held())
         else {
             return false;
         };
@@ -782,16 +924,18 @@ impl Table {
         let top = cells.rect.top() + heading.y.max;
         let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
         let whole = start.x < left;
-        let drag = cells.dragged();
+        let drag = cells.dragged_by(PointerButton::Primary);
         // The rows of a heading sort when clicked, like the headings of a
         // database. Dragging still selects.
         let pinned = heading.y.contains(start.y - cells.rect.top());
         if pinned && !s.pinned.is_empty() && !whole && !drag && self.can_arrange() {
             let col = places.at(pos.x - left, self.offset.0);
-            if cells.clicked()
-                && let Some(column) = s.columns.get(col)
-            {
-                self.sort(ui.ctx(), column.index);
+            if let Some(column) = s.columns.get(col) {
+                if right {
+                    self.menu = Some(Target::Heading(column.index));
+                } else if cells.clicked() {
+                    self.sort(ui.ctx(), column.index);
+                }
             }
             return false;
         }
@@ -834,13 +978,32 @@ impl Table {
             col,
             ..self.selection
         };
-        self.select(at, drag || held.shift);
-        if whole {
-            self.anchor.col = s.columns.len() - 1;
+        if !right || !self.selected_at(at, whole) {
+            let extend = drag || !right && held.shift;
+            if whole {
+                self.select_row(row, extend);
+            } else {
+                self.select(at, extend);
+            }
         }
         self.reveal = false;
         ui.ctx().request_repaint();
+        if right {
+            let filters = self.can_arrange() && self.condition().is_some();
+            self.menu = Some(Target::Cells { filters });
+            return false;
+        }
         cells.double_clicked() || !whole && cells.clicked() && held.command && self.leads(at)
+    }
+
+    /// Whether a cell or whole row is part of the selection.
+    fn selected_at(&self, at: Point, whole: bool) -> bool {
+        between(self.selection.row, self.anchor.row).contains(&at.row)
+            && if whole {
+                self.whole_row()
+            } else {
+                between(self.selection.col, self.anchor.col).contains(&at.col)
+            }
     }
 
     /// Whether a cell opens other rows.
@@ -849,8 +1012,9 @@ impl Table {
     }
 
     // Rows scroll in f64. A float can't tell pixels apart after 600,000 rows.
-    // Returns whether to open the selected cell, and where that is.
-    fn scroll_grid(&mut self, ui: &mut Ui) -> (bool, Rect) {
+    // Returns what the reader chose with the pointer and where the selected
+    // cell is.
+    fn scroll_grid(&mut self, ui: &mut Ui) -> (Option<Choice>, Rect) {
         let sheets = self.sheets.clone();
         let s = &sheets[self.selection.sheet];
         let area = ui.available_rect_before_wrap();
@@ -861,6 +1025,12 @@ impl Table {
         let id = ui.scope_id().with("cells");
         let cells = ui.interact(body, id, Sense::click_and_drag());
         let open = self.point(ui, &cells, s, &places);
+        let chosen = match self.menu {
+            Some(Target::Cells { filters }) => self.cell_menu(&cells, filters),
+            Some(Target::Heading(col)) => self.heading_menu(&cells, col),
+            None => None,
+        };
+        let mut chosen = chosen.or(open.then_some(Choice::Enter));
         let p = self.selection;
         let width = GUTTER_WIDTH + places.width() + BAR;
         let mut heading = None;
@@ -906,7 +1076,9 @@ impl Table {
             .horizontal_scroll_offset(off.0)
             .show_viewport(ui, |ui, view| {
                 ui.set_min_size(vec2(width, viewport.y));
-                heading = self.grid(ui, view, off.1, s, &places, &cells);
+                let choice;
+                (heading, choice) = self.grid(ui, view, off.1, s, &places, &cells);
+                chosen = choice.or(chosen);
             });
         off.0 = out.state.clamped_offset().x;
         // The bar lies over the cells, so it comes after them.
@@ -945,7 +1117,7 @@ impl Table {
         let left = body.left() + GUTTER_WIDTH + if held { 0. } else { col.min - off.0 };
         let top = body.top() + y as f32;
         let cell = Rect::from_min_size(pos2(left, top), vec2(col.span(), LINE));
-        (open, cell.intersect(body))
+        (chosen, cell.intersect(body))
     }
 
     fn header(&self) -> f32 {
@@ -954,7 +1126,7 @@ impl Table {
         if named { 0. } else { LINE }
     }
 
-    /// Returns the column whose heading was clicked.
+    /// Returns the column whose heading was clicked, or what was chosen for one.
     fn grid(
         &self,
         ui: &mut Ui,
@@ -963,8 +1135,8 @@ impl Table {
         s: &Sheet,
         places: &Places,
         input: &Response,
-    ) -> Option<u16> {
-        let mut clicked = None;
+    ) -> (Option<u16>, Option<Choice>) {
+        let (mut clicked, mut chosen) = (None, None);
         let pos = self.selection;
         let seeking = self.sought().is_some();
         let sorts = self.can_arrange();
@@ -1010,16 +1182,14 @@ impl Table {
                 let field = s.fields.get(usize::from(c.index));
                 let seen = rect.intersect(cells.clip_rect());
                 let id = ui.scope_id().with(("field", c.index));
-                let sense = if sorts {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                };
                 let hovered = ui.rect_contains_pointer(seen);
                 if seen.is_positive() {
-                    let heading = ui.interact(seen, id, sense);
-                    if heading.clicked() {
+                    let heading = ui.interact(seen, id, Sense::click());
+                    if sorts && heading.clicked() {
                         clicked = Some(c.index);
+                    }
+                    if text_menu::opened(&heading).is_some() {
+                        chosen = self.heading_menu(&heading, c.index).or(chosen);
                     }
                     if let Some(field) = field.filter(|f| hovered && !f.kind.is_empty()) {
                         heading.on_hover_text(field.describe(&self.referrers(pos.sheet, c.index)));
@@ -1271,7 +1441,7 @@ impl Table {
             let end = clip.bottom().min(end as f32);
             painter.vline(edge, clip.top()..=end, Stroke::new(1., BORDER));
         }
-        clicked
+        (clicked, chosen)
     }
 }
 
@@ -1372,5 +1542,40 @@ mod tests {
         }
         let point = |row, col| Point { sheet: 0, row, col };
         assert_eq!((table.anchor, table.selection), (point(2, 7), point(49, 0)));
+    }
+
+    #[test]
+    fn right_click_keeps_a_selection_around_it_and_never_sorts() {
+        let mut table = load(format!("name,size\n{}", "a,1\n".repeat(20)));
+        let ctx = Context::default();
+        frame(&ctx, &mut table, vec![]);
+        let click = |table: &mut Table, x: f32, row: f32| {
+            let pos = pos2(x, LINE * (row + 0.5));
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, table, vec![Event::PointerMoved(pos)]);
+            frame(&ctx, table, vec![button(true)]);
+            frame(&ctx, table, vec![button(false)]);
+            (table.anchor, table.selection)
+        };
+        let point = |row, col| Point { sheet: 0, row, col };
+        table.select(point(1, 0), false);
+        table.select(point(4, 0), true);
+        // The first column begins after the row numbers.
+        let first = GUTTER_WIDTH + 10.;
+        let several = (point(1, 0), point(4, 0));
+        assert_eq!(click(&mut table, first, 2.), several);
+        assert!(matches!(table.menu, Some(Target::Cells { .. })));
+        assert_eq!(click(&mut table, first, 0.), several);
+        assert!(matches!(table.menu, Some(Target::Heading(0))));
+        assert!(table.wanted(0).1.is_none());
+        assert_eq!(click(&mut table, first, 3.), several);
+        // A row number is about the whole row.
+        assert_eq!(click(&mut table, 20., 3.), (point(3, 1), point(3, 0)));
+        assert_eq!(click(&mut table, first, 5.), (point(5, 0), point(5, 0)));
     }
 }

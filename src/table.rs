@@ -595,6 +595,7 @@ pub struct Table {
     offset: (f32, f64),
     seen: bool,
     paging: crate::scroll::Paging,
+    menu: Option<view::Target>,
 }
 
 impl crate::document::Navigation for Table {
@@ -726,6 +727,7 @@ impl Table {
             offset: Default::default(),
             seen: true,
             paging: Default::default(),
+            menu: None,
         };
         table.edge(false);
         table

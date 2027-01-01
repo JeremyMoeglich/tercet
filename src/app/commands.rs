@@ -1,5 +1,8 @@
 use super::*;
-use crate::lsp::Target;
+use crate::{
+    lsp::Target,
+    text_menu::{FileAction, Item},
+};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -627,14 +630,8 @@ impl App {
             OpenAround if r.worktree.is_none() => "Open folder around this file",
             CopyPath(false) if r.archive.inside() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
-            SaveCopy
-                if r.view.mode == Mode::Compare
-                    && r.only().is_none()
-                    && r.entry_only().is_none()
-                    && let Some(base) = r.stored_base() =>
-            {
-                let version = r.file_labels()[usize::from(!base)];
-                return format!("Save a copy ({version})…").into();
+            SaveCopy if let Some(base) = r.stored_base() => {
+                return r.save_title(usize::from(!base));
             }
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
             FileHistory if !r.archive.path.is_empty() => "Archive history",
@@ -1092,28 +1089,12 @@ impl App {
             SetMode(mode) => self.choose_mode(mode),
             FileOnDisk(action) => {
                 let r = &self.session;
-                let base = r.view.mode == Mode::Previous && !r.in_git();
-                if let Some(hit) = &r.current
-                    && let Some(root) = r.folder(&hit.path, base)
-                {
-                    if let Some((parent, name)) = hit.external_file() {
-                        self.jobs.desktop(
-                            action,
-                            parent,
-                            crate::files::relative(name).into_owned(),
-                        );
-                    } else {
-                        let path = hit.path_on_side(r.s.as_deref(), base);
-                        let path = crate::files::relative(path).into_owned();
-                        self.jobs.desktop(action, root.into(), path);
-                    }
-                }
+                self.on_desktop(action, r.view.mode == Mode::Previous && !r.in_git());
             }
             CopyLocation => self.copy_location(ctx),
             SaveCopy => {
-                let r = &self.session;
-                if let Some((base, request)) = r.stored_base().zip(r.request()) {
-                    self.transfer.file(ctx, request, usize::from(!base));
+                if let Some(base) = self.session.stored_base() {
+                    self.save_copy(ctx, usize::from(!base), None);
                 }
             }
             CopyPath(absolute) => {
@@ -1132,6 +1113,55 @@ impl App {
             }
         }
         ctx.request_repaint();
+    }
+
+    fn on_desktop(&self, action: Desktop, base: bool) {
+        let r = &self.session;
+        let Some(hit) = &r.current else { return };
+        let Some(root) = r.folder(&hit.path, base) else {
+            return;
+        };
+        if let Some((parent, name)) = hit.external_file() {
+            let name = crate::files::relative(name).into_owned();
+            self.jobs.desktop(action, parent, name);
+        } else {
+            let path = hit.path_on_side(r.s.as_deref(), base);
+            let path = crate::files::relative(path).into_owned();
+            self.jobs.desktop(action, root.into(), path);
+        }
+    }
+
+    /// Save a version of what is open, or of an entry of the archive on screen.
+    pub(super) fn save_copy(&mut self, ctx: &Context, side: usize, entry: Option<Arc<str>>) {
+        if let Some(mut request) = self.session.request() {
+            request.members.extend(entry);
+            self.transfer.file(ctx, request, side);
+        }
+    }
+
+    /// What the menu of each version on screen offers to do elsewhere.
+    pub(super) fn file_items(&self) -> crate::view::images::Files {
+        let r = &self.session;
+        let stored = r.stored();
+        [0, 1].map(|side| match stored[side] {
+            None => vec![],
+            Some(true) => vec![Item::new(r.save_title(side), None, FileAction::Save)],
+            Some(false) => [Desktop::DefaultApp, Desktop::Reveal]
+                .into_iter()
+                // Only the newer version can be one to edit.
+                .filter(|a| side == 1 || *a == Desktop::Reveal)
+                .filter(|a| self.available(FileOnDisk(*a)))
+                .map(|a| Item::new(a.label(), None, FileAction::OnDisk(a)))
+                .collect(),
+        })
+    }
+
+    pub(super) fn file_action(&mut self, ctx: &Context, action: FileAction, side: usize) {
+        self.notice = None;
+        match action {
+            FileAction::Save => self.save_copy(ctx, side, None),
+            FileAction::OnDisk(action) => self.on_desktop(action, side == 0),
+        }
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {

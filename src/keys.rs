@@ -172,6 +172,10 @@ pub const FULL_SCREEN: KeyboardShortcut = if cfg!(target_os = "macos") {
 };
 pub const NEXT_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
 pub const PREVIOUS_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
+/// Goes where the selection leads.
+pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Enter);
+pub const PLAY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Space);
+pub const MUTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::M);
 pub const ESCAPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 pub const BROWSER_BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::BrowserBack);
 pub const BROWSER_FORWARD: KeyboardShortcut =

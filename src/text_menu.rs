@@ -1,7 +1,9 @@
-//! Text commands shared between source files and previews.
-use crate::theme::{BORDER, DIM, FG, POPUP, SELECTION, label};
-use crate::{keys, links, lsp::Target};
+//! How right-click menus look and answer to keys, and the commands that source
+//! files and previews share.
+use crate::theme::{BORDER, DIM, FG, POPUP, SELECTION, label, measure};
+use crate::{desktop::Desktop, keys, links, lsp::Target};
 use eframe::egui::*;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -24,44 +26,107 @@ pub enum Action {
     ShowFolder,
 }
 
-impl Action {
-    fn item(self, ui: &mut Ui) -> bool {
-        let (title, key) = match self {
-            Self::Copy => ("Copy", Some(keys::COPY)),
-            Self::Cut => ("Cut", Some(keys::CUT)),
-            Self::Paste => ("Paste", Some(keys::PASTE)),
-            Self::Revert => ("Revert this change", None),
-            Self::CopyLine => ("Copy line", Some(keys::COPY)),
-            Self::Explore => ("Inspect JSON field", Some(keys::DEFINITION)),
-            Self::Origin => ("Show line origin", Some(keys::ORIGIN)),
-            Self::Permalink => ("Copy permanent link", None),
-            Self::CopyLocation => ("Copy path and line", Some(keys::COPY_LOCATION)),
-            Self::CopyFragment => ("Copy fragment", None),
-            Self::SelectAll => ("Select all", Some(keys::SELECT_ALL)),
-            Self::Find => ("Find selection", Some(keys::FIND)),
-            Self::Navigate(Target::References) => ("Find uses", Some(keys::REFERENCES)),
-            Self::OpenLink => ("Open link", None),
-            Self::CopyLink => ("Copy link", None),
-            Self::OpenFile => ("Open file", None),
-            Self::ShowFolder => ("Show folder", None),
-            Self::Navigate(Target::Definition) => ("Go to definition", Some(keys::DEFINITION)),
+impl From<Action> for Item<Action> {
+    fn from(action: Action) -> Self {
+        let (title, key) = match action {
+            Action::Copy => ("Copy", Some(keys::COPY)),
+            Action::Cut => ("Cut", Some(keys::CUT)),
+            Action::Paste => ("Paste", Some(keys::PASTE)),
+            Action::Revert => ("Revert this change", None),
+            Action::CopyLine => ("Copy line", Some(keys::COPY)),
+            Action::Explore => ("Inspect JSON field", Some(keys::DEFINITION)),
+            Action::Origin => ("Show line origin", Some(keys::ORIGIN)),
+            Action::Permalink => ("Copy permanent link", None),
+            Action::CopyLocation => ("Copy path and line", Some(keys::COPY_LOCATION)),
+            Action::CopyFragment => ("Copy fragment", None),
+            Action::SelectAll => ("Select all", Some(keys::SELECT_ALL)),
+            Action::Find => ("Find selection", Some(keys::FIND)),
+            Action::Navigate(Target::References) => ("Find uses", Some(keys::REFERENCES)),
+            Action::OpenLink => ("Open link", None),
+            Action::CopyLink => ("Copy link", None),
+            Action::OpenFile => ("Open file", None),
+            Action::ShowFolder => ("Show folder", None),
+            Action::Navigate(Target::Definition) => ("Go to definition", Some(keys::DEFINITION)),
         };
-        let mut button = Button::new(label(title, FG)).min_size(vec2(0., 26.));
-        let mut pressed = false;
-        if let Some(shortcut) = key {
-            pressed = ui.input(|input| keys::pressed(input, shortcut));
-            let hint = ui.ctx().format_shortcut(&shortcut);
-            button = button.right_text(label(hint, DIM));
+        Item::new(title, key, action)
+    }
+}
+
+/// What can be done with one version of what is on screen outside of Tercet.
+#[derive(Clone, Copy)]
+pub enum FileAction {
+    Save,
+    OnDisk(Desktop),
+}
+
+/// An entry of a menu. Its key works while the menu is open.
+#[derive(Clone)]
+pub struct Item<A> {
+    title: Cow<'static, str>,
+    key: Option<KeyboardShortcut>,
+    action: A,
+}
+
+impl<A> Item<A> {
+    pub fn new(
+        title: impl Into<Cow<'static, str>>,
+        key: Option<KeyboardShortcut>,
+        action: A,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            key,
+            action,
         }
-        ui.add(button).clicked()
-            || pressed
-            || ui.input(|input| match self {
-                Self::Copy | Self::CopyLine => input.events.contains(&Event::Copy),
-                Self::Cut => input.events.contains(&Event::Cut),
-                Self::Paste => input.events.iter().any(|e| matches!(e, Event::Paste(_))),
+    }
+
+    pub fn map<B>(self, action: impl FnOnce(A) -> B) -> Item<B> {
+        Item::new(self.title, self.key, action(self.action))
+    }
+
+    /// For the tooltip of a button that does the same.
+    pub fn help(&self, ui: &Ui) -> String {
+        let text = format!("{}   {}", self.title, self.hint(ui));
+        text.trim_end().into()
+    }
+
+    fn hint(&self, ui: &Ui) -> String {
+        let key = self.key.map(|key| ui.ctx().format_shortcut(&key));
+        key.unwrap_or_default()
+    }
+
+    fn width(&self, ui: &Ui) -> f32 {
+        let hint = self.hint(ui);
+        let gap = if hint.is_empty() { 18. } else { 42. };
+        measure(ui, &self.title) + measure(ui, &hint) + gap
+    }
+
+    fn show(&self, ui: &mut Ui) -> bool {
+        let title = label(&*self.title, FG);
+        let mut button = Button::new(title).min_size(vec2(0., 26.)).truncate();
+        if self.key.is_some() {
+            button = button.right_text(label(self.hint(ui), DIM));
+        }
+        ui.add(button).clicked() || self.key.is_some_and(|key| pressed(ui, key))
+    }
+}
+
+fn pressed(ui: &Ui, key: KeyboardShortcut) -> bool {
+    // These press the item that the arrow keys went to.
+    let presses = !key.modifiers.any() && matches!(key.logical_key, Key::Enter | Key::Space);
+    if presses && ui.memory(|m| m.focused().is_some()) {
+        return false;
+    }
+    // What is behind the menu must not act on it as well.
+    ui.input_mut(|input| {
+        keys::consume(input, key)
+            || input.events.iter().any(|event| match event {
+                Event::Copy => key == keys::COPY,
+                Event::Cut => key == keys::CUT,
+                Event::Paste(_) => key == keys::PASTE,
                 _ => false,
             })
-    }
+    })
 }
 
 /// What can be done with a link in any text.
@@ -79,7 +144,25 @@ pub fn select_all(input: &InputState) -> bool {
     keys::pressed(input, keys::SELECT_ALL)
 }
 
-pub fn show(response: &Response, groups: &[&[Option<Action>]]) -> Option<Action> {
+/// Where the menu of this was opened, as long as it is open. The pointer moves
+/// on over the menu.
+pub fn opened(response: &Response) -> Option<Pos2> {
+    if response.secondary_clicked() {
+        response.interact_pointer_pos()
+    } else if response.context_menu_opened() {
+        Popup::position_of_id(&response.ctx, Popup::default_response_id(response))
+    } else {
+        None
+    }
+}
+
+pub fn show<A: Copy, I: Clone + Into<Item<A>>>(
+    response: &Response,
+    groups: &[&[Option<I>]],
+) -> Option<A> {
+    if groups.iter().copied().flatten().all(Option::is_none) {
+        return None;
+    }
     let frame = Frame::popup(&response.ctx.global_style())
         .fill(POPUP)
         .stroke(Stroke::new(1., BORDER))
@@ -87,24 +170,25 @@ pub fn show(response: &Response, groups: &[&[Option<Action>]]) -> Option<Action>
         .corner_radius(8);
     let mut action = None;
     Popup::context_menu(response).frame(frame).show(|ui| {
-        ui.set_width(if groups.len() == 1 { 158. } else { 228. });
+        let items = |group: &&[Option<I>]| -> Vec<Item<A>> {
+            group.iter().flatten().cloned().map(Into::into).collect()
+        };
+        let groups: Vec<_> = groups.iter().map(items).filter(|g| !g.is_empty()).collect();
+        let least = if groups.len() > 1 { 228. } else { 158. };
+        let widths = groups.iter().flatten().map(|item| item.width(ui));
+        ui.set_width(widths.fold(least, f32::max).min(360.).ceil());
         ui.spacing_mut().item_spacing.y = 1.;
         ui.spacing_mut().button_padding = vec2(9., 3.);
         ui.visuals_mut().widgets.hovered.weak_bg_fill = SELECTION;
-        let mut separate = false;
-        for group in groups {
-            if group.iter().all(Option::is_none) {
-                continue;
-            }
-            if separate {
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
                 ui.add(Separator::default().spacing(7.));
             }
-            for &item in group.iter().flatten() {
-                if item.item(ui) {
-                    action = Some(item);
+            for item in group {
+                if item.show(ui) {
+                    action = Some(item.action);
                 }
             }
-            separate = true;
         }
         if action.is_some() {
             ui.close();

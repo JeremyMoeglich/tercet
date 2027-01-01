@@ -88,7 +88,7 @@ impl App {
         if recent {
             ctx.request_repaint_after(Duration::from_secs_f64(PATIENCE - idle));
         }
-        let shown = recent || held || self.dialog.is_some();
+        let shown = recent || held || self.dialog.is_some() || Popup::is_any_open(&ctx);
         let opacity = ctx.animate_bool_with_time(Id::unique("picture-controls"), shown, 0.15);
         self.draw_picture(ui, &hit, Some(opacity));
         if !shown {

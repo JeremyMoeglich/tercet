@@ -12,7 +12,9 @@ use crate::{
     find::{Find, Finder, Pattern},
     format::FileInfo,
     icons::Icons,
+    keys,
     paint::{Foil, Surface},
+    text_menu::{self, Item},
     theme::*,
     transfer::Transfer,
 };
@@ -533,6 +535,9 @@ impl Explorer {
         pick
     }
 
+    /// Returns whether to go to the selected field in the text. `text` is what
+    /// that is called.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -540,8 +545,9 @@ impl Explorer {
         foil: &Foil,
         find: &mut Find,
         transfer: &mut Transfer,
+        text: &'static str,
         active: bool,
-    ) {
+    ) -> bool {
         let active = active && !Popup::is_any_open(ui.ctx());
         if active && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
@@ -593,7 +599,7 @@ impl Explorer {
         let path = self.data.path(self.selected);
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         if !area.is_positive() {
-            return;
+            return false;
         }
         self.page = ((area.height() - HEAD) / ROW).max(1.) as usize;
         let inspector = if self.columns.is_empty() {
@@ -626,17 +632,22 @@ impl Explorer {
                 .vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
             child
         };
+        let mut menu = None;
         for (i, column) in self.columns.iter().enumerate().skip(start) {
             let x = (i - start) as f32 * column_width;
             let mut child = panel(column.parent, x, column_width);
             let selected = path.get(i + 1).copied();
-            if let Some(hit) = self.column(&mut child, icons, foil, column, selected) {
-                pick = Some(hit);
-            }
+            let hit = self.column(&mut child, icons, foil, column, selected, &mut menu);
+            pick = hit.or(pick);
         }
         let mut child = panel(usize::MAX, width, inspector);
-        if let Some(hit) = self.inspector(&mut child, icons, foil, transfer) {
-            pick = Some(hit);
+        let hit = self.inspector(&mut child, icons, foil, transfer, &mut menu);
+        pick = hit.or(pick);
+        let chosen = menu.and_then(|row| row_menu(&row, text));
+        match chosen {
+            Some(Choice::Value) => self.copy_value(ui.ctx(), transfer),
+            Some(Choice::Pointer) => ui.ctx().copy_text(self.pointer()),
+            Some(Choice::Text) | None => (),
         }
         if active
             && !self.preview.has_selection()
@@ -649,6 +660,18 @@ impl Explorer {
         if let Some(n) = pick {
             self.select(n);
         }
+        matches!(chosen, Some(Choice::Text))
+    }
+
+    /// Whether the reader picked a row. Its menu also needs it selected, and
+    /// closes when another value takes its place.
+    fn picked(&self, id: usize, row: Response, menu: &mut Option<Response>) -> bool {
+        let right = row.secondary_clicked();
+        let picked = right || row.clicked();
+        if right || id == self.selected && row.context_menu_opened() {
+            *menu = Some(row);
+        }
+        picked
     }
 
     fn column(
@@ -658,6 +681,7 @@ impl Explorer {
         foil: &Foil,
         column: &Column,
         selected: Option<usize>,
+        menu: &mut Option<Response>,
     ) -> Option<usize> {
         let data = &self.data;
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD), Sense::hover());
@@ -759,11 +783,10 @@ impl Explorer {
                         ink.dim,
                     );
                 }
-                if response
+                let response = response
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("{}   {}", snippet(&key), summary))
-                    .clicked()
-                {
+                    .on_hover_text(format!("{}   {}", snippet(&key), summary));
+                if self.picked(id, response, menu) {
                     pick = Some(id);
                 }
             }
@@ -776,6 +799,7 @@ impl Explorer {
         icons: &Icons,
         foil: &Foil,
         transfer: &mut Transfer,
+        menu: &mut Option<Response>,
     ) -> Option<usize> {
         let id = self.selected;
         let data = &self.data;
@@ -875,17 +899,37 @@ impl Explorer {
                         kind(data, n).2,
                     );
                 }
-                if response
+                let response = response
                     .on_hover_text(value)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if self.picked(n, response, menu) {
                     pick = Some(n);
                 }
             }
         });
         pick
     }
+}
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Value,
+    Pointer,
+    Text,
+}
+
+fn row_menu(row: &Response, text: &'static str) -> Option<Choice> {
+    let item = |title, key, choice| Some(Item::new(title, Some(key), choice));
+    text_menu::show(
+        row,
+        &[
+            &[
+                item("Copy value", keys::COPY, Choice::Value),
+                item("Copy JSON pointer", keys::COPY_LOCATION, Choice::Pointer),
+            ],
+            &[item(text, keys::DEFINITION, Choice::Text)],
+        ],
+    )
 }
 
 #[cfg(test)]

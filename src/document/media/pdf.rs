@@ -169,6 +169,8 @@ pub struct Preview {
     moved: bool,
     bar: Paging,
     copied: Flash,
+    // The version and number of the page that the menu was opened on.
+    menu: Option<(usize, usize)>,
 }
 
 impl Preview {
@@ -209,6 +211,7 @@ impl Preview {
             moved: false,
             bar: Default::default(),
             copied: Default::default(),
+            menu: None,
             files,
             drawings,
         };

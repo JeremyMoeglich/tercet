@@ -8,6 +8,7 @@ use crate::{
     },
     icons::{Icon, Icons},
     keys,
+    text_menu::{self, FileAction, Item},
 };
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -85,6 +86,24 @@ impl Zoom {
 
     pub fn fit(&mut self) {
         *self = Self::default();
+    }
+
+    /// What `switch` leads to.
+    pub fn switched(&self) -> &'static str {
+        if self.scale.is_some() {
+            "Fit in window"
+        } else {
+            "Actual size"
+        }
+    }
+
+    /// Between all of it and its actual size, where the anchor stays in place.
+    pub fn switch(&mut self, fit: f32, anchor: Vec2) {
+        if self.scale.is_some() {
+            return self.fit();
+        }
+        self.change(fit, fit.recip(), anchor);
+        self.scale = Some(1.);
     }
 
     // The image can go anywhere as long as an edge of it stays in reach.
@@ -380,7 +399,32 @@ pub fn frame(painter: &Painter, area: Rect, width: f32, ink: Color32) {
 }
 
 pub fn copy_requested(ui: &Ui, active: bool) -> bool {
-    active && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.events.contains(&Event::Copy))
+    active
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !Popup::is_any_open(ui.ctx())
+        && ui.input(|i| i.events.contains(&Event::Copy))
+}
+
+/// The menu entry for the other way to show two versions.
+pub fn layout_item<A>(prefs: &Preferences, action: A) -> Item<A> {
+    let title = if prefs.wipe {
+        "Compare side by side"
+    } else {
+        "Compare with wipe"
+    };
+    Item::new(title, Some(keys::SPLIT), action)
+}
+
+/// What can be done with each version outside of Tercet.
+pub type Files = [Vec<Item<FileAction>>; 2];
+
+pub fn file_items<A>(
+    files: &Files,
+    side: usize,
+    action: impl Fn(FileAction) -> A,
+) -> Vec<Option<Item<A>>> {
+    let items = files[side].iter().cloned();
+    items.map(|item| Some(item.map(&action))).collect()
 }
 
 /// Marks for a moment which picture was copied.
@@ -416,6 +460,7 @@ pub struct ImageView<'a> {
     pub pointer: Option<Pos2>,
     /// In full screen, the controls lie over the picture. This is their opacity.
     pub full: Option<f32>,
+    pub files: Files,
 }
 
 pub enum ImageAction {
@@ -423,6 +468,20 @@ pub enum ImageAction {
     Copy(Arc<Picture>),
     /// Turn it on or off.
     FullScreen,
+    /// For one of the versions.
+    File(FileAction, usize),
+}
+
+/// What the menu of a picture or video offers.
+#[derive(Clone, Copy)]
+enum Choice {
+    Copy,
+    Play,
+    Listen,
+    Zoom,
+    Layout,
+    FullScreen,
+    File(FileAction),
 }
 
 impl ImageView<'_> {
@@ -443,6 +502,50 @@ impl ImageView<'_> {
     fn same_size(&self) -> bool {
         let [a, b] = &self.images.pics;
         a.as_ref().map(|pic| pic.size) == b.as_ref().map(|pic| pic.size)
+    }
+
+    /// What was chosen for the version that the menu was opened on.
+    fn menu(
+        &self,
+        response: &Response,
+        side: usize,
+        prefs: &Preferences,
+        zoom: &Zoom,
+        fit: f32,
+    ) -> Option<Choice> {
+        let both = self.images.pics.iter().all(Option::is_some);
+        let player = match &self.images.media {
+            Media::Video(player) => Some(player),
+            _ => None,
+        };
+        let copy = if player.is_some() {
+            "Copy frame"
+        } else {
+            "Copy picture"
+        };
+        let full = if self.full.is_some() {
+            "Leave full screen"
+        } else {
+            "Full screen"
+        };
+        text_menu::show(
+            response,
+            &[
+                &[(self.images.pics[side].is_some())
+                    .then(|| Item::new(copy, Some(keys::COPY), Choice::Copy))],
+                &[
+                    player.map(|p| Item::new(p.toggle_title(), Some(keys::PLAY), Choice::Play)),
+                    player.and_then(|p| listen_item(p, side, self.names[side], Choice::Listen)),
+                ],
+                &[
+                    (zoom.scale.is_some() || fit != 1.)
+                        .then(|| Item::new(zoom.switched(), None, Choice::Zoom)),
+                    both.then(|| layout_item(prefs, Choice::Layout)),
+                    Some(Item::new(full, Some(keys::FULL_SCREEN), Choice::FullScreen)),
+                ],
+                &file_items(&self.files, side, Choice::File),
+            ],
+        )
     }
 
     fn bar(
@@ -520,15 +623,15 @@ impl ImageView<'_> {
         if let Media::Video(player) = &mut self.images.media
             && !player.visual
         {
-            super::audio::show(
+            return Ok(super::audio::show(
                 ui,
                 icons,
                 player,
                 &mut prefs.volume,
                 self.names,
+                &self.files,
                 self.active,
-            );
-            return Ok(None);
+            ));
         }
         let pics = &self.images.pics;
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -590,12 +693,36 @@ impl ImageView<'_> {
         } else if response.dragged() {
             zoom.at.pan += response.drag_delta();
         }
+        let last = usize::from(pics[1].is_some());
+        let side = |at: Pos2| if both { panes.side(at.x) } else { last };
+        let mut copied = None;
         if copy_requested(ui, self.active) {
-            let pointer = self.pointer.filter(|at| both && r.contains(*at));
-            let last = usize::from(pics[1].is_some());
-            let side = pointer.map_or(last, |pos| panes.side(pos.x));
+            let pointer = self.pointer.filter(|at| r.contains(*at));
+            copied = Some(pointer.map_or(last, side));
+        }
+        if let Some(at) = text_menu::opened(&response) {
+            let side = side(at);
+            match self.menu(&response, side, prefs, &zoom.at, fit) {
+                Some(Choice::Copy) => copied = Some(side),
+                Some(Choice::Zoom) => zoom.at.switch(fit, at - panes.cell(side).center()),
+                Some(Choice::Layout) => prefs.wipe ^= true,
+                Some(Choice::FullScreen) => action = Some(ImageAction::FullScreen),
+                Some(Choice::File(file)) => action = Some(ImageAction::File(file, side)),
+                Some(choice @ (Choice::Play | Choice::Listen)) => {
+                    if let Media::Video(player) = &mut self.images.media {
+                        match choice {
+                            Choice::Play => player.toggle(),
+                            _ => player.listen(side),
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
+                None => (),
+            }
+        }
+        if let Some(side) = copied {
             zoom.copied.start(side);
-            action = pics[side].clone().map(ImageAction::Copy);
+            action = self.images.pics[side].clone().map(ImageAction::Copy);
         }
         let scale = zoom.at.scale.unwrap_or(fit) / ppp;
         zoom.at.hold(panes.size(), size * scale);
@@ -671,6 +798,23 @@ impl ImageView<'_> {
     }
 }
 
+/// Hear this version, or nothing. None if there is nothing to hear.
+pub(super) fn listen_item<A>(
+    player: &crate::document::media::video::Player,
+    side: usize,
+    name: &str,
+    action: A,
+) -> Option<Item<A>> {
+    let on = player.sound(side)?;
+    let both = player.tracks().iter().all(Option::is_some);
+    let mute = Some(keys::MUTE);
+    (player.problem().is_none()).then(|| match on {
+        true => Item::new("Mute", mute, action),
+        false if both => Item::new(format!("Listen to {name}"), None, action),
+        false => Item::new("Unmute", mute, action),
+    })
+}
+
 pub(super) fn media_bar(
     ui: &mut Ui,
     icons: &Icons,
@@ -719,11 +863,9 @@ pub(super) fn media_bar(
                 sound.left() + 8.
             };
             let problem = player.problem();
-            let help = match problem {
-                Some(problem) => format!("No sound · {problem}"),
-                None if on => "Mute   M".into(),
-                None if both => format!("Listen to {}", names[i]),
-                None => "Unmute   M".into(),
+            let help = match (problem, listen_item(player, i, names[i], ())) {
+                (None, Some(item)) => item.help(ui),
+                (problem, _) => format!("No sound · {}", problem.unwrap_or_default()),
             };
             let on = on && problem.is_none();
             let icon = if on { Icon::Volume2 } else { Icon::VolumeX };

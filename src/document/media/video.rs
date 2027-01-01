@@ -671,11 +671,14 @@ impl Player {
 
     /// Move to a time in seconds without stopping.
     pub fn jump(&mut self, time: f64) {
-        let play = self.session.as_ref().is_some_and(|s| s.play);
-        let frame = ((time * self.fps).round() as usize).min(self.last);
+        let frame = self.at(time);
         if frame != self.target() {
-            self.seek(frame, play);
+            self.seek(frame, self.playing());
         }
+    }
+
+    fn at(&self, time: f64) -> usize {
+        ((time * self.fps).round() as usize).min(self.last)
     }
 
     fn seek(&mut self, frame: usize, play: bool) {
@@ -887,6 +890,44 @@ pub fn clock(time: f64) -> String {
 }
 
 impl Player {
+    pub fn playing(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.play)
+    }
+
+    pub fn toggle_title(&self) -> &'static str {
+        if self.playing() { "Pause" } else { "Play" }
+    }
+
+    /// Play or pause. At the end, it starts over.
+    pub fn toggle(&mut self) {
+        self.toggle_at(self.target());
+    }
+
+    fn toggle_at(&mut self, target: usize) {
+        let play = !self.playing();
+        let over = play && target == self.last;
+        self.go(if over { 0 } else { target }, play);
+    }
+
+    /// Play from a time in seconds.
+    pub fn play_from(&mut self, time: f64) {
+        self.go(self.at(time), true);
+    }
+
+    fn go(&mut self, target: usize, play: bool) {
+        if target == self.target() && play == self.playing() {
+            return;
+        }
+        if target == self.frame
+            && !play
+            && self.session.as_ref().is_some_and(|s| s.started.is_some())
+        {
+            self.session = None;
+        } else {
+            self.seek(target, play)
+        }
+    }
+
     pub fn controls(
         &mut self,
         ui: &mut eframe::egui::Ui,
@@ -900,9 +941,10 @@ impl Player {
             theme::{ACCENT, BORDER, DIM, label},
         };
         use eframe::egui::*;
-        let playing = self.session.as_ref().is_some_and(|s| s.play);
+        let playing = self.playing();
         let mut toggle = false;
-        let mut target = self.target();
+        let before = self.target();
+        let mut target = before;
         let mut play = playing;
         // Without a picture there is nothing to see in a single step.
         let [step, skip] = if self.visual {
@@ -956,14 +998,10 @@ impl Player {
             "← / →   Skip five seconds\nShift+← / →   Skip half a minute\nHome / End   Start or end"
         };
         ui.scope_builder(row, |ui| {
-            let (icon, text) = if playing {
-                (Icon::Pause, "Pause")
-            } else {
-                (Icon::Play, "Play")
-            };
+            let icon = if playing { Icon::Pause } else { Icon::Play };
             toggle |= icons
                 .button(ui, icon, "", false)
-                .on_hover_text(format!("{text}   Space"))
+                .on_hover_text(format!("{}   Space", self.toggle_title()))
                 .clicked();
             let time = clock(self.frame as f64 / self.fps);
             ui.label(label(time, ACCENT).monospace())
@@ -996,20 +1034,11 @@ impl Player {
             ui.label(label(duration, DIM).monospace());
         });
         if toggle {
-            play = !playing;
-            if play && target == self.last {
-                target = 0;
-            }
+            self.toggle_at(target);
+        } else {
+            self.go(target, play);
         }
-        if target != self.target() || play != playing {
-            if target == self.frame
-                && !play
-                && self.session.as_ref().is_some_and(|s| s.started.is_some())
-            {
-                self.session = None;
-            } else {
-                self.seek(target, play)
-            }
+        if toggle || target != before {
             ui.ctx().request_repaint();
         }
     }

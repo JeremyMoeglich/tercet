@@ -685,7 +685,9 @@ impl Preview {
         }
         let id = ui.scope_id().with("markdown");
         let response = ui.interact(area, id, Sense::click_and_drag());
-        let menu = response.secondary_clicked() || response.context_menu_opened();
+        // The menu stays with the text it was opened on.
+        let opened = text_menu::opened(&response);
+        let menu = opened.is_some();
         let before = self.layout.at;
 
         let mut action = None;
@@ -753,14 +755,7 @@ impl Preview {
             frames.keep(|slot| images.iter().any(|(_, i)| *i == slot));
         }
 
-        // The menu stays with the text it was opened on.
-        let at = if response.secondary_clicked() {
-            pointer
-        } else if menu {
-            Popup::position_of_id(ui.ctx(), Popup::default_response_id(&response))
-        } else {
-            response.hover_pos().filter(|_| !drag)
-        };
+        let at = opened.or_else(|| response.hover_pos().filter(|_| !drag));
         let link = at.and_then(|at| self.link(&cells, &images, at));
         let held = crate::keys::held(ui.ctx());
         let covered = at

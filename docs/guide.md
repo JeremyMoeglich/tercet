@@ -164,7 +164,7 @@ A vertical caret means you can type. An underline marks a place you are only rea
 
 Files can be edited up to 2 MiB, 50,000 lines and 128 KiB per line. Links, Git metadata, previews and files in another encoding than UTF-8 are read-only. So is a UTF-8 file with damaged bytes, which show as �.
 
-Right-click a path for **Show in file manager** and **Open with default app**. For an older version, an archive entry or a database value, use **Save a copy…** in **F1**. If you close the window before a copy is complete, it stays open until then.
+Right-click a path for **Show in file manager** and **Open with default app**. For an older version, an archive entry or a database value, use **Save a copy…** in **F1**. Pictures, PDFs, recordings and archive lists have it in their own menu too. If you close the window before a copy is complete, it stays open until then.
 
 ## Open a file
 
@@ -268,6 +268,8 @@ To choose the executable yourself, set a variable named after it to an absolute 
 ## File viewers
 
 Images, databases and archives are recognized by their contents, whatever they are called. **Alt+P** or the button beside the view menu switches between a file's source and its preview at the same place. **Open as** in that menu lists the alternatives. If a file can't be shown, you see why, and Alt+P leads to its text or bytes.
+
+**Right-click** a picture, page, cell, column heading, archive entry or JSON field for what you can do with it. In a comparison, that's the version under the pointer.
 
 ### Markdown
 

@@ -1,7 +1,7 @@
 //! The shape of a sound file. Two versions share a time axis, with the
 //! stretches that differ in color.
 use super::{
-    images::{CONTROLS, media_bar},
+    images::{CONTROLS, Files, ImageAction, file_items, listen_item, media_bar},
     *,
 };
 use crate::{
@@ -10,10 +10,20 @@ use crate::{
         video::{Player, clock},
     },
     icons::Icons,
+    keys,
+    text_menu::{self, FileAction, Item},
 };
 use std::ops::Range;
 
 const HEAD: f32 = 58.;
+
+#[derive(Clone, Copy)]
+enum Choice {
+    PlayHere,
+    Pause,
+    Listen,
+    File(FileAction),
+}
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -21,8 +31,9 @@ pub(super) fn show(
     player: &mut Player,
     volume: &mut u8,
     names: [&str; 2],
+    files: &Files,
     active: bool,
-) {
+) -> Option<ImageAction> {
     let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let (bar, area) = area.split_top_bottom_at_y(area.top() + CONTROLS);
     media_bar(ui, icons, player, volume, bar, names, active);
@@ -34,7 +45,7 @@ pub(super) fn show(
     }
     let height = (body.height() / sides.len() as f32).min(HEAD + 220.);
     if body.width() < 40. || height < HEAD + 20. {
-        return;
+        return None;
     }
     let top = body.center().y - height * sides.len() as f32 / 2.;
     let lane = |row: usize| {
@@ -45,11 +56,38 @@ pub(super) fn show(
     let duration = player.duration();
     let response = ui.interact(whole, ui.scope_id().with("wave"), Sense::click_and_drag());
     let time = |at: Pos2| f64::from(remap_clamp(at.x, body.x_range(), 0. ..=1.)) * duration;
-    if (response.dragged() || response.clicked())
+    if (response.dragged_by(PointerButton::Primary) || response.clicked())
         && let Some(at) = response.interact_pointer_pos()
     {
         player.jump(time(at));
         ui.ctx().request_repaint();
+    }
+    let mut action = None;
+    if let Some(at) = text_menu::opened(&response) {
+        let row = ((at.y - top) / height).max(0.) as usize;
+        let side = sides[row.min(sides.len() - 1)];
+        let pause = player.playing();
+        let chosen = text_menu::show(
+            &response,
+            &[
+                &[
+                    Some(Item::new("Play from here", None, Choice::PlayHere)),
+                    pause.then(|| Item::new("Pause", Some(keys::PLAY), Choice::Pause)),
+                    listen_item(player, side, names[side], Choice::Listen),
+                ],
+                &file_items(files, side, Choice::File),
+            ],
+        );
+        match chosen {
+            Some(Choice::PlayHere) => player.play_from(time(at)),
+            Some(Choice::Pause) => player.toggle(),
+            Some(Choice::Listen) => player.listen(side),
+            Some(Choice::File(file)) => action = Some(ImageAction::File(file, side)),
+            None => (),
+        }
+        if chosen.is_some() {
+            ui.ctx().request_repaint();
+        }
     }
 
     let waves = player.waves();
@@ -143,6 +181,7 @@ pub(super) fn show(
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text_at_pointer(clock(time(at)));
     }
+    action
 }
 
 fn wave_in(lane: Rect) -> Rect {

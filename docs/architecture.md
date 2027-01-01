@@ -131,6 +131,9 @@ workbook can also be read as a ZIP.
   contents, so a refresh or Back can read it again.
 - **A position with a meaning** can travel as a typed bookmark through Back and
   reload. Finding it again belongs on the reader if it can take long.
+- **Its right-click menu** looks and answers to keys like
+  [all others](../src/text_menu.rs). It acts on what it was opened on, also if
+  the pointer or the file moves on, and runs what a key or button does already.
 - **Work of its own**, such as [comparing images](../src/document/media/difference.rs)
   or [PDF pages](../src/document/media/pdf.rs), runs on a worker that can tell
   when nobody waits any more.

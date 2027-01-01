@@ -356,6 +356,12 @@ impl Session {
             .find(|&base| stored[usize::from(!base)] == Some(true))
     }
 
+    /// What saving this version is called.
+    pub fn save_title(&self, side: usize) -> std::borrow::Cow<'static, str> {
+        let both = self.stored().iter().all(Option::is_some);
+        archive::save_title(both.then(|| self.file_labels()[side]))
+    }
+
     /// Reads what is open.
     pub fn request(&self) -> Option<crate::document::Request> {
         let hit = self.current.as_ref()?;
