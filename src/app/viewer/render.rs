@@ -208,6 +208,7 @@ impl App {
                 self.session.doc = Some(Document::Error {
                     info: Some(pics.file_info),
                     error,
+                    other: false,
                 });
                 ui.ctx().request_repaint();
             }

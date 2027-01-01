@@ -4,7 +4,7 @@ use super::*;
 impl App {
     pub(super) fn file_error(&mut self, ui: &mut Ui) {
         let r = &self.session;
-        let (Some(Document::Error { error, .. }), Some(hit)) = (&r.doc, &r.current) else {
+        let (Some(Document::Error { error, other, .. }), Some(hit)) = (&r.doc, &r.current) else {
             return;
         };
         ui.add_space((ui.available_height() - 112.).max(0.) * 0.4);
@@ -35,6 +35,15 @@ impl App {
                     && r.only().is_none()
                     && r.entry_only().is_none()
             });
+        // Nothing else may come of it.
+        let alone = failed.filter(|_| *other).map(|i| {
+            let mode = [Mode::Current, Mode::Previous][i];
+            (format!("Open {} only", labels[1 - i]), mode)
+        });
+        let of_version = |title: String| match failed {
+            Some(i) => format!("{} · {title}", labels[i]),
+            None => title,
+        };
         let video = error.is::<crate::document::media::video::Problem>();
         let missing = error.downcast_ref::<crate::document::media::raster::Unreadable>();
         let title = match format {
@@ -43,10 +52,9 @@ impl App {
             _ if video => "Cannot play this file",
             _ => "Cannot open file",
         };
-        let title = match (missing, failed) {
-            (Some(missing), _) => missing.to_string(),
-            (None, Some(i)) => format!("{} · {title}", labels[i]),
-            (None, None) => title.to_owned(),
+        let title = match missing {
+            Some(missing) => missing.to_string(),
+            None => of_version(title.to_owned()),
         };
         ui.label(RichText::new(title).size(18.));
         let mut reason = error.root_cause().to_string();
@@ -55,17 +63,18 @@ impl App {
         }
         ui.label(label(reason, MINUS));
         ui.add_space(6.);
-        if let Some(i) = failed
-            && button(ui, format!("Open {} only", labels[1 - i]), false).clicked()
-        {
-            self.change_mode(if i == 0 {
-                Mode::Current
-            } else {
-                Mode::Previous
+        // Whoever keeps the file may answer the next time.
+        let again = error.is::<crate::document::Unread>()
+            || error.chain().any(|cause| {
+                let cause = cause.downcast_ref::<std::io::Error>();
+                cause.is_some_and(|cause| cause.raw_os_error().is_some())
             });
+        let path = hit.path.clone();
+        if self.open_alone(ui, alone) {
             return;
         }
-        let info = r.display_info(&hit.path);
+        let r = &self.session;
+        let info = r.display_info(&path);
         let media = video || matches!(info.file.format, Format::Image | Format::Pdf);
         let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
         if media && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
@@ -77,9 +86,20 @@ impl App {
             if button(ui, hint(ui, title, keys::SWITCH_VIEW), false).clicked() {
                 self.switch_view();
             }
-        } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
+        } else if again && button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
             self.refresh();
         }
+    }
+
+    fn open_alone(&mut self, ui: &mut Ui, version: Option<(String, Mode)>) -> bool {
+        let Some((title, mode)) = version else {
+            return false;
+        };
+        let open = button(ui, title, false).clicked();
+        if open {
+            self.change_mode(mode);
+        }
+        open
     }
 
     // Nothing large comes from another computer before the reader asks.

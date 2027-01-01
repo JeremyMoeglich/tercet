@@ -1,7 +1,7 @@
 //! Resolve both sides once, walk any archive members, then dispatch by
 //! format. An explicit format reports errors. Automatic detection may retry
 //! with a less specialized viewer.
-use super::{Comparison, Document, Jump, Link, Mode, Request, Side, Text, media};
+use super::{Comparison, Document, Jump, Link, Mode, Request, Side, Text, Unread, media};
 use crate::{
     files::Files,
     format::{FileInfo, Format},
@@ -109,7 +109,7 @@ fn read(
     }
     let file = |side: usize| {
         let source = versions.source(side, versions.names[side], cancelled);
-        source.context("Cannot read file").context(Side(side))
+        source.context(Side(side))
     };
     let (path, download) = (&request.path, request.download);
     let files = || {
@@ -121,6 +121,7 @@ fn read(
             wanted[1].then(|| file(1)).transpose()?,
         ])
     };
+    let files = || files().context(Unread);
     // On refresh, replay the path by name on each side. Ordinary
     // navigation can start inside the deepest still-open archive.
     let mut outer = |format| {

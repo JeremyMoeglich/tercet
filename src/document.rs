@@ -42,6 +42,17 @@ impl Mode {
     }
 }
 
+/// Whoever was asked for the file failed, and might not the next time. What
+/// was read but makes no sense stays that way.
+#[derive(Debug)]
+pub struct Unread;
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cannot read file")
+    }
+}
+
 // Keep the failing side attached until the UI can name the actual revision.
 #[derive(Debug)]
 pub struct Side(pub usize);
@@ -58,6 +69,8 @@ pub enum Document {
         /// None if nothing could be read.
         info: Option<FileInfo>,
         error: anyhow::Error,
+        /// The other version can be read without this one.
+        other: bool,
     },
     Text(Arc<Text>),
     Images(Pictures),
@@ -234,6 +247,18 @@ impl Request {
             link: None,
             largest_image: 512 << 20,
             download: false,
+        }
+    }
+
+    /// Only one version of the same.
+    pub fn alone(&self, mode: Mode) -> Self {
+        Self {
+            members: self.members.clone(),
+            entry: self.entry.clone(),
+            options: self.options,
+            largest_image: self.largest_image,
+            download: self.download,
+            ..Self::new(self.files.clone(), self.path.clone(), mode)
         }
     }
 }

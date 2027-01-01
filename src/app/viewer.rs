@@ -183,7 +183,7 @@ fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option
         format: actual,
         ..
     } = info;
-    if let Some(Document::Error { info, error }) = &session.doc {
+    if let Some(Document::Error { info, error, .. }) = &session.doc {
         return recovery(*info, error, actual, options);
     }
     let source = options.language_of(file);

@@ -2,7 +2,9 @@
 //! positioned document first. Adjacent pages are strictly opportunistic.
 use super::{Emit, Event, Ticket};
 use crate::{
-    document::{Bookmark, Document, Jump, Link, Mode, Page, Request, Text, media::Decoder},
+    document::{
+        self, Bookmark, Document, Jump, Link, Mode, Page, Request, Side, Text, media::Decoder,
+    },
     format::Options,
     git::Snapshot,
     pages::{Book, archive::Stack},
@@ -141,11 +143,20 @@ impl Cache {
         let loaded = caught(|| self.open(loader, &mut request, ticket)).flatten();
         loaded.unwrap_or_else(|error| {
             let gone = error.root_cause().is::<crate::ssh::Gone>();
+            let mut other = || {
+                let failed = error.downcast_ref::<Side>()?.0;
+                let alone = [Mode::Current, Mode::Previous][failed];
+                let both = request.mode == Mode::Compare;
+                let mut other = both.then(|| request.alone(alone))?;
+                let opened = caught(|| document::open(&mut other, loader, || ticket.stale()));
+                opened.flatten().ok()
+            };
             let doc = if gone || request.files.missing(&request.path) {
                 Document::Missing
             } else {
                 Document::Error {
                     info: request.detected,
+                    other: other().is_some(),
                     error,
                 }
             };
