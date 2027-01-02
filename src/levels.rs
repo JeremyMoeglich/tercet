@@ -192,7 +192,10 @@ pub fn state(project: &Path) -> State {
 
 /// Whether programs that its own Git configuration names may run.
 pub fn host(folder: &Path) -> bool {
-    current().of(&real(folder)) == Level::Host
+    let levels = current();
+    // The usual level is never this one, so there is no need to work it out.
+    let closest = levels.closest(&real(folder)).map(|(_, level)| level);
+    closest.or(levels.default) == Some(Level::Host)
 }
 
 // What the folder of a project has in it.

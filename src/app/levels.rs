@@ -9,6 +9,8 @@ pub(super) struct Levels {
     // What was asked about last, and the answer.
     project: PathBuf,
     state: Option<Result<State, String>>,
+    // Where the open file belongs, by the folder and the file.
+    found: Option<(PathBuf, PathBuf, PathBuf)>,
     // For the next frame.
     opening: Option<PathBuf>,
     // A folder from the file list, for as long as the menu is open.
@@ -59,9 +61,25 @@ impl App {
     }
 
     pub(super) fn levels_button(&mut self, ui: &mut Ui) {
-        let Some(project) = self.project() else {
+        let Some(root) = self.session.location.root() else {
             return;
         };
+        let file = self.session.current.as_ref();
+        let file = file
+            .map(|hit| hit.relative().into_owned())
+            .unwrap_or_default();
+        // The disk says it, and this runs in every frame.
+        let same = |(of, at, _): &(PathBuf, PathBuf, PathBuf)| of == root && *at == file;
+        if !self.levels.found.as_ref().is_some_and(same) {
+            let project = self.project().unwrap_or_default();
+            self.levels.found = Some((root.to_owned(), file, project));
+        }
+        let project = self
+            .levels
+            .found
+            .as_ref()
+            .map(|(.., project)| project.clone());
+        let project = project.unwrap_or_default();
         if let Some(folder) = self.levels.opening.take() {
             self.levels.chosen = Some(folder);
         }
@@ -104,6 +122,8 @@ impl App {
             self.levels.chosen = None;
         }
         if let Some(change) = change {
+            // A folder with a level of its own is a project to itself.
+            self.levels.found = None;
             self.jobs.levels(about, Some(change));
         }
     }

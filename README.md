@@ -33,6 +33,8 @@ tercet ssh://pc/~/dev/shop     # Review what is on another computer
 
 **Typing in a working file saves directly to disk.** Click in the text to edit. Ctrl+Z undoes an edit. Snapshots, staged content and hosted reviews are read-only. Viewing a branch leaves your checkout alone. **Switch…** and **Check out for review** ask where to change files before proceeding.
 
+**Open projects you don't trust.** What their macros and build scripts generate is there, and that code runs in a [sandbox](docs/guide.md#what-a-projects-code-may-do) without network, your files or your logins. Click the shield to allow more or less.
+
 Use F1 to find commands and shortcuts. On macOS, use Command for Ctrl and Option for Alt.
 
 The [guide](docs/guide.md) covers [comparisons](docs/guide.md#choose-a-comparison), [private servers](docs/guide.md#hosted-reviews), [other computers](docs/guide.md#files-on-another-computer), [language servers](docs/guide.md#language-servers), [file viewers](docs/guide.md#file-viewers) and [what Tercet stores and sends](docs/guide.md#storage-and-network-access).
