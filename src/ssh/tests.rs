@@ -60,15 +60,18 @@ impl Following {
         }
     }
 
+    #[track_caller]
     fn until<T>(&self, find: impl Fn(Event) -> Option<T>) -> T {
         loop {
-            let event = self.events.recv_timeout(Duration::from_secs(20)).unwrap();
+            let event = self.events.recv_timeout(Duration::from_secs(20));
+            let event = event.expect("it comes in time");
             if let Some(found) = find(event) {
                 return found;
             }
         }
     }
 
+    #[track_caller]
     fn snapshot(&self) -> (Arc<Snapshot>, Changes) {
         self.until(|event| match event {
             Event::Snapshot {
@@ -138,7 +141,13 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
     assert_eq!(received(&connection), 0);
 
     // A write arrives as one to that file, and nothing else is read again.
-    fs::write(there.join("src/new.rs"), "fn e() {}\n")?;
+    // All at once, as writing in place can be seen as two changes.
+    let replace = |text| {
+        let new = state.path().join("new.rs");
+        fs::write(&new, text)?;
+        fs::rename(new, there.join("src/new.rs"))
+    };
+    replace("fn e() {}\n")?;
     let (next, changes) = following.until(|event| match event {
         Event::Snapshot {
             snapshot, changes, ..
@@ -161,7 +170,7 @@ fn a_comparison_over_there_reads_like_one_here() -> Result<()> {
 
     // Not for a version that nobody has seen, which the reader hears as well,
     // whether the scan or only the file tells.
-    fs::write(there.join("src/new.rs"), "fn f() {}\n")?;
+    replace("fn f() {}\n")?;
     let (last, _) = following.snapshot();
     following.until(|event| match event {
         Event::Reviewed(active, _) => active.is_empty().then_some(()),
