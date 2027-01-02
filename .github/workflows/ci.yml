@@ -25,8 +25,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - run: cargo test --workspace --locked --no-fail-fast
-      # The kernel of the Linux runners is too old for a sandbox.
-      - if: runner.os != 'Linux'
+      # The other runners have no sandbox. The kernel of Linux is too old, and a
+      # server with Windows has it turned off.
+      - if: runner.os == 'macOS'
         run: |
           rustup component add rust-analyzer rust-src
           cargo build --locked
