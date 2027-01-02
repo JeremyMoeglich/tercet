@@ -136,6 +136,8 @@ type Answer = dyn Fn(&Request) -> Result<Sandbox> + Send + Sync;
 /// Listens for as long as the sandbox runs that may ask.
 pub struct Relay {
     shared: Arc<Shared>,
+    // Where the sandboxes that it starts have their files.
+    disk: PathBuf,
     address: PathBuf,
 }
 
@@ -152,6 +154,7 @@ impl Relay {
     /// The folder is one that only this user can open.
     pub fn listen(
         folder: &Path,
+        disk: &Path,
         answer: impl Fn(&Request) -> Result<Sandbox> + Send + Sync + 'static,
     ) -> Result<Self> {
         let (listener, address) = system::listen(folder)?;
@@ -174,7 +177,11 @@ impl Relay {
                 thread::spawn(move || shared.serve(connection));
             }
         });
-        Ok(Self { shared, address })
+        Ok(Self {
+            shared,
+            disk: disk.to_owned(),
+            address,
+        })
     }
 
     pub fn address(&self) -> &Path {
@@ -186,8 +193,7 @@ impl Drop for Relay {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Relaxed);
         for (_, mut child) in self.shared.running.lock().unwrap().drain() {
-            let _ = child.kill();
-            let _ = child.wait();
+            super::stop(&self.disk, &mut child);
         }
         // It waits for the next connection.
         let _ = system::connect(&self.address);

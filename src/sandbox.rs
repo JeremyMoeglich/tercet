@@ -20,9 +20,9 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Child, Command, ExitCode},
     sync::OnceLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const FLAG: &str = "--sandbox";
@@ -139,6 +139,22 @@ pub fn serve(description: &str) -> ExitCode {
     }
 }
 
+/// A file that ends the sandboxes next to it. Windows only takes away what it
+/// has made for one if this program can still tell it to.
+const STOP: &str = "stop";
+
+/// End one, and wait for that.
+pub fn stop(disk: &Path, child: &mut Child) {
+    if cfg!(windows) && fs::write(disk.join(STOP), "").is_ok() {
+        let end = Instant::now() + Duration::from_secs(5);
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 // What a disk can write in this time has to fit in what is left of it.
 const PAUSE: Duration = Duration::from_millis(200);
 
@@ -149,7 +165,7 @@ fn watch(running: &mut system::Running, sandbox: &Sandbox) -> Result<i32> {
             return Ok(code);
         }
         let full = free_disk(&sandbox.disk).is_ok_and(|free| free <= LEAST_DISK);
-        if full || parent.gone() {
+        if full || parent.gone() || sandbox.disk.join(STOP).exists() {
             running.stop();
             ensure!(!full, "Stopped, because the disk was almost full");
             return Ok(1);
@@ -243,8 +259,6 @@ pub fn size(folder: &Path) -> u64 {
 /// Remove what a crash left behind.
 pub fn sweep() {
     crate::scratch::sweep_in(&folder());
-    #[cfg(windows)]
-    system::forget(None);
 }
 
 /// What this program was started for, if another Tercet did it.

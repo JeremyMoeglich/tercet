@@ -122,60 +122,11 @@ fn request(sandbox: &Sandbox) -> Result<ContainerRequest> {
             ..Default::default()
         }),
         containment: Containment::Process,
-        container_name: name(&sandbox.disk),
         working_directory: Some(text(&sandbox.folder)?),
         environment: Some(environment),
         inherit_default_environment: Some(false),
         ..ContainerRequest::new(command)
     })
-}
-
-// After the folder that its files are in, so that what Windows keeps for it can
-// be found again. Its own names have signs that Cargo takes for variables.
-fn name(disk: &Path) -> Option<String> {
-    let folder = disk.file_name()?.to_str()?;
-    Some(format!("{folder}.{}", std::process::id()).to_lowercase())
-}
-
-/// Remove what Windows keeps for the sandboxes with files in a folder, or for
-/// all whose folder is gone.
-#[cfg(windows)]
-pub fn forget(disk: Option<&Path>) {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
-    let Some(all) = dirs::data_local_dir().map(|local| local.join("Packages")) else {
-        return;
-    };
-    let wanted = disk
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().to_lowercase());
-    let used: Vec<_> = std::fs::read_dir(super::folder())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect();
-    let used: Vec<_> = (used.iter())
-        .map(|entry| entry.file_name().to_string_lossy().to_lowercase())
-        .collect();
-    for entry in std::fs::read_dir(all).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        let Some((folder, _)) = name
-            .rsplit_once('.')
-            .filter(|(name, _)| name.starts_with("tercet-"))
-        else {
-            continue;
-        };
-        let gone = match &wanted {
-            Some(wanted) => wanted == folder,
-            None => !used.iter().any(|used| used == folder),
-        };
-        if gone {
-            let wide: Vec<_> = entry.file_name().encode_wide().chain([0]).collect();
-            // SAFETY: the name ends with a zero and outlives the call.
-            unsafe { DeleteAppContainerProfile(wide.as_ptr()) };
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
 }
 
 pub fn start(sandbox: &Sandbox) -> Result<Running> {

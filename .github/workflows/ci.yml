@@ -31,7 +31,7 @@ jobs:
         run: |
           rustup component add rust-analyzer rust-src
           cargo build --locked
-          cargo test --locked --bin tercet -- --ignored --nocapture a_sandbox_holds
+          cargo test --locked --bin tercet -- --ignored --nocapture --test-threads 1 a_sandbox_holds
       - if: matrix.os == 'ubuntu-22.04'
         run: |
           rustup component add clippy rustfmt

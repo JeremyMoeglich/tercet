@@ -18,7 +18,7 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Child, Command, ExitCode, ExitStatus, Stdio},
 };
 
 pub const COLLECT: &str = "--collect-build";
@@ -148,22 +148,18 @@ pub struct Setup {
 
 // Dropped in this order.
 pub struct Kept {
-    _relay: Option<Relay>,
+    _relay: Relay,
     _talk: Scratch,
-    _scratch: Scratch,
+    scratch: Scratch,
     places: Vec<(PathBuf, PathBuf)>,
 }
 
-#[cfg(windows)]
-impl Drop for Kept {
-    fn drop(&mut self) {
-        // Nothing may run in them any more.
-        self._relay = None;
-        super::system::forget(Some(self._scratch.path()));
-    }
-}
-
 impl Kept {
+    /// End rust-analyzer, before the rest of this goes.
+    pub fn stop(&self, server: &mut Child) {
+        super::stop(self.scratch.path(), server);
+    }
+
     /// Where the window finds a file that rust-analyzer names.
     pub fn outside(&self, path: &Path) -> Option<PathBuf> {
         self.places.iter().find_map(|(inside, outside)| {
@@ -343,19 +339,20 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
             Ok(sandbox)
         }
     };
-    let relay = Relay::listen(&meeting, inner)?;
+    let relay = Relay::listen(&meeting, scratch.path(), inner)?;
 
     let mut outer = basis;
     outer.program = program;
     outer.network = true;
     outer.read.push(built);
     home.show(&mut outer, true);
-    if !outer.folder.join("Cargo.lock").exists() {
+    let missing = !outer.folder.join("Cargo.lock").exists();
+    if missing {
         outer
             .env
             .push((LOCK.into(), text(&lock.join("Cargo.lock"))?));
-        outer.write.push(lock);
-        // rust-analyzer has Cargo fail then, as if there had to be one.
+    }
+    if missing || cfg!(windows) {
         let folder = at("stand-in")?;
         let stand_in = folder.join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
         #[cfg(unix)]
@@ -365,7 +362,9 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
         outer.env.retain(|(name, _)| name != "CARGO");
         outer.env.push(("CARGO".into(), text(&stand_in)?));
         outer.env.push((CARGO.into(), text(&cargo)?));
+        outer.env.push((LOCKS.into(), text(&lock)?));
         outer.read.push(folder);
+        outer.write.push(lock);
     }
     let here = text(&itself)?;
     outer
@@ -390,9 +389,9 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
             json!({"enable": true, "server": here}),
         ),
         kept: Kept {
-            _relay: Some(relay),
+            _relay: relay,
             _talk: talk,
-            _scratch: scratch,
+            scratch,
             places: home.places,
         },
     })
@@ -772,21 +771,40 @@ fn dependencies(value: &toml::Value, inside: bool, found: &mut Vec<String>) {
 
 /// Says which Cargo this program stands in for.
 const CARGO: &str = "TERCET_CARGO";
+/// And where it can put a file with the versions of packages.
+const LOCKS: &str = "TERCET_LOCKS";
 
-/// What Tercet does when rust-analyzer takes it for Cargo.
+/// What Tercet does when rust-analyzer takes it for Cargo. That one insists on a
+/// Cargo.lock in the project. If there is one, it makes a copy that Cargo may
+/// change, in a folder whose name on Windows has signs that Cargo takes for
+/// variables.
 pub fn stand_in(args: &[OsString]) -> Option<ExitCode> {
     let called = std::env::args_os().next()?;
     let cargo = std::env::var_os(CARGO)?;
     if Path::new(&called).file_stem()? != "cargo" {
         return None;
     }
-    let mut command = process::command(&cargo);
-    command.env("CARGO", &cargo).stdin(Stdio::inherit());
-    command.args(args.iter().filter(|arg| *arg != "--locked"));
-    Some(match command.status() {
+    let run = || -> Result<ExitStatus> {
+        let mut command = process::command(&cargo);
+        command.env("CARGO", &cargo).stdin(Stdio::inherit());
+        if let Some(copy) = std::env::var_os(LOCK).map(PathBuf::from) {
+            command.args(args.iter().filter(|arg| *arg != "--locked"));
+            if copy.to_string_lossy().contains('{') {
+                let folder = std::env::var_os(LOCKS).context("No folder for Cargo.lock")?;
+                let folder = tempfile::tempdir_in(folder)?.keep();
+                let better = folder.join("Cargo.lock");
+                fs::copy(&copy, &better)?;
+                command.env(LOCK, better);
+            }
+        } else {
+            command.args(args);
+        }
+        Ok(command.status()?)
+    };
+    Some(match run() {
         Ok(status) => ExitCode::from(status.code().map_or(1, |code| code as u8)),
         Err(error) => {
-            eprintln!("Cannot start Cargo: {error}");
+            eprintln!("Cannot start Cargo: {error:#}");
             ExitCode::FAILURE
         }
     })

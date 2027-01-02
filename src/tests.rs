@@ -1069,6 +1069,16 @@ fn a_rust_project_cannot_name_programs_to_run() -> Result<()> {
 #[test]
 #[ignore = "uses rust-analyzer, the network and a built Tercet"]
 fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
+    try_to_escape(false)
+}
+
+#[test]
+#[ignore = "uses rust-analyzer, the network and a built Tercet"]
+fn a_sandbox_holds_the_code_of_a_project_with_fixed_versions() -> Result<()> {
+    try_to_escape(true)
+}
+
+fn try_to_escape(fixed: bool) -> Result<()> {
     crate::sandbox::available().map_err(anyhow::Error::msg)?;
     let (dir, outside) = (init(), tempfile::tempdir_in(dirs::home_dir().unwrap())?);
     let root = &dunce::canonicalize(dir.path())?;
@@ -1127,6 +1137,12 @@ fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
     fs::write(root.join("src/lib.rs"), code)?;
     commit(root);
 
+    if fixed {
+        let mut cargo = crate::command("cargo");
+        cargo.args(["generate-lockfile", "--offline"]);
+        assert!(cargo.current_dir(root).status()?.success());
+    }
+
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     client.forced = Some(crate::levels::Level::Sandboxed);
     let files = Files::Folder(root.clone());
@@ -1184,7 +1200,9 @@ fn a_sandbox_holds_the_code_of_a_project() -> Result<()> {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left, ["secret"]);
-    assert!(!root.join("mark").exists() && !root.join("Cargo.lock").exists());
+    assert!(!root.join("mark").exists());
+    let versions = fs::read_to_string(root.join("Cargo.lock")).unwrap_or_default();
+    assert!(versions.is_empty() != fixed && !versions.contains("hex"));
     Ok(())
 }
 

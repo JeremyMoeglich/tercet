@@ -422,6 +422,14 @@ struct Server {
     sandbox: Option<sandbox::rust::Kept>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(kept) = &self.sandbox {
+            kept.stop(&mut self.process.child);
+        }
+    }
+}
+
 impl Server {
     fn start(
         root: &Path,
