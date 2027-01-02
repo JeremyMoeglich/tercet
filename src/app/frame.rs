@@ -84,12 +84,16 @@ pub(super) fn resize(ctx: &Context, raw: &mut RawInput) {
     });
 }
 
+fn grip_id() -> Id {
+    Id::unique("window grip")
+}
+
 /// Empty room in the bar moves the window. Call it before what else is there.
 pub(super) fn grip(ui: &Ui, area: Rect) {
     if !OWN {
         return;
     }
-    let grip = ui.interact(area, ui.scope_id().with("grip"), Sense::click_and_drag());
+    let grip = ui.interact(area, grip_id(), Sense::click_and_drag());
     if grip.double_clicked() {
         let maximized = maximized(ui.ctx());
         ui.ctx()
@@ -97,6 +101,24 @@ pub(super) fn grip(ui: &Ui, area: Rect) {
     } else if grip.drag_started_by(PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
+}
+
+/// The system moves the window from here on and keeps the release of the
+/// button to itself. Without one the next pull would belong to this one.
+pub(super) fn let_go(ctx: &Context, raw: &mut RawInput) {
+    use eframe::egui::Event::*;
+    if !ctx.is_being_dragged(grip_id()) {
+        return;
+    }
+    let at = ctx.input(|i| i.pointer.latest_pos());
+    let release = PointerButton {
+        pos: at.unwrap_or_default(),
+        button: eframe::egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: ctx.input(|i| i.modifiers),
+    };
+    let gone = at.is_none().then_some(PointerGone);
+    raw.events.splice(0..0, [release].into_iter().chain(gone));
 }
 
 /// The buttons and the line around the window, above everything else.
@@ -201,5 +223,40 @@ fn a_window_is_resized_at_its_edges_and_corners() {
         (pos2(400., 20.), None),
     ] {
         assert_eq!(edge(area, at), expected, "{at:?}");
+    }
+}
+
+#[test]
+fn a_window_moves_every_time_it_is_pulled() {
+    use eframe::egui::Event::*;
+    let ctx = Context::default();
+    let bar = Rect::from_min_size(Pos2::ZERO, vec2(800., BAR_HEIGHT));
+    let frame = |events| {
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+            events,
+            ..Default::default()
+        };
+        let_go(&ctx, &mut raw);
+        let output = ctx.run_ui(raw, |ui| grip(ui, bar));
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        let moves = commands.contains(&ViewportCommand::StartDrag);
+        output.drop_without_applying_deltas();
+        moves
+    };
+    let press = |pos| PointerButton {
+        pos,
+        button: eframe::egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![]);
+    for _ in 0..4 {
+        assert!(!frame(vec![PointerMoved(pos2(300., 20.))]));
+        assert!(!frame(vec![press(pos2(300., 20.))]));
+        assert!(frame(vec![PointerMoved(pos2(320., 20.))]));
+        // Wayland reports that the pointer left, and never the release.
+        assert!(!frame(vec![PointerGone]));
+        assert!(!ctx.input(|i| i.pointer.any_down() || i.pointer.has_pointer()));
     }
 }

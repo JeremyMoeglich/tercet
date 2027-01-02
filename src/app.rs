@@ -552,6 +552,7 @@ impl eframe::App for App {
         // use the picker (even selecting its query) cancels that open.
         let typing = self.typing(ctx);
         let action = edit::order(&mut raw.events, &mut self.pending_input, typing);
+        frame::let_go(ctx, raw);
         keys::note_press(ctx, &raw.events);
         if action {
             self.picker.keys.enter = false;
