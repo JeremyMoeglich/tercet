@@ -343,7 +343,7 @@ impl App {
         let text = ui.painter().layout_job(job);
         let size = vec2(left + text.size().x + 12., (text.size().y + 12.).max(NOTE));
         let area = place(corner.left_bottom(), size, &taken);
-        ui.interact(area, Id::unique("activity"), Sense::click_and_drag());
+        ui.interact(area, note(), Sense::click_and_drag());
         ui.painter()
             .rect(area, 0, POPUP, Stroke::new(1., BORDER), StrokeKind::Inside);
         if passing.working {
@@ -353,6 +353,16 @@ impl App {
         let at = area.left_center() + vec2(left, -text.size().y / 2.);
         ui.painter().galley(at, text, FG);
     }
+}
+
+fn note() -> Id {
+    Id::unique("activity")
+}
+
+/// Whether the pointer is on a note and not on what that hides.
+pub(super) fn pointed_at(ctx: &Context) -> bool {
+    let note = ctx.read_response(note());
+    note.is_some_and(|note| note.contains_pointer())
 }
 
 /// How high a note of one line is.

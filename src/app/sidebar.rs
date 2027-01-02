@@ -737,7 +737,7 @@ impl App {
         let row = &self.session.list.rows()[i];
         let all = self.session.list.all();
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        let hover = self.hover_rows && ui.rect_contains_pointer(r);
+        let hover = self.hover_rows && ui.rect_contains_pointer(r) && !status::pointed_at(ui.ctx());
         let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
         let ch = self
             .session
