@@ -290,14 +290,15 @@ pub fn mark(
 pub struct Watch(Asked);
 
 pub enum News {
-    Ignored(Vec<String>),
+    /// Whether there are more of them.
+    Ignored(Vec<String>, bool),
     Changed(Changes),
 }
 
 impl Watch {
     pub fn next(&mut self) -> Result<Option<News>> {
         Ok(match self.0.within(Duration::ZERO)?.map(|(say, _)| say) {
-            Some(Say::Ignored(paths)) => Some(News::Ignored(paths)),
+            Some(Say::Ignored { paths, more }) => Some(News::Ignored(paths, more)),
             Some(Say::Changed(None)) => Some(News::Changed(Changes::All)),
             Some(Say::Changed(Some(paths))) if !paths.is_empty() => {
                 Some(News::Changed(self.changes(paths)))

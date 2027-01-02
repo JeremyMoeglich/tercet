@@ -588,7 +588,12 @@ pub fn tree(call: &Caller, files: Files, query: String, folds: Expansion) -> Res
             ignored.contains(path.as_os_str().as_encoded_bytes())
         };
         let ignored: Vec<_> = paths.into_iter().filter(known).collect();
-        call.stream(parts(ignored).map(Say::Ignored));
+        let mut ignored = parts(ignored).peekable();
+        call.stream(iter::from_fn(move || {
+            let paths = ignored.next()?;
+            let more = ignored.peek().is_some();
+            Some(Say::Ignored { paths, more })
+        }));
     }
     let mut observer = Observer::new()?;
     observer.follow(folders, start)?;

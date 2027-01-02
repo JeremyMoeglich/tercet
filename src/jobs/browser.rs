@@ -43,6 +43,8 @@ impl Open {
 #[derive(Default)]
 struct There {
     list: Option<(Ticket, ssh::Watch, Vec<Arc<str>>)>,
+    // Those of the list so far.
+    ignored: HashSet<String>,
     file: Option<ssh::Watch>,
 }
 
@@ -55,11 +57,17 @@ impl There {
     fn poll(&mut self, emit: &Emit) {
         if let Some((id, watch, rows)) = &mut self.list {
             match watch.next() {
-                Ok(Some(ssh::News::Ignored(paths))) => {
-                    let paths: HashSet<String> = paths.into_iter().collect();
-                    let rows = rows.iter().cloned().enumerate();
-                    let dim = rows.filter(|(_, path)| paths.contains(&**path)).collect();
-                    emit(Some(id), Event::Ignored(dim));
+                Ok(Some(ssh::News::Ignored(paths, more))) => {
+                    self.ignored.extend(paths);
+                    if !more {
+                        let ignored = std::mem::take(&mut self.ignored);
+                        let rows = std::mem::take(rows).into_iter();
+                        let rows = rows.map(|path| {
+                            let ignored = ignored.contains(&*path);
+                            (path, ignored)
+                        });
+                        emit(Some(id), Event::Ignored(rows.collect()));
+                    }
                 }
                 Ok(Some(ssh::News::Changed(changes))) => emit(None, Event::Disk(changes)),
                 Ok(None) => {}
@@ -90,6 +98,7 @@ impl There {
 
     fn list(&mut self, id: Ticket, f: &Listing, emit: &Emit) {
         self.list = None;
+        self.ignored.clear();
         let mut pace = Pace::new();
         let mut partly = |items: &[Item]| partly(&mut pace, f, items, &id, emit);
         let found = caught(|| {
@@ -243,9 +252,9 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                             if cancel() {
                                 return;
                             }
-                            let dim = group.ignored(cancel);
-                            if !dim.is_empty() {
-                                emit(Some(&id), Event::Ignored(dim));
+                            // What it said before holds if it can't say.
+                            if let Ok(known) = group.ignored(cancel) {
+                                emit(Some(&id), Event::Ignored(known));
                             }
                         }
                     });
@@ -300,24 +309,19 @@ fn list(
 struct Repository {
     dir: PathBuf,
     prefix: usize,
-    paths: Vec<(usize, Arc<str>)>,
+    paths: Vec<Arc<str>>,
 }
 
 impl Repository {
-    fn ignored(mut self, cancel: impl Fn() -> bool) -> Vec<(usize, Arc<str>)> {
-        let names = self
-            .paths
+    fn ignored(self, cancel: impl Fn() -> bool) -> anyhow::Result<Vec<(Arc<str>, bool)>> {
+        let name = |path: &Arc<str>| crate::files::relative(&path[self.prefix..]).into_owned();
+        let names: Vec<_> = self.paths.iter().map(name).collect();
+        let listed = names.iter().map(|name| name.as_path().into());
+        let ignored = git::ignored(&self.dir, listed, cancel)?;
+        let known = names
             .iter()
-            .map(|(_, p)| crate::files::relative(&p[self.prefix..]));
-        let ignored = git::ignored(&self.dir, names, cancel).unwrap_or_default();
-        if ignored.is_empty() {
-            return vec![];
-        }
-        self.paths.retain(|(_, p)| {
-            let name = crate::files::relative(&p[self.prefix..]);
-            ignored.contains(name.as_os_str().as_encoded_bytes())
-        });
-        self.paths
+            .map(|name| ignored.contains(name.as_os_str().as_encoded_bytes()));
+        Ok(self.paths.iter().cloned().zip(known).collect())
     }
 }
 
@@ -328,7 +332,7 @@ fn repositories(root: PathBuf, rows: &[crate::tree::Row]) -> Vec<Repository> {
     }];
     let mut parents = vec![0];
     // All files has one row per directory, without compressed paths.
-    for (i, row) in rows.iter().enumerate() {
+    for row in rows {
         parents.truncate(row.indent + 1);
         let parent = parents[row.indent];
         if row.open {
@@ -344,7 +348,7 @@ fn repositories(root: PathBuf, rows: &[crate::tree::Row]) -> Vec<Repository> {
                 parents.push(parent);
             }
         }
-        groups[parent].paths.push((i, row.path.clone()));
+        groups[parent].paths.push(row.path.clone());
     }
     if !root.ancestors().any(|p| p.join(".git").exists()) {
         groups.swap_remove(0);

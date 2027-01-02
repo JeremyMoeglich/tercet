@@ -410,12 +410,12 @@ fn questions_are_answered_with_paths_over_there() -> Result<()> {
     loop {
         assert!(started.elapsed() < Duration::from_secs(20));
         match watch.next()? {
-            Some(News::Ignored(paths)) => ignored = paths == ["ignored"],
+            Some(News::Ignored(paths, false)) => ignored = paths == ["ignored"],
             Some(News::Changed(changes)) => {
                 assert!(changes.structural() && changes.touches(&root.join("fresh")));
                 break;
             }
-            None => thread::sleep(Duration::from_millis(5)),
+            _ => thread::sleep(Duration::from_millis(5)),
         }
     }
     assert!(ignored);

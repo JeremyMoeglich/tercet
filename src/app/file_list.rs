@@ -3,7 +3,7 @@
 use super::*;
 use crate::work::Work;
 use sidebar::ROW;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use tree::Order;
 
 /// The row that the arrow keys have reached from the filter field.
@@ -64,6 +64,9 @@ pub(super) struct FileList {
     filter: tree::Filter,
     tree: Tree,
     rows: Vec<tree::Row>,
+    // What Git last said about each file on disk. It answers after the rows are
+    // there, and again for every list of them.
+    ignored: HashMap<Arc<str>, bool>,
     // The rows for the last choice are on their way.
     filtering: bool,
     // Some of them are here, and the search goes on since then.
@@ -92,6 +95,7 @@ impl FileList {
             },
             tree: Default::default(),
             rows: vec![],
+            ignored: Default::default(),
             filtering: false,
             searching: None,
             changes: Default::default(),
@@ -219,14 +223,14 @@ impl FileList {
         self.turned = false;
     }
 
-    /// Git says so once the rows are there.
-    pub fn ignored(&mut self, paths: Vec<(usize, Arc<str>)>) {
-        for (i, path) in paths {
-            if let Some(row) = self.rows.get_mut(i)
-                && row.path == path
-            {
-                row.ignored = true;
-            }
+    // A file that Git hasn't spoken about yet goes with its folder.
+    fn mark_ignored(&mut self) {
+        let mut folders = vec![];
+        for row in &mut self.rows {
+            folders.truncate(row.indent);
+            let around = folders.last().is_some_and(|&ignored| ignored);
+            row.ignored = self.ignored.get(&row.path).copied().unwrap_or(around);
+            folders.push(row.ignored);
         }
     }
 
@@ -279,8 +283,21 @@ impl FileList {
 }
 
 impl Session {
+    pub(super) fn ignored(&mut self, known: Vec<(Arc<str>, bool)>) {
+        self.list.ignored.extend(known);
+        self.mark_ignored();
+    }
+
+    fn mark_ignored(&mut self) {
+        // A snapshot has files whatever Git ignores on disk.
+        if self.disk_list() {
+            self.list.mark_ignored();
+        }
+    }
+
     // Whether the open file is in the list and in view from the next frame.
     fn reveal_listed(&mut self) -> bool {
+        let disk = self.disk_list();
         let list = &mut self.list;
         if list.filtering || !std::mem::take(&mut list.reveal) {
             return false;
@@ -291,6 +308,9 @@ impl Session {
         let folds = &mut list.expansions[list.folds()];
         if list.tree.reveal(&hit.path, folds, list.filter.all) {
             list.rows = list.tree.rows(folds, list.filter.all);
+            if disk {
+                list.mark_ignored();
+            }
         }
         // A group of repeated edits stands for its files while it is folded.
         let file = list.tree.position(&hit.path);
@@ -385,6 +405,7 @@ impl App {
         more: bool,
     ) {
         self.session.list.receive(ctx, tree, rows);
+        self.session.mark_ignored();
         self.session.list.searching =
             more.then(|| self.session.list.searching.unwrap_or_else(Instant::now));
         self.session.reveal_listed();
@@ -604,6 +625,43 @@ mod tests {
         assert_eq!(list.scroll(2. * ROW, 100., true), 2. * ROW);
         receive(&mut list, &["f"], Order::Size);
         assert_eq!(list.scroll(2. * ROW, 100., true), 0.);
+    }
+
+    #[test]
+    fn ignored_files_stay_set_apart_in_every_new_list() {
+        let list_of = |list: &mut FileList, open: &[&str]| {
+            let found = ["out", "out/a", "out/kept", "src", "src/b"].map(|path| tree::Item {
+                path: path.into(),
+                folder: !path.contains('/'),
+                link: None,
+            });
+            let tree = list.filter.arrange(tree::Found {
+                items: found.into(),
+                warning: None,
+            });
+            let mut folds = tree::Expansion::default();
+            for folder in open {
+                folds.toggle((*folder).into());
+            }
+            let rows = tree.rows(&folds, true);
+            list.receive(&Context::default(), tree, rows);
+            list.mark_ignored();
+            let dim = list.rows.iter().filter(|row| row.ignored);
+            dim.map(|row| row.path.to_string()).collect::<Vec<_>>()
+        };
+        let mut list = FileList::new(true);
+        assert!(list_of(&mut list, &[]).is_empty());
+        list.ignored
+            .extend([("out".into(), true), ("src".into(), false)]);
+        assert_eq!(list_of(&mut list, &["src"]), ["out"]);
+        // Before Git has said anything about what is in it.
+        assert_eq!(list_of(&mut list, &["out"]), ["out", "out/a", "out/kept"]);
+        // A file can be tracked although its folder is ignored.
+        list.ignored.insert("out/kept".into(), false);
+        assert_eq!(list_of(&mut list, &[]), ["out"]);
+        assert_eq!(list_of(&mut list, &["out", "src"]), ["out", "out/a"]);
+        list.ignored.insert("out".into(), false);
+        assert!(list_of(&mut list, &["out"]).is_empty());
     }
 
     #[test]

@@ -632,7 +632,7 @@ fn places_folders_and_names_are_found_there() -> Result<()> {
     let has = |path: &str| found.iter().any(|found| found == path);
     assert!(has("src/lib.rs") && has("ignored/") && !has("ignored/secret"));
     let ignored = client.until(tree, |say| match say {
-        Say::Ignored(paths) => Some(paths),
+        Say::Ignored { paths, more: false } => Some(paths),
         _ => None,
     });
     assert_eq!(ignored, ["ignored"]);

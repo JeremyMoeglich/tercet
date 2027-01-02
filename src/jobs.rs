@@ -97,7 +97,8 @@ pub enum Event {
     Filtered(Tree, Vec<crate::tree::Row>, bool),
     /// The files could not be listed. What was listed before still holds.
     Unlisted(String),
-    Ignored(Vec<(usize, Arc<str>)>),
+    /// Which of the files listed Git ignores and which it doesn't.
+    Ignored(Vec<(Arc<str>, bool)>),
     Marks(marks::Check),
     /// The review marks as another computer has them: those that hold, and
     /// those whose file has changed since.

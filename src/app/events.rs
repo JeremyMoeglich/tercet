@@ -106,7 +106,7 @@ impl App {
                     self.load(None);
                 }
             }
-            Event::Ignored(paths) => self.session.list.ignored(paths),
+            Event::Ignored(known) => self.session.ignored(known),
             Event::Filtered(tree, rows, more) => {
                 if !self.session.location.scanned() && (tree.warning.is_none() || !rows.is_empty())
                 {

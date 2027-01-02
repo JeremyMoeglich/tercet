@@ -395,8 +395,12 @@ pub enum Say {
     Projects(git::ProjectBranches),
     List(Part<Item>),
     Tree(Listed),
-    /// Some of these files that Git ignores.
-    Ignored(#[serde(with = "paths::list")] Vec<String>),
+    /// Those of these files that Git ignores, or some of them.
+    Ignored {
+        #[serde(with = "paths::list")]
+        paths: Vec<String>,
+        more: bool,
+    },
 
     Scan(Box<Scan>),
     /// More of what is different in the scan before this.
