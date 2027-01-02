@@ -1,4 +1,6 @@
-use super::{Bitmap, Picture, Pixels, Textures, difference::Difference, egui, worker::Task};
+use super::{
+    Bitmap, Picture, Pixels, Textures, difference::Difference, egui, vector, worker::Task,
+};
 use crate::work::caught;
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
@@ -6,7 +8,7 @@ use std::sync::{
     Arc, LazyLock, Mutex,
     atomic::{AtomicU32, Ordering},
 };
-use vello::{Scene, peniko::Fill};
+use vello::peniko::Fill;
 use vello_svg::util;
 
 pub const PREVIEW: u32 = 128;
@@ -136,8 +138,9 @@ fn part(
 pub(super) fn open(textures: &Textures, bytes: &Arc<[u8]>, edge: u32) -> Result<Picture> {
     let tree = parse(bytes)?;
     let size = egui::vec2(tree.size().width(), tree.size().height());
-    let pixels = if let Some(scene) = textures.compute().then(|| vector_scene(&tree)).flatten() {
-        Pixels::Vector(Box::new(scene), bytes.clone())
+    let drawing = textures.compute().then(|| vector_scene(&tree)).flatten();
+    let pixels = if let Some(vector) = drawing.and_then(|d| d.finish(bytes.clone())) {
+        Pixels::Vector(Box::new(vector))
     } else {
         let pixels = render(&tree, edge)?;
         Pixels::Preview(Box::new(Preview {
@@ -257,7 +260,7 @@ pub fn difference(pair: [&Picture; 2]) -> Option<Difference> {
 // Only submit path artwork that Vello can represent. In particular, adding
 // a compositing layer for every transform-only group can exhaust Vello's
 // blend stack on large surfaces. usvg already provides absolute transforms.
-fn vector_scene(tree: &usvg::Tree) -> Option<Scene> {
+fn vector_scene(tree: &usvg::Tree) -> Option<vector::Builder> {
     if !tree.filters().is_empty()
         || !tree.masks().is_empty()
         || !tree.patterns().is_empty()
@@ -271,12 +274,39 @@ fn vector_scene(tree: &usvg::Tree) -> Option<Scene> {
     {
         return None;
     }
-    let mut scene = Scene::new();
-    draw_group(&mut scene, tree.root(), 0)?;
-    Some(scene)
+    let mut drawing = vector::Builder::default();
+    draw_group(&mut drawing, tree.root(), 0)?;
+    Some(drawing)
 }
 
-fn draw_group(scene: &mut Scene, group: &usvg::Group, depth: usize) -> Option<()> {
+// A PDF can clip every letter to the whole page on its own. Those next to each
+// other share one layer.
+fn same_clip(a: &usvg::Group, b: &usvg::Group) -> bool {
+    let only_clips = |group: &usvg::Group| {
+        group.opacity() == usvg::Opacity::ONE
+            && group.blend_mode() == usvg::BlendMode::Normal
+            && group.mask().is_none()
+            && group.filters().is_empty()
+    };
+    let clips = a.clip_path().zip(b.clip_path());
+    clips.is_some_and(|(a, b)| std::ptr::eq(a, b))
+        && a.abs_transform() == b.abs_transform()
+        && only_clips(a)
+        && only_clips(b)
+}
+
+fn bounds(rect: usvg::Rect) -> [f32; 4] {
+    [rect.left(), rect.top(), rect.right(), rect.bottom()]
+}
+
+fn draw_group(drawing: &mut vector::Builder, group: &usvg::Group, depth: usize) -> Option<()> {
+    open_layer(drawing, group, depth)?;
+    draw_inside(drawing, group, depth)?;
+    close_layer(drawing, group);
+    Some(())
+}
+
+fn open_layer(drawing: &mut vector::Builder, group: &usvg::Group, depth: usize) -> Option<()> {
     let layer = group.should_isolate();
     let depth = depth + usize::from(layer);
     // Vello 0.12 keeps four blend levels per pixel before spilling to a
@@ -299,7 +329,12 @@ fn draw_group(scene: &mut Scene, group: &usvg::Group, depth: usize) -> Option<()
             {
                 return None;
             }
-            scene.push_layer(
+            let area = path.abs_bounding_box().transform(group.abs_transform())?;
+            let area = bounds(area);
+            // Its beginning and its end.
+            drawing.object(area);
+            drawing.object(area);
+            drawing.scene.push_layer(
                 fill_rule(path.fill()?),
                 blend,
                 opacity,
@@ -308,18 +343,48 @@ fn draw_group(scene: &mut Scene, group: &usvg::Group, depth: usize) -> Option<()
             );
         } else {
             let b = group.layer_bounding_box();
+            let area = bounds(group.abs_layer_bounding_box().to_rect());
+            drawing.object(area);
+            drawing.object(area);
             let rect = vello::kurbo::Rect::new(
                 b.left() as f64,
                 b.top() as f64,
                 b.right() as f64,
                 b.bottom() as f64,
             );
+            let scene = &mut drawing.scene;
             scene.push_layer(Fill::NonZero, blend, opacity, transform, &rect);
         }
     }
+    Some(())
+}
+
+fn close_layer(drawing: &mut vector::Builder, group: &usvg::Group) {
+    if group.should_isolate() {
+        drawing.scene.pop_layer();
+    }
+}
+
+fn draw_inside(drawing: &mut vector::Builder, group: &usvg::Group, depth: usize) -> Option<()> {
+    let depth = depth + usize::from(group.should_isolate());
+    let mut open: Option<&usvg::Group> = None;
     for node in group.children() {
+        if let usvg::Node::Group(next) = node {
+            if !open.is_some_and(|open| same_clip(open, next)) {
+                if let Some(open) = open {
+                    close_layer(drawing, open);
+                }
+                open_layer(drawing, next, depth)?;
+                open = Some(next);
+            }
+            draw_inside(drawing, next, depth)?;
+            continue;
+        }
+        if let Some(open) = open.take() {
+            close_layer(drawing, open);
+        }
         match node {
-            usvg::Node::Group(g) => draw_group(scene, g, depth)?,
+            usvg::Node::Group(_) => (),
             usvg::Node::Path(path) => {
                 if !path.is_visible() {
                     continue;
@@ -333,11 +398,14 @@ fn draw_group(scene: &mut Scene, group: &usvg::Group, depth: usize) -> Option<()
                 let transform = util::to_affine(&path.abs_transform());
                 if let Some(fill) = path.fill() {
                     let (brush, bt) = util::to_brush(fill.paint(), fill.opacity())?;
+                    drawing.object(bounds(path.abs_bounding_box()));
+                    let scene = &mut drawing.scene;
                     scene.fill(fill_rule(fill), transform, &brush, Some(bt), &shape);
                 }
                 if let Some(stroke) = path.stroke() {
                     let (brush, bt) = util::to_brush(stroke.paint(), stroke.opacity())?;
-                    scene.stroke(
+                    drawing.object(bounds(path.abs_stroke_bounding_box()));
+                    drawing.scene.stroke(
                         &util::to_stroke(stroke),
                         transform,
                         &brush,
@@ -347,12 +415,12 @@ fn draw_group(scene: &mut Scene, group: &usvg::Group, depth: usize) -> Option<()
                 }
             }
             // Its letters as paths.
-            usvg::Node::Text(text) => draw_group(scene, text.flattened(), depth)?,
+            usvg::Node::Text(text) => draw_group(drawing, text.flattened(), depth)?,
             usvg::Node::Image(_) => return None,
         }
     }
-    if layer {
-        scene.pop_layer();
+    if let Some(open) = open {
+        close_layer(drawing, open);
     }
     Some(())
 }
@@ -376,7 +444,8 @@ mod tests {
           <rect width="32" height="32" clip-path="url(#disc)"/></svg>"#,
         )
         .unwrap();
-        let scene = vector_scene(&tree).expect("a clip should take the GPU path");
+        let drawing = vector_scene(&tree).expect("a clip should take the GPU path");
+        let scene = &drawing.scene;
         assert!(scene.encoding().n_clips > 0);
         assert_eq!(scene.encoding().n_open_clips, 0);
         // These five nested transforms would exhaust the per-pixel blend
@@ -388,9 +457,29 @@ mod tests {
           </g></g></g></g></g></svg>"#,
         )
         .unwrap();
-        let flat = vector_scene(&nested).unwrap();
+        let flat = vector_scene(&nested).unwrap().scene;
         assert_eq!(flat.encoding().n_clips, 0);
         assert!(!flat.encoding().is_empty());
+    }
+
+    #[test]
+    fn letters_with_the_same_clip_share_a_layer() {
+        let group = |clip: &str, x| {
+            format!(r#"<g clip-path="url(#{clip})"><rect x="{x}" width="2" height="2"/></g>"#)
+        };
+        let [same, other] = ["a", "b"].map(|clip| (0..9).map(|x| group(clip, x)).collect());
+        let (same, other): (String, String) = (same, other);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+          <clipPath id="a"><path d="M0 0H32V32H0Z"/></clipPath>
+          <clipPath id="b"><path d="M0 0H8V8H0Z"/></clipPath>{same}{other}{same}</svg>"#
+        );
+        let scene = vector_scene(&parse(svg.as_bytes()).unwrap()).unwrap().scene;
+        // Each has a beginning and an end.
+        assert_eq!(
+            (scene.encoding().n_clips, scene.encoding().n_open_clips),
+            (6, 0)
+        );
     }
 
     #[test]

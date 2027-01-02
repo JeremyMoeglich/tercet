@@ -1007,12 +1007,7 @@ fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
             .into_iter()
             .map(|area| Place { area, faint })
             .collect();
-        let picture = || {
-            Picture::new(
-                Vec2::splat(100.),
-                Pixels::Vector(Default::default(), [].into()),
-            )
-        };
+        let picture = || Picture::new(Vec2::splat(100.), Pixels::Vector(Default::default()));
         Pictures {
             pics: [Some(picture().into()), Some(picture().into())],
             file_info: Default::default(),

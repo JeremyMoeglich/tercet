@@ -1,6 +1,6 @@
 //! Draws the visible part of a picture at the resolution of the display.
 //! egui then shows the result pixel for pixel.
-use super::{Cancel, Picture, Pixels, svg::MAX_EDGE};
+use super::{Cancel, Picture, Pixels, svg::MAX_EDGE, vector::Vector};
 use crate::paint::pipeline;
 use anyhow::{Context, Result, ensure};
 use eframe::{
@@ -14,7 +14,6 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
-use vello::{Scene, kurbo::Affine};
 use wgpu::{TextureFormat, TextureUsages, util::DeviceExt};
 
 /// A texture that egui can draw.
@@ -407,7 +406,49 @@ impl Frames {
         }
     }
 
-    fn draw_vector(&mut self, target: &wgpu::TextureView, scene: &Scene) -> Result<()> {
+    fn draw_vector(
+        &mut self,
+        target: &wgpu::TextureView,
+        vector: &Vector,
+        origin: Vec2,
+        scale: Vec2,
+    ) -> Result<()> {
+        let all = target.texture();
+        let size = vec2(all.width() as f32, all.height() as f32);
+        let pieces = vector.pieces(size, origin, scale);
+        for &piece in &pieces {
+            let scene = vector.piece(piece, origin, scale);
+            if pieces.len() == 1 {
+                self.draw_scene(target, &scene)?;
+                continue;
+            }
+            let gpu = &self.textures.gpu;
+            let usage = TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC;
+            let [w, h] = [piece.width() as u32, piece.height() as u32];
+            let part = texture(gpu, w, h, TextureFormat::Rgba8Unorm, usage);
+            self.draw_scene(&part.create_view(&Default::default()), &scene)?;
+            let gpu = &self.textures.gpu;
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                part.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: piece.left() as u32,
+                        y: piece.top() as u32,
+                        z: 0,
+                    },
+                    ..all.as_image_copy()
+                },
+                part.size(),
+            );
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.textures
+            .pass(target, &self.textures.premultiply, None, None);
+        Ok(())
+    }
+
+    fn draw_scene(&mut self, target: &wgpu::TextureView, scene: &vello::Scene) -> Result<()> {
         let gpu = &self.textures.gpu;
         if self.renderer.is_none() {
             self.renderer = Some(vello::Renderer::new(
@@ -431,8 +472,6 @@ impl Frames {
                 antialiasing_method: vello::AaConfig::Area,
             },
         )?;
-        self.textures
-            .pass(target, &self.textures.premultiply, None, None);
         Ok(())
     }
 
@@ -471,7 +510,7 @@ impl Frames {
                 let gpu = &self.textures.gpu;
                 let mut usage = TextureUsages::RENDER_ATTACHMENT;
                 if self.textures.compute() {
-                    usage |= TextureUsages::STORAGE_BINDING;
+                    usage |= TextureUsages::STORAGE_BINDING | TextureUsages::COPY_DST;
                 }
                 let target = texture(gpu, w, h, TextureFormat::Rgba8Unorm, usage)
                     .create_view(&Default::default());
@@ -513,13 +552,8 @@ impl Frames {
                         }
                     }
                 }
-                Pixels::Vector(source, _) => {
-                    let scale = size / picture.size;
-                    let place = Affine::translate((origin.x as f64, origin.y as f64))
-                        * Affine::scale_non_uniform(scale.x as f64, scale.y as f64);
-                    let mut scene = Scene::new();
-                    scene.append(source, Some(place));
-                    self.draw_vector(target, &scene)?;
+                Pixels::Vector(vector) => {
+                    self.draw_vector(target, vector, origin, size / picture.size)?;
                 }
             }
             frame.picture = weak;

@@ -8,6 +8,7 @@ pub mod pdf;
 pub mod raster;
 pub mod svg;
 mod texture;
+pub mod vector;
 pub mod video;
 pub mod worker;
 use super::{Document, Side};
@@ -133,7 +134,7 @@ impl Picture {
     pub fn drawing(&self) -> Option<&Arc<[u8]>> {
         match &self.pixels {
             Pixels::Bitmap(_) => None,
-            Pixels::Vector(_, bytes) => Some(bytes),
+            Pixels::Vector(vector) => Some(&vector.source),
             Pixels::Preview(preview) => Some(&preview.bytes),
         }
     }
@@ -151,7 +152,7 @@ impl Picture {
     pub fn image(&self, textures: &Textures, cancel: Cancel) -> Result<image::RgbaImage> {
         match &self.pixels {
             Pixels::Bitmap(bitmap) => bitmap.image(textures, cancel),
-            Pixels::Vector(_, bytes) => svg::image(bytes),
+            Pixels::Vector(vector) => svg::image(&vector.source),
             Pixels::Preview(preview) => svg::image(&preview.bytes),
         }
     }
@@ -159,8 +160,7 @@ impl Picture {
 
 pub enum Pixels {
     Bitmap(Arc<Bitmap>),
-    // With the source that it was made from.
-    Vector(Box<vello::Scene>, Arc<[u8]>),
+    Vector(Box<vector::Vector>),
     Preview(Box<svg::Preview>),
 }
 
