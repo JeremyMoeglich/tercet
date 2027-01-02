@@ -111,7 +111,7 @@ impl App {
         }
         // Several folders can be changed at once.
         let popup = Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-        let change = menu_in(popup, &button, 430., |ui| self.levels.menu(ui)).flatten();
+        let change = menu_in(popup, &button, 454., |ui| self.levels.menu(ui)).flatten();
         let shown = Popup::is_id_open(ui.ctx(), id);
         if shown && !self.levels_shown {
             // Another window can have changed it.
@@ -129,7 +129,7 @@ impl App {
     }
 }
 
-const COLUMN: f32 = 78.;
+const PART: f32 = 88.;
 
 impl Levels {
     fn menu(&self, ui: &mut Ui) -> Option<Change> {
@@ -152,18 +152,7 @@ impl Levels {
         let title = area.left_center() + vec2(8., 0.);
         let text = "What code in a folder may do";
         ui.painter()
-            .text(title, Align2::LEFT_CENTER, text, font.clone(), DIM);
-        for (level, cell) in Level::ALL.into_iter().zip(cells(area)) {
-            ui.painter().text(
-                cell.center(),
-                Align2::CENTER_CENTER,
-                level.name(),
-                font.clone(),
-                DIM,
-            );
-            ui.interact(cell, ui.scope_id().with(level.name()), Sense::hover())
-                .on_hover_text(level.about());
-        }
+            .text(title, Align2::LEFT_CENTER, text, font, DIM);
         let missing = state.unavailable.is_some();
         // What a folder without a level gets from around it.
         let mut around = state.default;
@@ -238,14 +227,6 @@ impl Levels {
     }
 }
 
-// Where the levels are in a row.
-fn cells(area: Rect) -> [Rect; 3] {
-    [3., 2., 1.].map(|n| {
-        let left = area.right() - n * COLUMN;
-        Rect::from_min_size(pos2(left, area.top()), vec2(COLUMN, area.height()))
-    })
-}
-
 struct Row {
     name: String,
     hint: String,
@@ -259,46 +240,69 @@ struct Row {
 
 impl Row {
     fn show(&self, ui: &mut Ui, missing: bool) -> Option<Level> {
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
         let id = ui.scope_id().with(&self.hint);
-        let cells = cells(area);
+        let track = Rect::from_min_max(
+            pos2(area.right() - 8. - 3. * PART, area.top() + 2.),
+            pos2(area.right() - 8., area.bottom() - 2.),
+        );
         let left = area.left() + 8. + 14. * self.depth.min(8) as f32;
-        let text = fit(ui, &self.name, cells[0].left() - left - 8.);
+        let text = fit(ui, &self.name, track.left() - left - 8.);
         let color = if self.strong { ACCENT } else { FG };
         let at = pos2(left, area.center().y);
         let font = FontId::proportional(13.);
         ui.painter()
-            .text(at, Align2::LEFT_CENTER, text, font, color);
-        let named = area.with_max_x(cells[0].left());
+            .text(at, Align2::LEFT_CENTER, text, font.clone(), color);
+        let named = area.with_max_x(track.left());
         ui.interact(named, id, Sense::hover())
             .on_hover_text(&self.hint);
 
+        // A switch with its words in it, so that each part reads as a button.
+        ui.painter().rect_filled(track, 6., FIELD);
+        let edge = Stroke::new(1., BORDER);
         let mut clicked = None;
-        for (level, cell) in Level::ALL.into_iter().zip(cells) {
+        for (i, level) in Level::ALL.into_iter().enumerate() {
+            let part = Rect::from_min_size(
+                track.min + vec2(i as f32 * PART, 0.),
+                vec2(PART, track.height()),
+            );
             let enabled = level != Level::Sandboxed || !missing;
             let sense = if enabled {
                 Sense::click()
             } else {
                 Sense::hover()
             };
-            let response = ui.interact(cell, id.with(level.name()), sense);
+            let response = ui.interact(part, id.with(level.name()), sense);
+            let applies = self.applies == level;
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::RadioButton, enabled, applies, level.name())
+            });
             let active = response.hovered() && enabled;
+            let own = applies && self.own.is_some();
             let painter = ui.painter();
-            if active {
-                painter.rect_filled(cell.shrink2(vec2(2., 1.)), 5., SELECTION);
+            let inside = part.shrink(2.);
+            if own {
+                painter.rect_filled(inside, 4., SELECTION);
+            } else if active {
+                painter.rect_filled(inside, 4., HOVER);
             }
-            let center = cell.center();
-            if self.applies == level {
-                // One that only comes from around it is not filled.
-                let color = if self.own.is_some() { ACCENT } else { DIM };
-                painter.circle_stroke(center, 6., Stroke::new(1.5, color));
-                if self.own.is_some() {
-                    painter.circle_filled(center, 3., color);
-                }
-            } else {
-                let color = if enabled { DIM } else { BORDER };
-                painter.circle_filled(center, if active { 3. } else { 1.5 }, color);
+            // One that only comes from around it is not filled.
+            if applies && !own {
+                painter.rect_stroke(inside, 4., Stroke::new(1.5, SELECTION), StrokeKind::Inside);
             }
+            let color = match (enabled, own) {
+                (false, _) => BORDER,
+                (_, true) => ACCENT,
+                _ if applies || active => FG,
+                _ => DIM,
+            };
+            painter.text(
+                part.center(),
+                Align2::CENTER_CENTER,
+                level.name(),
+                font.clone(),
+                color,
+            );
             let again = self.own == Some(level) && self.folder;
             let hint = match again {
                 true => "Click again to use the level of the folder around it",
@@ -308,6 +312,8 @@ impl Row {
                 clicked = Some(level);
             }
         }
+        ui.painter()
+            .rect_stroke(track, 6., edge, StrokeKind::Inside);
         clicked
     }
 }

@@ -275,7 +275,7 @@ Macros and build scripts are code of a project, and a language server needs to r
 - **Sandboxed** runs them without network, your files or your logins. rust-analyzer downloads packages that are missing, also without your logins. This is the default where there is a sandbox.
 - **Host** runs everything as in a terminal, with all that you can do. Git also runs filters that a repository names in its own configuration.
 
-A folder without a level has that of the folder around it. One with a level of its own keeps it, also if it is in a project that allows more. A server reads all of a project at once, so the project then does no more than the strictest folder in it.
+A folder without a level has that of the folder around it, which the menu outlines. One that you chose is filled, and clicking it again takes it back. A folder keeps its own level, also if it is in a project that allows more. A server reads all of a project at once, so the project then does no more than the strictest folder in it.
 
 In a sandbox, a package that needs a login is missing until you have built the project once in a terminal. So is what a macro reads from a database on a server. What a terminal has compiled is used again. Nothing from a sandbox is used outside it. Its files are in `~/.cache/tercet`, `~/Library/Caches/tercet` on macOS or `%LOCALAPPDATA%\tercet` on Windows, and go when the server ends. It also ends when less than 5 GB is free on that disk.
 
