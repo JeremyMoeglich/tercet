@@ -122,33 +122,36 @@ impl View {
             true => self.sought_bytes(t).is_some(),
             false => selection.is_some_and(|s| s.single_line()),
         };
-        let action = text_menu::show(
-            response,
-            &[
-                &[
-                    Some(copy_action),
-                    (writable && selection.is_some()).then_some(Action::Cut),
-                    writable.then_some(Action::Paste),
-                    Some(Action::SelectAll),
-                ],
-                &text_menu::link(link.as_ref()),
-                &[
-                    single.then_some(Action::Find),
-                    json.then_some(Action::Explore),
-                    (symbol.is_some() && !json).then_some(Action::Navigate(Target::Definition)),
-                    symbol
-                        .is_some()
-                        .then_some(Action::Navigate(Target::References)),
-                ],
-                &places.map(|place| place.map(|(at, big)| Action::Byte(at, big))),
-                &[
-                    source.then_some(Action::CopyLocation),
-                    (git && hosted.is_some()).then_some(Action::Permalink),
-                    origin.then_some(Action::Origin),
-                    (row.changed && t.editable).then_some(Action::Revert),
-                ],
-            ],
-        )?;
+        let text = [
+            Some(copy_action),
+            (writable && selection.is_some()).then_some(Action::Cut),
+            writable.then_some(Action::Paste),
+            Some(Action::SelectAll),
+        ];
+        let links = text_menu::link(link.as_ref());
+        let lookup = [
+            single.then_some(Action::Find),
+            json.then_some(Action::Explore),
+            (symbol.is_some() && !json).then_some(Action::Navigate(Target::Definition)),
+            symbol
+                .is_some()
+                .then_some(Action::Navigate(Target::References)),
+        ];
+        let places = places.map(|place| place.map(|(at, big)| Action::Byte(at, big)));
+        let about = [
+            source.then_some(Action::CopyLocation),
+            (git && hosted.is_some()).then_some(Action::Permalink),
+            origin.then_some(Action::Origin),
+            (row.changed && t.editable).then_some(Action::Revert),
+        ];
+        // Selected text is mostly there to be copied. Otherwise the menu is
+        // about the name or the link at the pointer.
+        let groups: [&[_]; 5] = if selection.is_some() {
+            [&text, &links, &lookup, &places, &about]
+        } else {
+            [&links, &lookup, &places, &text, &about]
+        };
+        let action = text_menu::show(response, &groups)?;
         // An explicit context command can edit a reading selection.
         // Simply opening or dismissing the menu cannot.
         if matches!(action, Action::Cut | Action::Paste)
