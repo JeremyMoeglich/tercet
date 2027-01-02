@@ -4842,6 +4842,7 @@ dependencies = [
  "dunce",
  "eframe",
  "encoding_rs",
+ "find-msvc-tools",
  "flate2",
  "harfrust 0.15.0",
  "hayro-svg",

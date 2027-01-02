@@ -243,6 +243,8 @@ pub fn size(folder: &Path) -> u64 {
 /// Remove what a crash left behind.
 pub fn sweep() {
     crate::scratch::sweep_in(&folder());
+    #[cfg(windows)]
+    system::forget(None);
 }
 
 /// What this program was started for, if another Tercet did it.

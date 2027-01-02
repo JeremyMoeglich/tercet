@@ -148,10 +148,19 @@ pub struct Setup {
 
 // Dropped in this order.
 pub struct Kept {
-    _relay: Relay,
+    _relay: Option<Relay>,
     _talk: Scratch,
     _scratch: Scratch,
     places: Vec<(PathBuf, PathBuf)>,
+}
+
+#[cfg(windows)]
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // Nothing may run in them any more.
+        self._relay = None;
+        super::system::forget(Some(self._scratch.path()));
+    }
 }
 
 impl Kept {
@@ -238,6 +247,8 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
         read.extend(["/opt/homebrew".into(), "/usr/local".into()]);
     }
     read.retain(|path| path.exists());
+    #[cfg(windows)]
+    linker(&mut env, &mut read)?;
     read.sort();
     read.dedup();
     let basis = Sandbox {
@@ -379,12 +390,41 @@ pub fn prepare(project: &Path, program: &Path) -> Result<Setup> {
             json!({"enable": true, "server": here}),
         ),
         kept: Kept {
-            _relay: relay,
+            _relay: Some(relay),
             _talk: talk,
             _scratch: scratch,
             places: home.places,
         },
     })
+}
+
+/// A sandbox hides where Visual Studio is, and Rust needs its linker.
+#[cfg(windows)]
+fn linker(env: &mut Vec<(String, String)>, read: &mut Vec<PathBuf>) -> Result<()> {
+    let target = format!("{}-pc-windows-msvc", std::env::consts::ARCH);
+    let Some(tool) = find_msvc_tools::find_tool(&target, "link.exe") else {
+        return Ok(());
+    };
+    let mut path = vec![tool.path().parent().unwrap().to_owned()];
+    for (name, value) in tool.env() {
+        let folders = std::env::split_paths(value).filter(|folder| folder.is_dir());
+        if name.eq_ignore_ascii_case("PATH") {
+            // What it adds comes before what was there.
+            let before = std::env::var_os("PATH").unwrap_or_default();
+            let before: BTreeSet<_> = std::env::split_paths(&before).collect();
+            path.extend(folders.filter(|folder| !before.contains(folder)));
+        } else {
+            read.extend(folders);
+            let value = value.to_str().context("This path is not valid Unicode")?;
+            env.push((name.to_string_lossy().into_owned(), value.to_owned()));
+        }
+    }
+    read.extend(path.iter().cloned());
+    let (_, search) = env.iter_mut().find(|(name, _)| name == "PATH").unwrap();
+    path.extend(std::env::split_paths(search));
+    let all = std::env::join_paths(path)?.into_string();
+    *search = all.ok().context("PATH is not valid Unicode")?;
+    Ok(())
 }
 
 // Cargo itself and the tools that build scripts call, such as a C compiler.
