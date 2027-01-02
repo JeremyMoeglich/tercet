@@ -230,7 +230,8 @@ fn open(backends: wgpu::Backends, start: &mut Option<app::Start>) -> eframe::Res
             .with_icon(icon)
             .with_title(title.unwrap_or_default())
             .with_inner_size([1370., 860.])
-            .with_min_inner_size([850., 480.]),
+            .with_min_inner_size([850., 480.])
+            .with_decorations(!app::frame::OWN),
         wgpu_options: egui_wgpu::WgpuConfiguration {
             surface: egui_wgpu::SurfaceConfig::LOW_LATENCY,
             wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),

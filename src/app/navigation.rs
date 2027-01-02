@@ -286,7 +286,7 @@ impl App {
 
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let compact = ui.available_width() < 1150.;
+            let compact = ui.available_width() < 1040.;
             if ui.available_width() < 780. {
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.spacing_mut().button_padding.x = 4.;

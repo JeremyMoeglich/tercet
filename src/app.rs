@@ -6,6 +6,7 @@ mod commands;
 mod edit;
 mod events;
 mod file_list;
+pub mod frame;
 mod fullscreen;
 mod levels;
 mod list;
@@ -546,6 +547,7 @@ impl eframe::App for App {
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
         use eframe::egui::Event::*;
+        frame::resize(ctx, raw);
         // A delayed Enter belongs to the last interaction. Continuing to
         // use the picker (even selecting its query) cancels that open.
         let typing = self.typing(ctx);
@@ -699,15 +701,21 @@ impl eframe::App for App {
             if self.dialog.is_none() {
                 self.dialog(Dialog::Places);
             }
+            let bar = ui
+                .max_rect()
+                .with_max_y(ui.max_rect().top() + frame::BAR_HEIGHT);
+            frame::grip(ui, bar);
         } else if !full {
+            let margin = Margin::symmetric(13, 0);
             Panel::top("bar")
-                .exact_size(48.)
-                .frame(
-                    Frame::new()
-                        .fill(BAR)
-                        .inner_margin(Margin::symmetric(13, 0)),
-                )
-                .show(ui, |ui| self.toolbar(ui));
+                .exact_size(frame::BAR_HEIGHT)
+                .frame(Frame::new().fill(BAR).inner_margin(margin))
+                .show(ui, |ui| {
+                    let mut area = ui.max_rect();
+                    frame::grip(ui, area + margin);
+                    area.max.x -= (frame::room(&ctx) - 7.).max(0.);
+                    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| self.toolbar(ui));
+                });
             if !self.sidebar_hidden && self.session.location.single_file().is_none() {
                 // A narrow window limits the sidebar without forgetting
                 // the width that was chosen.
@@ -745,6 +753,7 @@ impl eframe::App for App {
             self.preferences.sidebar = (x - panel.left()).clamp(220., 560.);
         }
         self.activity(ui, corner);
+        frame::show(&ctx);
         if self.closing.is_some() {
             self.closing_note(&ctx);
         } else if self.transfer.modal() {
