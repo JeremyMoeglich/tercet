@@ -678,7 +678,8 @@ impl App {
         );
         let mut area = ScrollArea::vertical().id_salt(salt);
         let top = scroll_top(ui, salt);
-        let height = ui.available_height();
+        // A note can lie over the end of it.
+        let height = ui.available_height() - status::NOTE;
         let still = ui.rect_contains_pointer(ui.available_rect_before_wrap());
         let offset = self.session.list.scroll(top, height, still);
         if offset != top {
@@ -688,10 +689,10 @@ impl App {
         area.auto_shrink([false, false]).show_rows(
             ui,
             ROW,
-            self.session.list.rows().len(),
+            self.session.list.rows().len() + (status::NOTE / ROW).ceil() as usize,
             |ui, range| {
                 self.session.list.top_row = range.start;
-                for i in range {
+                for i in range.start..range.end.min(self.session.list.rows().len()) {
                     if let Some(action) = self.tree_row(ui, i) {
                         selected = Some((i, action));
                     }

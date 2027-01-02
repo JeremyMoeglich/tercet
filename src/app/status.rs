@@ -313,8 +313,9 @@ impl App {
     }
 
     /// Lies over the bottom of `corner`, so nothing makes room for it or moves
-    /// back afterwards. It takes no clicks and stays off the line with the
-    /// caret and off what the reader points at.
+    /// back afterwards. It stays there under the pointer, and a click on it is
+    /// not for what it hides. Lists scroll far enough to show their end above
+    /// it. Only the line with the caret keeps it off.
     pub(super) fn activity(&mut self, ui: &Ui, corner: Rect) {
         let caret = self.session.view.caret.take();
         let full = self.fullscreen.is_some();
@@ -322,12 +323,7 @@ impl App {
         let Some(passing) = passing.filter(|passing| !full || !passing.lasting) else {
             return;
         };
-        let taken = [
-            caret,
-            ui.input(|i| i.pointer.hover_pos())
-                .map(|p| Rect::from_center_size(p, vec2(1., HEIGHT))),
-            self.session.view.find.field_rect(ui.ctx()),
-        ];
+        let taken = [caret, self.session.view.find.field_rect(ui.ctx())];
         let left = if passing.working { 32. } else { 10. };
         // A server can be busy for minutes, so its progress must not reach
         // over the page beside the sidebar.
@@ -345,8 +341,9 @@ impl App {
         job.wrap.max_width = (width - left - 14.).min(640.);
         job.wrap.max_rows = rows;
         let text = ui.painter().layout_job(job);
-        let size = vec2(left + text.size().x + 12., (text.size().y + 12.).max(30.));
+        let size = vec2(left + text.size().x + 12., (text.size().y + 12.).max(NOTE));
         let area = place(corner.left_bottom(), size, &taken);
+        ui.interact(area, Id::unique("activity"), Sense::click_and_drag());
         ui.painter()
             .rect(area, 0, POPUP, Stroke::new(1., BORDER), StrokeKind::Inside);
         if passing.working {
@@ -357,6 +354,9 @@ impl App {
         ui.painter().galley(at, text, FG);
     }
 }
+
+/// How high a note of one line is.
+pub(super) const NOTE: f32 = 30.;
 
 struct Passing {
     working: bool,
