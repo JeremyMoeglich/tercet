@@ -2,6 +2,7 @@
 use super::{GAP, Preview};
 use crate::{
     document::media::{Frames, worker::Worker},
+    find::Find,
     icons::{Icon, Icons},
     keys,
     preferences::Preferences,
@@ -19,6 +20,8 @@ use eframe::egui::*;
 
 #[derive(Clone, Copy)]
 enum Choice {
+    Text,
+    All,
     Copy,
     Zoom,
     Layout,
@@ -39,11 +42,13 @@ impl Preview {
         worker: &Worker,
         frames: &mut Frames,
         icons: &Icons,
+        find: &mut Find,
         names: [&str; 2],
         active: bool,
         pointer: Option<Pos2>,
         files: &Files,
     ) -> Option<ImageAction> {
+        self.search(ui, icons, find);
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let (bar, r) = area.split_top_bottom_at_y(area.top() + CONTROLS);
         if r.width() < 1. || r.height() < 1. {
@@ -71,14 +76,17 @@ impl Preview {
                 self.zoom.change(fit, zoom, pos - pane.center());
             }
         }
-        if response.double_clicked() {
+        let on_text = self.select(ui, &response, &panes, ppp);
+        if on_text {
+            // For the text.
+        } else if response.double_clicked() {
             self.zoom.fit();
         } else if response.dragged() {
             self.zoom.pan += response.drag_delta();
         }
         let scale = self.zoom.scale.unwrap_or(fit) / ppp;
         if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
-            self.keys(ui, window, scale);
+            self.keys(ui, &panes, pointer, window, scale);
         }
         if self.zoom != before {
             // The reader decides where to be from now on.
@@ -92,15 +100,25 @@ impl Preview {
             self.leave();
         }
         let scale = self.settle(window, fit, ppp);
-        response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
+        response.on_hover_and_drag_cursor(if on_text {
+            CursorIcon::Text
+        } else if ui.input(|i| i.pointer.any_down()) {
             CursorIcon::Grabbing
         } else {
             CursorIcon::Grab
         });
 
-        let mut action = None;
+        let mut action = self.texts.copied().map(ImageAction::Text);
         let copy = match chosen {
             Some(Choice::Copy) => self.menu,
+            Some(Choice::Text) => {
+                self.copy_text(ui.ctx());
+                None
+            }
+            _ if copy_requested(ui, active) && self.has_selection() => {
+                self.copy_text(ui.ctx());
+                None
+            }
             _ if copy_requested(ui, active) => {
                 self.page_at(&panes, pointer.filter(|at| r.contains(*at)), ppp)
             }
@@ -137,6 +155,7 @@ impl Preview {
                     Some(Err(error)) => problem(&layer, image.intersect(clip), &error),
                     None => (),
                 }
+                self.paint_text(&layer, i, side, page, image);
                 if self.changed(i) == Some(true) {
                     let pair = row.pages[0].zip(row.pages[1]);
                     match pair.map(|(a, b)| self.drawings.difference([a, b])) {
@@ -177,10 +196,22 @@ impl Preview {
         let (side, page) = self.menu?;
         let drawn = matches!(self.drawings.picture(side, page), Some(Ok(_)));
         let zoomed = self.zoom.scale.is_some() || fit != 1.;
+        let selected = self.has_selection();
         let chosen = text_menu::show(
             response,
             &[
-                &[drawn.then(|| Item::new("Copy page", Some(keys::COPY), Choice::Copy))],
+                &[
+                    selected.then(|| Item::new("Copy", Some(keys::COPY), Choice::Text)),
+                    drawn.then(|| {
+                        let key = (!selected).then_some(keys::COPY);
+                        Item::new("Copy page as a picture", key, Choice::Copy)
+                    }),
+                    Some(Item::new(
+                        "Select all text",
+                        Some(keys::SELECT_ALL),
+                        Choice::All,
+                    )),
+                ],
                 &[
                     zoomed.then(|| Item::new(self.zoom.switched(), None, Choice::Zoom)),
                     (self.compared()).then(|| layout_item(prefs, Choice::Layout)),
@@ -194,7 +225,8 @@ impl Preview {
                 self.zoom.switch(fit, anchor);
             }
             Some(Choice::Layout) => prefs.wipe ^= true,
-            Some(Choice::Copy | Choice::File(_)) | None => (),
+            Some(Choice::All) => self.select_all(side),
+            Some(Choice::Text | Choice::Copy | Choice::File(_)) | None => (),
         }
         chosen
     }
@@ -224,7 +256,14 @@ impl Preview {
     }
 
     /// Where a page is on screen.
-    fn place(&self, panes: &Panes, row: usize, side: usize, page: usize, ppp: f32) -> Rect {
+    pub(super) fn place(
+        &self,
+        panes: &Panes,
+        row: usize,
+        side: usize,
+        page: usize,
+        ppp: f32,
+    ) -> Rect {
         let middle = self.middle(row, self.scale) - self.middle(self.row, self.scale);
         let pan = self.zoom.pan + vec2(0., middle as f32);
         panes.place(side, self.files.size(side, page), self.scale, pan, ppp)
@@ -237,7 +276,14 @@ impl Preview {
         self.moved = true;
     }
 
-    fn keys(&mut self, ui: &Ui, window: Vec2, scale: f32) {
+    fn keys(&mut self, ui: &Ui, panes: &Panes, at: Option<Pos2>, window: Vec2, scale: f32) {
+        if ui.input_mut(|i| keys::consume(i, keys::SELECT_ALL)) {
+            let page = self.page_at(panes, at, ui.pixels_per_point());
+            self.select_all(page.map_or(1, |(side, _)| side));
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.texts.selection = None;
+        }
         // A page that fits is turned. Of a larger one, keep some lines in view.
         let fits = self.rows[self.row].size.y * scale <= window.y;
         let page = window.y - 2. * HEIGHT;
@@ -292,7 +338,7 @@ impl Preview {
         row.min(self.rows.len() - 1)
     }
 
-    fn shown(&self, window: Vec2, scale: f32) -> std::ops::Range<usize> {
+    pub(super) fn shown(&self, window: Vec2, scale: f32) -> std::ops::Range<usize> {
         let middle = self.middle(self.row, scale) - f64::from(self.zoom.pan.y);
         let half = f64::from(window.y / 2.);
         self.row_at(middle - half, scale)..self.row_at(middle + half, scale) + 1
@@ -324,6 +370,26 @@ impl Preview {
             self.moved = true;
         }
         next.is_some()
+    }
+
+    /// Show a part of a page, and stay if it is on screen already.
+    pub(super) fn go_to(&mut self, row: usize, place: &Rect) {
+        let middle = self.middle(row, self.scale) - self.middle(self.row, self.scale);
+        let size = self.rows[row].size;
+        let y = (place.center().y - size.y / 2.) * self.scale;
+        let now = middle as f32 + y + self.zoom.pan.y;
+        if now.abs() > self.window.y / 2. - HEIGHT {
+            self.zoom.pan.y = if size.y * self.scale > self.window.y {
+                -y
+            } else {
+                0.
+            };
+        } else {
+            self.zoom.pan.y += middle as f32;
+        }
+        self.row = row;
+        self.leave();
+        self.reveal_sideways(place);
     }
 
     // Prefer where a line starts if not all of it can be seen.

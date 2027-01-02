@@ -139,6 +139,7 @@ impl App {
                     &self.jobs.pictures,
                     &mut self.frames,
                     &self.icons,
+                    &mut self.session.view.find,
                     labels,
                     active,
                     pointer,
@@ -241,6 +242,10 @@ impl App {
             Some(ImageAction::Copy(picture)) => {
                 let textures = self.frames.textures().clone();
                 self.transfer.picture(ctx, picture, textures);
+            }
+            Some(ImageAction::Text(Ok(text))) => self.copy_path(ctx, text),
+            Some(ImageAction::Text(Err(error))) => {
+                self.warn(format!("Nothing was copied · {error}"))
             }
             Some(ImageAction::FullScreen) => self.run(ctx, commands::Action::FullScreen),
             Some(ImageAction::File(action, side)) => self.file_action(ctx, action, side),

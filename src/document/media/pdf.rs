@@ -3,6 +3,8 @@
 //! have to be compared to find out which ones changed.
 mod compare;
 mod encryption;
+mod select;
+mod text;
 mod view;
 
 use super::{
@@ -12,7 +14,7 @@ use super::{
     worker::{Task, Worker},
 };
 use crate::{
-    document::{Jump, Side},
+    document::{Jump, Navigation, Side},
     format::FileInfo,
     pages::secret::Passwords,
     scroll::Paging,
@@ -48,6 +50,7 @@ struct Files([Option<Pdf>; 2]);
 struct Drawings {
     files: Arc<Files>,
     drawn: Mutex<HashMap<(usize, usize), Drawn>>,
+    texts: Mutex<HashMap<(usize, usize), Arc<text::Page>>>,
     // None if there is nothing to compare them by.
     differences: Mutex<HashMap<[usize; 2], Option<Arc<Difference>>>>,
 }
@@ -78,10 +81,26 @@ impl Drawings {
         self.drawn.lock().unwrap().get(&(side, page)).cloned()
     }
 
+    fn text_if_known(&self, side: usize, page: usize) -> Option<Arc<text::Page>> {
+        self.texts.lock().unwrap().get(&(side, page)).cloned()
+    }
+
+    // One that can't be read has nothing to select. Find says so.
+    fn text(&self, side: usize, page: usize) -> Arc<text::Page> {
+        self.text_if_known(side, page).unwrap_or_else(|| {
+            let text = self.files.text(side, page, &Default::default());
+            let text = Arc::new(text.unwrap_or_default());
+            let mut texts = self.texts.lock().unwrap();
+            texts.insert((side, page), text.clone());
+            text
+        })
+    }
+
     fn draw(&self, textures: &Textures, side: usize, page: usize) {
         if self.picture(side, page).is_some() {
             return;
         }
+        self.text(side, page);
         let svg = self.files.svg(side, page, &RenderCache::new());
         let picture = svg
             .and_then(|svg| {
@@ -170,6 +189,7 @@ pub struct Preview {
     approach: bool,
     moved: bool,
     bar: Paging,
+    texts: select::Texts,
     copied: Flash,
     // The version and number of the page that the menu was opened on.
     menu: Option<(usize, usize)>,
@@ -192,6 +212,7 @@ impl Preview {
         let drawings = Arc::new(Drawings {
             files: files.clone(),
             drawn: Default::default(),
+            texts: Default::default(),
             differences: Default::default(),
         });
         let counts = [0, 1].map(|side| files.count(side));
@@ -213,6 +234,7 @@ impl Preview {
             approach: false,
             moved: false,
             bar: Default::default(),
+            texts: Default::default(),
             copied: Default::default(),
             menu: None,
             files,
@@ -258,6 +280,8 @@ impl Preview {
         self.rows = rows.collect();
         let sizes = self.rows.iter().map(|row| row.size);
         self.size = sizes.fold(Vec2::ZERO, Vec2::max);
+        let rows = self.rows.iter().map(|row| (row.pages, row.changed));
+        self.texts.arrange(rows);
     }
 
     fn learn(&mut self, finding: Finding) {
@@ -296,20 +320,6 @@ impl Preview {
         }
         let first = self.first_change?;
         (row <= first).then_some(row == first)
-    }
-
-    pub fn has_changes(&self) -> bool {
-        self.comparison.is_some() || self.rows.iter().any(|row| row.changed)
-    }
-
-    /// Returns false if there is no further change.
-    pub fn step_change(&mut self, back: bool, wrap: bool) -> bool {
-        if !wrap && self.step_within_page(back) {
-            return true;
-        }
-        let from = (!wrap).then_some(self.stop.unwrap_or(self.row));
-        self.search = Some(Search { from, back });
-        self.go_on() || self.search.is_some()
     }
 
     // Returns whether the search has found something.
@@ -394,6 +404,9 @@ impl Preview {
         let mut drawn = self.drawings.drawn.lock().unwrap();
         drawn.retain(|page, _| pages.contains(page));
         drop(drawn);
+        let mut texts = self.drawings.texts.lock().unwrap();
+        texts.retain(|page, _| pages.contains(page));
+        drop(texts);
         let mut differences = self.drawings.differences.lock().unwrap();
         differences.retain(|&[a, b], _| pages.contains(&(0, a)) && pages.contains(&(1, b)));
         drop(differences);
@@ -436,6 +449,33 @@ impl Preview {
             }
         }
         worker.request(tasks);
+    }
+}
+
+impl Navigation for Preview {
+    fn has_changes(&self) -> bool {
+        self.comparison.is_some() || self.rows.iter().any(|row| row.changed)
+    }
+
+    fn step_change(&mut self, back: bool, wrap: bool) -> bool {
+        if !wrap && self.step_within_page(back) {
+            return true;
+        }
+        let from = (!wrap).then_some(self.stop.unwrap_or(self.row));
+        self.search = Some(Search { from, back });
+        self.go_on() || self.search.is_some()
+    }
+
+    fn has_matches(&self) -> bool {
+        self.texts.finder.has_matches()
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        self.selected_line()
+    }
+
+    fn handles_escape(&self, finding: bool) -> bool {
+        !finding && self.has_selection()
     }
 }
 

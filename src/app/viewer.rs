@@ -26,9 +26,9 @@ impl Session {
             Document::Table(t) => Some(t.as_ref()),
             Document::Markdown(page) => Some(page.as_ref()),
             Document::Font(font) => Some(font.as_ref()),
+            Document::Pdf(pages) => Some(pages.as_ref()),
             Document::Text(_)
             | Document::Images(_)
-            | Document::Pdf(_)
             | Document::Archive(_)
             | Document::Missing
             | Document::Error { .. } => None,
@@ -41,9 +41,9 @@ impl Session {
             Document::Table(t) => Some(t.as_mut()),
             Document::Markdown(page) => Some(page.as_mut()),
             Document::Font(font) => Some(font.as_mut()),
+            Document::Pdf(pages) => Some(pages.as_mut()),
             Document::Text(_)
             | Document::Images(_)
-            | Document::Pdf(_)
             | Document::Archive(_)
             | Document::Missing
             | Document::Error { .. } => None,
@@ -54,7 +54,6 @@ impl Session {
     pub(super) fn viewer_changes(&self) -> Option<bool> {
         Some(match self.doc.as_ref()? {
             Document::Images(pics) => ImageZoom::has_places(pics),
-            Document::Pdf(pages) => pages.has_changes(),
             _ => self.navigation()?.has_changes(),
         })
     }
@@ -62,7 +61,6 @@ impl Session {
     pub(super) fn step_viewer(&mut self, back: bool, wrap: bool) -> Option<bool> {
         Some(match self.doc.as_mut()? {
             Document::Images(pics) => self.view.zoom.step(pics, back, wrap),
-            Document::Pdf(pages) => pages.step_change(back, wrap),
             _ => self.navigation_mut()?.step_change(back, wrap),
         })
     }

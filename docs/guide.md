@@ -375,6 +375,8 @@ Compare versions **Side by side** or drag the **Wipe** divider. Outlines show **
 
 A comparison of two **PDFs** opens on the first page that changed, and Alt+Down goes on to the next. Pages that look the same stay next to each other when others are added or removed. If something else on every page moved, such as its number, all of them count as changed. The wheel scrolls through a PDF and zooms with Ctrl.
 
+Drag over the **text of a PDF** to select it, also across pages. Double-click for a word and three times for a line. Ctrl+C copies it, and **Ctrl+F** finds text in all pages, even if it goes on in the next line. In a comparison it also finds what only the older version says. A scan only has text if a program has recognized it and saved it with the page. Drag anywhere else to move the page.
+
 **SVG** drawings and PDFs stay sharp however far you zoom in. Turn on **Pixels** to see an SVG in the pixels that it has at its own size, such as an icon in 24 × 24.
 
 AVIF, HEIC, JPEG XL, JPEG 2000, OpenEXR, DDS and PSD images need FFmpeg, as do animations. Very large images are shown at a reduced size.

@@ -474,6 +474,8 @@ pub struct ImageView<'a> {
 pub enum ImageAction {
     /// A version to use somewhere else.
     Copy(Arc<Picture>),
+    /// What is selected, or why it can't be read.
+    Text(Result<String, String>),
     /// Turn it on or off.
     FullScreen,
     /// For one of the versions.
