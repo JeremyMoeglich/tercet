@@ -8,6 +8,7 @@ pub mod pdf;
 pub mod raster;
 pub mod svg;
 mod texture;
+mod turn;
 pub mod vector;
 pub mod video;
 pub mod worker;
@@ -207,8 +208,8 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(ctx: egui::Context, gpu: RenderState) -> Self {
         Self {
+            textures: Textures::new(ctx.clone(), gpu),
             ctx,
-            textures: Textures::new(gpu),
             cache: Cache::default(),
         }
     }
@@ -283,14 +284,14 @@ impl Decoder {
         {
             return difference.clone();
         }
-        let (gpu, bitmaps) = (&self.textures.gpu, [&**a, &**b]);
+        let (textures, bitmaps) = (&self.textures, [&**a, &**b]);
         let lossy = before.lossy || after.lossy;
         let same = before.size == after.size && a.size() == b.size();
         let reduced = before.reduced().or(after.reduced()).is_some();
         let difference = if same {
-            Difference::between(gpu, bitmaps, before.size, lossy, cancel)
+            Difference::between(textures, bitmaps, before.size, lossy, cancel)
         } else if !reduced {
-            Difference::aligned(gpu, bitmaps, lossy, cancel)
+            Difference::aligned(textures, bitmaps, lossy, cancel)
         } else {
             None
         };

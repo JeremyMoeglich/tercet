@@ -227,6 +227,7 @@ fn a_window_is_resized_at_its_edges_and_corners() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))] // It has a title bar of its own.
 fn a_window_moves_every_time_it_is_pulled() {
     use eframe::egui::Event::*;
     let ctx = Context::default();

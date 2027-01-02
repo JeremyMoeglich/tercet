@@ -1,6 +1,6 @@
 //! Draws the visible part of a picture at the resolution of the display.
 //! egui then shows the result pixel for pixel.
-use super::{Cancel, Picture, Pixels, svg::MAX_EDGE, vector::Vector};
+use super::{Cancel, Picture, Pixels, svg::MAX_EDGE, turn::Turn, vector::Vector};
 use crate::paint::pipeline;
 use anyhow::{Context, Result, ensure};
 use eframe::{
@@ -76,24 +76,26 @@ fn texture(
 /// Hand out bitmaps of the same size a few rows at a time, with the number of
 /// bytes from one row to the next.
 pub(super) fn read<const N: usize>(
-    gpu: &RenderState,
+    textures: &Textures,
     bitmaps: [&Bitmap; N],
     cancel: Cancel,
     mut take: impl FnMut([&[u8]; N], usize),
 ) -> Result<()> {
-    const ROWS: u32 = 256;
+    let gpu = &textures.gpu;
     let (width, height) = (bitmaps[0].texture.width(), bitmaps[0].texture.height());
     let stride = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let part = u64::from(stride * ROWS);
+    // Each part waits for a frame of the window. A picture in 4K is one part.
+    let most = ((32 << 20) / stride).clamp(1, height);
+    let part = u64::from(stride * most);
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image rows"),
         size: part * N as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    for y in (0..height).step_by(ROWS as usize) {
+    for y in (0..height).step_by(most as usize) {
         ensure!(!cancel(), "Cancelled");
-        let rows = ROWS.min(height - y);
+        let rows = most.min(height - y);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         for (i, bitmap) in bitmaps.into_iter().enumerate() {
             encoder.copy_texture_to_buffer(
@@ -116,7 +118,7 @@ pub(super) fn read<const N: usize>(
                 },
             );
         }
-        gpu.queue.submit([encoder.finish()]);
+        textures.turn.wait(textures.submit(encoder))?;
         let (send, mapped) = std::sync::mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| _ = send.send(result));
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
@@ -181,10 +183,10 @@ impl Bitmap {
         self.version.load(Ordering::Relaxed) > 0
     }
 
-    pub(super) fn pixels(&self, gpu: &RenderState, cancel: Cancel) -> Result<Vec<u8>> {
+    pub(super) fn pixels(&self, textures: &Textures, cancel: Cancel) -> Result<Vec<u8>> {
         let row = 4 * self.texture.width() as usize;
         let mut pixels = Vec::with_capacity(row * self.texture.height() as usize);
-        read(gpu, [self], cancel, |[rows], stride| {
+        read(textures, [self], cancel, |[rows], stride| {
             for padded in rows.chunks(stride) {
                 pixels.extend_from_slice(&padded[..row]);
             }
@@ -195,7 +197,7 @@ impl Bitmap {
     /// Read it back, with the color of each pixel independent of its alpha.
     pub fn image(&self, textures: &Textures, cancel: Cancel) -> Result<image::RgbaImage> {
         let (width, height) = (self.texture.width(), self.texture.height());
-        let mut pixels = self.pixels(&textures.gpu, cancel)?;
+        let mut pixels = self.pixels(textures, cancel)?;
         for [color @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
             if !matches!(alpha, 0 | 255) {
                 for channel in color {
@@ -214,10 +216,11 @@ pub struct Textures {
     premultiply_light: wgpu::RenderPipeline,
     area: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    turn: Turn<wgpu::CommandBuffer>,
 }
 
 impl Textures {
-    pub fn new(gpu: RenderState) -> Self {
+    pub fn new(ctx: egui::Context, gpu: RenderState) -> Self {
         let draw = |fragment, format, blend| {
             pipeline(
                 &gpu.device,
@@ -258,8 +261,24 @@ impl Textures {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
+            turn: Turn::new(ctx),
             gpu,
         }
+    }
+
+    fn submit(&self, encoder: wgpu::CommandEncoder) -> u64 {
+        let submit = |work| _ = self.gpu.queue.submit(work);
+        self.turn.hand(encoder.finish(), submit)
+    }
+
+    /// Hand over what other threads have prepared.
+    pub fn take_turn(&self) {
+        self.turn.take(|work| _ = self.gpu.queue.submit(work));
+    }
+
+    /// Before waiting for the threads that prepare more.
+    pub fn close(&self) {
+        self.turn.close();
     }
 
     // Vello runs in compute shaders. A processor draws faster with resvg,
@@ -332,7 +351,7 @@ impl Textures {
             }
             pass.draw(0..3, 0..1);
         }
-        gpu.queue.submit([encoder.finish()]);
+        self.submit(encoder);
     }
 
     // Place the image at `origin` and give it `size`, in pixels of the target.
@@ -441,7 +460,7 @@ impl Frames {
                 },
                 part.size(),
             );
-            gpu.queue.submit([encoder.finish()]);
+            self.textures.submit(encoder);
         }
         self.textures
             .pass(target, &self.textures.premultiply, None, None);

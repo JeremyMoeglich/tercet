@@ -543,6 +543,7 @@ impl eframe::App for App {
             crate::ssh::give_up(host);
         }
         self.drops = Default::default();
+        self.frames.textures().close();
         self.jobs.shutdown();
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
@@ -643,6 +644,7 @@ impl eframe::App for App {
         }
     }
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.frames.textures().take_turn();
         self.wait_to_close(ctx);
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {

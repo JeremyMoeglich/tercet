@@ -1,9 +1,6 @@
 //! Where two pictures differ, as a few rectangles.
-use super::{Bitmap, Cancel, align::align, frame::read};
-use eframe::{
-    egui::{Pos2, Rect, Vec2, pos2, vec2},
-    egui_wgpu::RenderState,
-};
+use super::{Bitmap, Cancel, Textures, align::align, frame::read};
+use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 // A lossy format scatters errors around everything that it encodes again. They
 // average out over a few pixels, while a change of color doesn't. Saving a
@@ -35,7 +32,7 @@ pub struct Difference {
 impl Difference {
     /// `size` is that of the pictures in the file.
     pub(super) fn between(
-        gpu: &RenderState,
+        textures: &Textures,
         pair: [&Bitmap; 2],
         size: Vec2,
         lossy: bool,
@@ -44,18 +41,18 @@ impl Difference {
         let extent = pair[0].size();
         let mut scan = Scan::new(extent.x as usize, extent.y as usize, lossy);
         let take = |rows: [&[u8]; 2], stride| scan.add(rows, [stride; 2]);
-        read(gpu, pair, cancel, take).ok()?;
+        read(textures, pair, cancel, take).ok()?;
         Some(scan.finish(size / extent, [Vec2::ZERO; 2]))
     }
 
     /// The same for two sizes, if one shows a part of the other.
     pub(super) fn aligned(
-        gpu: &RenderState,
+        textures: &Textures,
         pair: [&Bitmap; 2],
         lossy: bool,
         cancel: Cancel,
     ) -> Option<Self> {
-        let [a, b] = pair.map(|bitmap| bitmap.pixels(gpu, cancel));
+        let [a, b] = pair.map(|bitmap| bitmap.pixels(textures, cancel));
         let (a, b) = (a.ok()?, b.ok()?);
         let pixels = [&a, &b].map(|pixels| pixels.as_chunks().0);
         let sizes = pair.map(|bitmap| bitmap.size());
